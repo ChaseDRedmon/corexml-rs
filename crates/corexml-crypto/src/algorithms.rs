@@ -137,11 +137,17 @@ pub enum XmlSignatureAlgorithm {
     EcdsaP384Sha384,
     /// ECDSA over P-521 with SHA-512 (raw 132-byte `r || s`).
     EcdsaP521Sha512,
+    /// Post-quantum FIPS 204 ML-DSA-44 (`draft-eastlake-rfc9231bis`).
+    MlDsa44,
+    /// Post-quantum FIPS 204 ML-DSA-65 (`draft-eastlake-rfc9231bis`).
+    MlDsa65,
+    /// Post-quantum FIPS 204 ML-DSA-87 (`draft-eastlake-rfc9231bis`, CNSA 2.0).
+    MlDsa87,
 }
 
 impl XmlSignatureAlgorithm {
-    /// Parses a normative W3C XMLDSig 1.1 / RFC 6931 signature URI, permanently rejecting
-    /// legacy algorithms (`rsa-sha1`, `hmac-sha1`, `dsa-*`, MD5, unknown URIs).
+    /// Parses a normative W3C XMLDSig 1.1 / RFC 6931 / preview PQ signature URI, permanently
+    /// rejecting legacy algorithms (`rsa-sha1`, `hmac-sha1`, `dsa-*`, MD5, unknown URIs).
     pub fn from_uri(uri: &str) -> Result<Self, XmlSecurityError> {
         match uri {
             "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256" => Ok(Self::RsaSha256),
@@ -153,6 +159,9 @@ impl XmlSignatureAlgorithm {
             "http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha256" => Ok(Self::EcdsaP256Sha256),
             "http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha384" => Ok(Self::EcdsaP384Sha384),
             "http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha512" => Ok(Self::EcdsaP521Sha512),
+            crate::pqc::ML_DSA_44_URI => Ok(Self::MlDsa44),
+            crate::pqc::ML_DSA_65_URI => Ok(Self::MlDsa65),
+            crate::pqc::ML_DSA_87_URI => Ok(Self::MlDsa87),
             _ => Err(XmlSecurityError::new(
                 XmlSecurityFailureKind::UnsupportedAlgorithm,
                 "CXML_SEC_UNSUPPORTED_SIG_ALG",
@@ -160,7 +169,7 @@ impl XmlSignatureAlgorithm {
         }
     }
 
-    /// Returns the normative W3C / RFC 6931 algorithm URI.
+    /// Returns the normative W3C / RFC 6931 / preview PQ algorithm URI.
     #[must_use]
     pub const fn uri(self) -> &'static str {
         match self {
@@ -173,6 +182,9 @@ impl XmlSignatureAlgorithm {
             Self::EcdsaP256Sha256 => "http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha256",
             Self::EcdsaP384Sha384 => "http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha384",
             Self::EcdsaP521Sha512 => "http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha512",
+            Self::MlDsa44 => crate::pqc::ML_DSA_44_URI,
+            Self::MlDsa65 => crate::pqc::ML_DSA_65_URI,
+            Self::MlDsa87 => crate::pqc::ML_DSA_87_URI,
         }
     }
 
@@ -183,35 +195,46 @@ impl XmlSignatureAlgorithm {
             Self::RsaSha256 | Self::RsaPssSha256 | Self::EcdsaP256Sha256 => {
                 XmlDigestAlgorithm::Sha256
             }
-            Self::RsaSha384 | Self::RsaPssSha384 | Self::EcdsaP384Sha384 => {
-                XmlDigestAlgorithm::Sha384
-            }
-            Self::RsaSha512 | Self::RsaPssSha512 | Self::EcdsaP521Sha512 => {
+            Self::RsaSha384
+            | Self::RsaPssSha384
+            | Self::EcdsaP384Sha384
+            | Self::MlDsa44
+            | Self::MlDsa65 => XmlDigestAlgorithm::Sha384,
+            Self::RsaSha512 | Self::RsaPssSha512 | Self::EcdsaP521Sha512 | Self::MlDsa87 => {
                 XmlDigestAlgorithm::Sha512
             }
         }
     }
 
-    /// Returns the fixed coordinate width (`r` and `s`) for ECDSA algorithms, or `None` for RSA.
+    /// Returns the fixed coordinate width (`r` and `s`) for ECDSA algorithms, or `None` otherwise.
     #[must_use]
     pub const fn ecdsa_coord_len(self) -> Option<usize> {
         match self {
             Self::EcdsaP256Sha256 => Some(32),
             Self::EcdsaP384Sha384 => Some(48),
             Self::EcdsaP521Sha512 => Some(66),
-            Self::RsaSha256
-            | Self::RsaSha384
-            | Self::RsaSha512
-            | Self::RsaPssSha256
-            | Self::RsaPssSha384
-            | Self::RsaPssSha512 => None,
+            _ => None,
         }
     }
 
     /// Returns `true` for RSA signature algorithms.
     #[must_use]
     pub const fn is_rsa(self) -> bool {
-        self.ecdsa_coord_len().is_none()
+        matches!(
+            self,
+            Self::RsaSha256
+                | Self::RsaSha384
+                | Self::RsaSha512
+                | Self::RsaPssSha256
+                | Self::RsaPssSha384
+                | Self::RsaPssSha512
+        )
+    }
+
+    /// Returns `true` for post-quantum ML-DSA signature algorithms.
+    #[must_use]
+    pub const fn is_post_quantum(self) -> bool {
+        matches!(self, Self::MlDsa44 | Self::MlDsa65 | Self::MlDsa87)
     }
 
     /// Returns the security tier classification for this signature algorithm.
@@ -227,6 +250,7 @@ impl XmlSignatureAlgorithm {
             | Self::RsaPssSha512
             | Self::EcdsaP384Sha384
             | Self::EcdsaP521Sha512 => XmlAlgorithmSecurityTier::ClassicalStrong,
+            Self::MlDsa44 | Self::MlDsa65 | Self::MlDsa87 => XmlAlgorithmSecurityTier::PostQuantum,
         }
     }
 }

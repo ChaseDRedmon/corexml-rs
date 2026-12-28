@@ -249,6 +249,7 @@ pub fn encrypt_detached_binary(
     let cipher_payload = seal_aes_gcm(options.content_algorithm, &cek, plaintext)?;
     let wrapped = wrap_cek(
         &cek,
+        options.content_algorithm,
         options.key_management_algorithm,
         recipient,
         &options.profile,
@@ -459,6 +460,7 @@ fn encrypt_selected_element(
     let wire_cipher = seal_aes_gcm(options.content_algorithm, &cek, &plaintext)?;
     let wrapped = wrap_cek(
         &cek,
+        options.content_algorithm,
         options.key_management_algorithm,
         recipient,
         &options.profile,
@@ -619,16 +621,22 @@ fn open_aes_gcm(
 
 fn wrap_cek(
     cek: &[u8],
+    content_alg: XmlContentEncryptionAlgorithm,
     km_alg: XmlKeyManagementAlgorithm,
     recipient: &XmlEncryptionRecipient,
     profile: &XmlEncryptionProfile,
 ) -> Result<WrappedKeyMaterial, XmlSecurityError> {
-    match (&recipient.key, km_alg.is_key_agreement()) {
+    match (
+        &recipient.key,
+        km_alg.is_key_agreement(),
+        km_alg.is_key_encapsulation(),
+    ) {
         (
             RecipientPublicKey::Rsa {
                 spki_der,
                 modulus_bits,
             },
+            false,
             false,
         ) => {
             if *modulus_bits < profile.minimum_rsa_key_size_bits {
@@ -678,6 +686,7 @@ fn wrap_cek(
                 uncompressed_point,
             },
             true,
+            false,
         ) => {
             if !profile.is_ec_curve_allowed(*curve) {
                 return Err(XmlSecurityError::new(
@@ -717,6 +726,41 @@ fn wrap_cek(
                 originator_curve: Some(*curve),
             })
         }
+        (
+            RecipientPublicKey::MlKem {
+                variant,
+                encapsulation_key,
+            },
+            false,
+            true,
+        ) => {
+            if km_alg.ml_kem_variant() != Some(*variant) {
+                return Err(XmlSecurityError::new(
+                    XmlSecurityFailureKind::UnsupportedAlgorithm,
+                    "CXML_SEC_KEY_ALG_MISMATCH",
+                ));
+            }
+            let Some(hkdf_alg) = km_alg.hkdf_algorithm() else {
+                return Err(XmlSecurityError::new(
+                    XmlSecurityFailureKind::UnsupportedAlgorithm,
+                    "CXML_SEC_UNSUPPORTED_KM_ALG",
+                ));
+            };
+            let (kem_ct, shared) = crate::pqc::ml_kem_encapsulate(*variant, encapsulation_key)?;
+            let kek =
+                crate::pqc::derive_ml_kem_kek(hkdf_alg, &shared, km_alg.uri(), content_alg.uri())?;
+            let wrapped_cek = aes_kw_wrap(km_alg, &kek, cek)?;
+            let mut combined = Zeroizing::new(Vec::with_capacity(
+                kem_ct.len().saturating_add(wrapped_cek.len()),
+            ));
+            combined.extend_from_slice(&kem_ct);
+            combined.extend_from_slice(&wrapped_cek);
+            Ok(WrappedKeyMaterial {
+                wrapped_key: combined,
+                originator_pub: None,
+                originator_curve: None,
+            })
+        }
         _ => Err(XmlSecurityError::new(
             XmlSecurityFailureKind::UnsupportedAlgorithm,
             "CXML_SEC_KEY_ALG_MISMATCH",
@@ -729,6 +773,63 @@ fn unwrap_cek(
     resolver: &dyn XmlDecryptionKeyResolver,
     profile: &XmlEncryptionProfile,
 ) -> Result<(String, Zeroizing<Vec<u8>>), XmlSecurityError> {
+    if parsed.km_alg.is_key_encapsulation() {
+        if !crate::pqc::pq_backend_supported() {
+            return Err(XmlSecurityError::new(
+                XmlSecurityFailureKind::UnsupportedProvider,
+                "CXML_SEC_UNSUPPORTED_PROVIDER_MLKEM",
+            ));
+        }
+        let Some(variant) = parsed.km_alg.ml_kem_variant() else {
+            return Err(XmlSecurityError::new(
+                XmlSecurityFailureKind::UnsupportedAlgorithm,
+                "CXML_SEC_UNSUPPORTED_KM_ALG",
+            ));
+        };
+        let Some(hkdf_alg) = parsed.km_alg.hkdf_algorithm() else {
+            return Err(XmlSecurityError::new(
+                XmlSecurityFailureKind::UnsupportedAlgorithm,
+                "CXML_SEC_UNSUPPORTED_KM_ALG",
+            ));
+        };
+        let ct_len = variant.ciphertext_len();
+        let expected_wrapped_len = parsed.content_alg.key_len().saturating_add(8);
+        if parsed.wrapped_key.len() != ct_len.saturating_add(expected_wrapped_len) {
+            return Err(XmlSecurityError::new(
+                XmlSecurityFailureKind::AuthenticationFailed,
+                "CXML_SEC_DECRYPTION_FAILED",
+            ));
+        }
+        let kem_ct = parsed.wrapped_key.get(..ct_len).unwrap_or(&[]);
+        let wrapped_cek = parsed.wrapped_key.get(ct_len..).unwrap_or(&[]);
+        let Some((key_id, key_pair)) = resolver.resolve_ml_kem_private_key(&parsed.hint) else {
+            return Err(XmlSecurityError::new(
+                XmlSecurityFailureKind::AuthenticationFailed,
+                "CXML_SEC_DECRYPTION_FAILED",
+            ));
+        };
+        if key_pair.variant() != variant {
+            return Err(XmlSecurityError::new(
+                XmlSecurityFailureKind::AuthenticationFailed,
+                "CXML_SEC_DECRYPTION_FAILED",
+            ));
+        }
+        let shared = key_pair.decapsulate(kem_ct)?;
+        let kek = crate::pqc::derive_ml_kem_kek(
+            hkdf_alg,
+            &shared,
+            parsed.km_alg.uri(),
+            parsed.content_alg.uri(),
+        )?;
+        let cek = aes_kw_unwrap(parsed.km_alg, &kek, wrapped_cek)?;
+        if cek.len() != parsed.content_alg.key_len() {
+            return Err(XmlSecurityError::new(
+                XmlSecurityFailureKind::AuthenticationFailed,
+                "CXML_SEC_DECRYPTION_FAILED",
+            ));
+        }
+        return Ok((key_id, cek));
+    }
     if !parsed.km_alg.is_key_agreement() {
         let Some((key_id, priv_key)) = resolver.resolve_rsa_private_key(&parsed.hint) else {
             return Err(XmlSecurityError::new(
@@ -951,7 +1052,30 @@ fn write_encrypted_data_xml(
         .as_deref()
         .is_some_and(|n| !n.trim().is_empty());
 
-    if km_alg.is_key_agreement() {
+    if km_alg.is_key_encapsulation() {
+        let Some(hkdf_digest) = km_alg.hkdf_digest_uri() else {
+            return Err(XmlSecurityError::new(
+                XmlSecurityFailureKind::UnsupportedAlgorithm,
+                "CXML_SEC_UNSUPPORTED_KM_ALG",
+            ));
+        };
+        w.write_start_element("xenc:EncryptionMethod")?;
+        w.write_attribute("Algorithm", km_alg.uri())?;
+        w.write_start_element("xenc11:KeyDerivationMethod")?;
+        w.write_namespace_decl(Some("xenc11"), XMLENC11_NS_URI)?;
+        w.write_attribute("Algorithm", crate::xmlenc_profile::HKDF_URI)?;
+        w.write_start_element("ds:DigestMethod")?;
+        w.write_attribute("Algorithm", hkdf_digest)?;
+        w.write_end_element()?;
+        w.write_end_element()?;
+        w.write_end_element()?;
+
+        if emit_name || emit_cert {
+            w.write_start_element("ds:KeyInfo")?;
+            write_key_hint_children(&mut w, recipient, emit_name, emit_cert)?;
+            w.write_end_element()?;
+        }
+    } else if km_alg.is_key_agreement() {
         let (Some(kw_uri), Some(hkdf_digest), Some(curve), Some(orig_pub)) = (
             km_alg.key_wrap_uri(),
             km_alg.hkdf_digest_uri(),
@@ -1201,6 +1325,37 @@ fn parse_encrypted_data(
 
         if let Some(rec_ki) = agree.first_child_element("RecipientKeyInfo", XMLENC_NS_URI) {
             hint = extract_key_hint(rec_ki, limits, aggregate_b64)?;
+        }
+        alg
+    } else if crate::pqc::MlKemVariant::from_uri(km_uri).is_some() {
+        if km_method
+            .first_child_element("DigestMethod", XMLDSIG_NS_URI)
+            .is_some()
+            || km_method
+                .first_child_element("MGF", XMLENC11_NS_URI)
+                .is_some()
+        {
+            return Err(XmlSecurityError::new(
+                XmlSecurityFailureKind::ProfileMismatch,
+                "CXML_SEC_INVALID_MLKEM_PARAMS",
+            ));
+        }
+        let kdm = km_method
+            .first_child_element("KeyDerivationMethod", XMLENC11_NS_URI)
+            .ok_or_else(|| {
+                XmlSecurityError::new(
+                    XmlSecurityFailureKind::UnsupportedAlgorithm,
+                    "CXML_SEC_MISSING_KDF",
+                )
+            })?;
+        let kdf_uri = kdm.attribute("Algorithm", "").unwrap_or("");
+        let kdf_digest = kdm
+            .first_child_element("DigestMethod", XMLDSIG_NS_URI)
+            .and_then(|d| d.attribute("Algorithm", ""))
+            .unwrap_or("");
+        let alg = XmlKeyManagementAlgorithm::from_ml_kem_uris(km_uri, kdf_uri, kdf_digest)?;
+        if let Some(inner_ki) = enc_key.first_child_element("KeyInfo", XMLDSIG_NS_URI) {
+            hint = extract_key_hint(inner_ki, limits, aggregate_b64)?;
         }
         alg
     } else {

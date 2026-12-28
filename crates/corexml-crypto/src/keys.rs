@@ -80,6 +80,13 @@ pub enum XmlPublicKey {
         /// Uncompressed point bytes.
         uncompressed_point: Vec<u8>,
     },
+    /// Post-quantum FIPS 204 ML-DSA raw public key.
+    MlDsa {
+        /// ML-DSA parameter set.
+        variant: crate::pqc::MlDsaVariant,
+        /// Raw FIPS 204 public key bytes.
+        raw_public_key: Vec<u8>,
+    },
 }
 
 impl XmlPublicKey {
@@ -303,6 +310,27 @@ impl XmlPublicKey {
                             "CXML_SEC_SIG_VERIFY_FAILED",
                         )
                     })
+            }
+            (
+                Self::MlDsa {
+                    variant,
+                    raw_public_key,
+                },
+                alg,
+            ) if alg.is_post_quantum() => {
+                if variant.to_signature_algorithm() != alg {
+                    return Err(XmlSecurityError::new(
+                        XmlSecurityFailureKind::UnsupportedAlgorithm,
+                        "CXML_SEC_KEY_ALG_MISMATCH",
+                    ));
+                }
+                crate::pqc::verify_ml_dsa(*variant, raw_public_key, message, signature, &[])
+            }
+            (_, alg) if alg.is_post_quantum() && !crate::pqc::pq_backend_supported() => {
+                Err(XmlSecurityError::new(
+                    XmlSecurityFailureKind::UnsupportedProvider,
+                    "CXML_SEC_UNSUPPORTED_PROVIDER_MLDSA",
+                ))
             }
             _ => Err(XmlSecurityError::new(
                 XmlSecurityFailureKind::UnsupportedAlgorithm,

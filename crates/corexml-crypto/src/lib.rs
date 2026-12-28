@@ -9,6 +9,7 @@ pub mod dsig;
 pub mod error;
 pub mod keys;
 pub mod limits;
+pub mod pqc;
 pub mod profile;
 pub mod xmlenc;
 pub mod xmlenc_profile;
@@ -32,6 +33,11 @@ pub use keys::{
     XmlPublicKey, XmlSigningInput, XmlTrustPolicy,
 };
 pub use limits::XmlSecurityLimits;
+pub use pqc::{
+    AwsLcMlDsaSigner, ML_DSA_44_URI, ML_DSA_65_URI, ML_DSA_87_URI, ML_DSA_MAX_CONTEXT_BYTES,
+    ML_KEM_512_URI, ML_KEM_768_URI, ML_KEM_1024_URI, MlDsaVariant, MlKemKeyPair, MlKemVariant,
+    derive_ml_kem_kek, ml_kem_encapsulate, pq_backend_supported, verify_ml_dsa,
+};
 pub use profile::XmlSignatureProfile;
 pub use xmlenc::{
     decrypt_detached_binary, decrypt_xml_document, encrypt_detached_binary, encrypt_xml_document,

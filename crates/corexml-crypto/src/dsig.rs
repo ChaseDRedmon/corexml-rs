@@ -326,6 +326,12 @@ fn verify_document_signature_inner(
             "CXML_SEC_SIG_ALG_NOT_ALLOWED",
         ));
     }
+    if sig_alg.is_post_quantum() && !crate::pqc::pq_backend_supported() {
+        return Err(XmlSecurityError::new(
+            XmlSecurityFailureKind::UnsupportedProvider,
+            "CXML_SEC_UNSUPPORTED_PROVIDER_MLDSA",
+        ));
+    }
 
     // Collect & validate References
     let ref_elems: Vec<XmlElementView<'_>> = signed_info_elem

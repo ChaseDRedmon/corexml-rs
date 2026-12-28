@@ -179,4 +179,58 @@ impl XmlSignatureProfile {
         }
         self
     }
+
+    /// Post-quantum enveloped preset allowing ONLY `ML-DSA-65` and `ML-DSA-87` with
+    /// `SHA-384`/`SHA-512` (zero downgrade to classical algorithms).
+    #[must_use]
+    pub fn post_quantum_enveloped() -> Self {
+        Self {
+            name: "cxml-xmldsig-post-quantum-enveloped/v1",
+            allowed_signature_algorithms: vec![
+                XmlSignatureAlgorithm::MlDsa65,
+                XmlSignatureAlgorithm::MlDsa87,
+            ],
+            allowed_digest_algorithms: vec![XmlDigestAlgorithm::Sha384, XmlDigestAlgorithm::Sha512],
+            allowed_c14n_algorithms: vec![
+                XmlCanonicalizationAlgorithm::ExclusiveC14n10WithoutComments,
+                XmlCanonicalizationAlgorithm::InclusiveC14n11WithoutComments,
+            ],
+            allowed_transforms: vec![
+                XmlTransformAlgorithm::EnvelopedSignature,
+                XmlTransformAlgorithm::ExclusiveC14n10WithoutComments,
+                XmlTransformAlgorithm::InclusiveC14n11WithoutComments,
+            ],
+            id_attribute_rules: XmlIdAttributeRule::ALL_SECURITY_ID_RULES.to_vec(),
+            minimum_rsa_key_size_bits: 3072,
+            allow_whole_document_reference: true,
+            allow_same_document_id_reference: true,
+            allow_detached_reference: false,
+            allow_multiple_references: false,
+            limits: XmlSecurityLimits::default(),
+        }
+    }
+
+    /// Post-quantum enveloped preset allowing all three FIPS 204 parameter sets (`ML-DSA-44/65/87`).
+    #[must_use]
+    pub fn post_quantum_all_enveloped() -> Self {
+        Self {
+            name: "cxml-xmldsig-post-quantum-all-enveloped/v1",
+            allowed_signature_algorithms: vec![
+                XmlSignatureAlgorithm::MlDsa44,
+                XmlSignatureAlgorithm::MlDsa65,
+                XmlSignatureAlgorithm::MlDsa87,
+            ],
+            ..Self::post_quantum_enveloped()
+        }
+    }
+
+    /// CNSA 2.0 strict enveloped preset allowing ONLY `ML-DSA-87` with `SHA-384`/`SHA-512`.
+    #[must_use]
+    pub fn cnsa20_enveloped() -> Self {
+        Self {
+            name: "cxml-xmldsig-cnsa20-enveloped/v1",
+            allowed_signature_algorithms: vec![XmlSignatureAlgorithm::MlDsa87],
+            ..Self::post_quantum_enveloped()
+        }
+    }
 }

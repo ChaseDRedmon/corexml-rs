@@ -16,6 +16,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 [features]
 default = []
 fips = ["aws-lc-rs/fips"]
+post-quantum = ["aws-lc-rs/unstable"]
 
 [dependencies]
 aws-lc-rs = { workspace = true, features = ["aws-lc-sys"] }

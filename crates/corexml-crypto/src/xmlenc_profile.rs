@@ -137,6 +137,18 @@ pub enum XmlKeyManagementAlgorithm {
     EcdhEsHkdfSha384Aes256KeyWrap,
     /// ECDH-ES + HKDF-SHA-512 + RFC 3394 AES-256-KW.
     EcdhEsHkdfSha512Aes256KeyWrap,
+    /// FIPS 203 ML-KEM-512 + HKDF-SHA-384 + RFC 3394 AES-256-KW.
+    MlKem512HkdfSha384Aes256KeyWrap,
+    /// FIPS 203 ML-KEM-512 + HKDF-SHA-512 + RFC 3394 AES-256-KW.
+    MlKem512HkdfSha512Aes256KeyWrap,
+    /// FIPS 203 ML-KEM-768 + HKDF-SHA-384 + RFC 3394 AES-256-KW.
+    MlKem768HkdfSha384Aes256KeyWrap,
+    /// FIPS 203 ML-KEM-768 + HKDF-SHA-512 + RFC 3394 AES-256-KW.
+    MlKem768HkdfSha512Aes256KeyWrap,
+    /// FIPS 203 ML-KEM-1024 + HKDF-SHA-384 + RFC 3394 AES-256-KW (CNSA 2.0).
+    MlKem1024HkdfSha384Aes256KeyWrap,
+    /// FIPS 203 ML-KEM-1024 + HKDF-SHA-512 + RFC 3394 AES-256-KW (CNSA 2.0).
+    MlKem1024HkdfSha512Aes256KeyWrap,
 }
 
 impl XmlKeyManagementAlgorithm {
@@ -202,6 +214,44 @@ impl XmlKeyManagementAlgorithm {
         }
     }
 
+    /// Parses FIPS 203 ML-KEM + HKDF-SHA-384/512 + AES-256-KW URIs.
+    pub fn from_ml_kem_uris(
+        kem_uri: &str,
+        kdf_uri: &str,
+        kdf_digest_uri: &str,
+    ) -> Result<Self, XmlSecurityError> {
+        if kdf_uri != HKDF_URI {
+            return Err(XmlSecurityError::new(
+                XmlSecurityFailureKind::UnsupportedAlgorithm,
+                "CXML_SEC_UNSUPPORTED_KM_ALG",
+            ));
+        }
+        match (kem_uri, kdf_digest_uri) {
+            (crate::pqc::ML_KEM_512_URI, "http://www.w3.org/2001/04/xmldsig-more#sha384") => {
+                Ok(Self::MlKem512HkdfSha384Aes256KeyWrap)
+            }
+            (crate::pqc::ML_KEM_512_URI, "http://www.w3.org/2001/04/xmlenc#sha512") => {
+                Ok(Self::MlKem512HkdfSha512Aes256KeyWrap)
+            }
+            (crate::pqc::ML_KEM_768_URI, "http://www.w3.org/2001/04/xmldsig-more#sha384") => {
+                Ok(Self::MlKem768HkdfSha384Aes256KeyWrap)
+            }
+            (crate::pqc::ML_KEM_768_URI, "http://www.w3.org/2001/04/xmlenc#sha512") => {
+                Ok(Self::MlKem768HkdfSha512Aes256KeyWrap)
+            }
+            (crate::pqc::ML_KEM_1024_URI, "http://www.w3.org/2001/04/xmldsig-more#sha384") => {
+                Ok(Self::MlKem1024HkdfSha384Aes256KeyWrap)
+            }
+            (crate::pqc::ML_KEM_1024_URI, "http://www.w3.org/2001/04/xmlenc#sha512") => {
+                Ok(Self::MlKem1024HkdfSha512Aes256KeyWrap)
+            }
+            _ => Err(XmlSecurityError::new(
+                XmlSecurityFailureKind::UnsupportedAlgorithm,
+                "CXML_SEC_UNSUPPORTED_KM_ALG",
+            )),
+        }
+    }
+
     /// Returns `true` for ECDH-ES key-agreement variants.
     #[must_use]
     pub const fn is_key_agreement(self) -> bool {
@@ -214,10 +264,35 @@ impl XmlKeyManagementAlgorithm {
         )
     }
 
-    /// Returns the normative algorithm URI (`rsa-oaep` or `ECDH-ES`).
+    /// Returns `true` for FIPS 203 ML-KEM key-encapsulation variants.
+    #[must_use]
+    pub const fn is_key_encapsulation(self) -> bool {
+        self.ml_kem_variant().is_some()
+    }
+
+    /// Returns the paired [`crate::pqc::MlKemVariant`] for ML-KEM algorithms.
+    #[must_use]
+    pub const fn ml_kem_variant(self) -> Option<crate::pqc::MlKemVariant> {
+        match self {
+            Self::MlKem512HkdfSha384Aes256KeyWrap | Self::MlKem512HkdfSha512Aes256KeyWrap => {
+                Some(crate::pqc::MlKemVariant::MlKem512)
+            }
+            Self::MlKem768HkdfSha384Aes256KeyWrap | Self::MlKem768HkdfSha512Aes256KeyWrap => {
+                Some(crate::pqc::MlKemVariant::MlKem768)
+            }
+            Self::MlKem1024HkdfSha384Aes256KeyWrap | Self::MlKem1024HkdfSha512Aes256KeyWrap => {
+                Some(crate::pqc::MlKemVariant::MlKem1024)
+            }
+            _ => None,
+        }
+    }
+
+    /// Returns the normative algorithm URI (`rsa-oaep`, `ECDH-ES`, or `ml-kem-*`).
     #[must_use]
     pub const fn uri(self) -> &'static str {
-        if self.is_key_agreement() {
+        if let Some(v) = self.ml_kem_variant() {
+            v.uri()
+        } else if self.is_key_agreement() {
             ECDH_ES_URI
         } else {
             RSA_OAEP_11_URI
@@ -257,41 +332,61 @@ impl XmlKeyManagementAlgorithm {
         }
     }
 
-    /// Returns the RFC 3394 AES Key Wrap URI for key-agreement variants.
+    /// Returns the RFC 3394 AES Key Wrap URI for key-agreement and key-encapsulation variants.
     #[must_use]
     pub const fn key_wrap_uri(self) -> Option<&'static str> {
         match self {
             Self::EcdhEsHkdfSha256Aes128KeyWrap => Some(AES_128_KW_URI),
             Self::EcdhEsHkdfSha256Aes256KeyWrap
             | Self::EcdhEsHkdfSha384Aes256KeyWrap
-            | Self::EcdhEsHkdfSha512Aes256KeyWrap => Some(AES_256_KW_URI),
+            | Self::EcdhEsHkdfSha512Aes256KeyWrap
+            | Self::MlKem512HkdfSha384Aes256KeyWrap
+            | Self::MlKem512HkdfSha512Aes256KeyWrap
+            | Self::MlKem768HkdfSha384Aes256KeyWrap
+            | Self::MlKem768HkdfSha512Aes256KeyWrap
+            | Self::MlKem1024HkdfSha384Aes256KeyWrap
+            | Self::MlKem1024HkdfSha512Aes256KeyWrap => Some(AES_256_KW_URI),
             _ => None,
         }
     }
 
-    /// Returns the HKDF digest URI for key-agreement variants.
+    /// Returns the HKDF digest URI for key-agreement and key-encapsulation variants.
     #[must_use]
     pub const fn hkdf_digest_uri(self) -> Option<&'static str> {
         match self {
             Self::EcdhEsHkdfSha256Aes128KeyWrap | Self::EcdhEsHkdfSha256Aes256KeyWrap => {
                 Some("http://www.w3.org/2001/04/xmlenc#sha256")
             }
-            Self::EcdhEsHkdfSha384Aes256KeyWrap => {
+            Self::EcdhEsHkdfSha384Aes256KeyWrap
+            | Self::MlKem512HkdfSha384Aes256KeyWrap
+            | Self::MlKem768HkdfSha384Aes256KeyWrap
+            | Self::MlKem1024HkdfSha384Aes256KeyWrap => {
                 Some("http://www.w3.org/2001/04/xmldsig-more#sha384")
             }
-            Self::EcdhEsHkdfSha512Aes256KeyWrap => Some("http://www.w3.org/2001/04/xmlenc#sha512"),
+            Self::EcdhEsHkdfSha512Aes256KeyWrap
+            | Self::MlKem512HkdfSha512Aes256KeyWrap
+            | Self::MlKem768HkdfSha512Aes256KeyWrap
+            | Self::MlKem1024HkdfSha512Aes256KeyWrap => {
+                Some("http://www.w3.org/2001/04/xmlenc#sha512")
+            }
             _ => None,
         }
     }
 
-    /// Returns the KEK byte length (`16` or `32`) for key-agreement variants.
+    /// Returns the KEK byte length (`16` or `32`) for key-agreement and key-encapsulation variants.
     #[must_use]
     pub const fn key_wrap_kek_bytes(self) -> Option<usize> {
         match self {
             Self::EcdhEsHkdfSha256Aes128KeyWrap => Some(16),
             Self::EcdhEsHkdfSha256Aes256KeyWrap
             | Self::EcdhEsHkdfSha384Aes256KeyWrap
-            | Self::EcdhEsHkdfSha512Aes256KeyWrap => Some(32),
+            | Self::EcdhEsHkdfSha512Aes256KeyWrap
+            | Self::MlKem512HkdfSha384Aes256KeyWrap
+            | Self::MlKem512HkdfSha512Aes256KeyWrap
+            | Self::MlKem768HkdfSha384Aes256KeyWrap
+            | Self::MlKem768HkdfSha512Aes256KeyWrap
+            | Self::MlKem1024HkdfSha384Aes256KeyWrap
+            | Self::MlKem1024HkdfSha512Aes256KeyWrap => Some(32),
             _ => None,
         }
     }
@@ -301,8 +396,14 @@ impl XmlKeyManagementAlgorithm {
             Self::EcdhEsHkdfSha256Aes128KeyWrap | Self::EcdhEsHkdfSha256Aes256KeyWrap => {
                 Some(HKDF_SHA256)
             }
-            Self::EcdhEsHkdfSha384Aes256KeyWrap => Some(HKDF_SHA384),
-            Self::EcdhEsHkdfSha512Aes256KeyWrap => Some(HKDF_SHA512),
+            Self::EcdhEsHkdfSha384Aes256KeyWrap
+            | Self::MlKem512HkdfSha384Aes256KeyWrap
+            | Self::MlKem768HkdfSha384Aes256KeyWrap
+            | Self::MlKem1024HkdfSha384Aes256KeyWrap => Some(HKDF_SHA384),
+            Self::EcdhEsHkdfSha512Aes256KeyWrap
+            | Self::MlKem512HkdfSha512Aes256KeyWrap
+            | Self::MlKem768HkdfSha512Aes256KeyWrap
+            | Self::MlKem1024HkdfSha512Aes256KeyWrap => Some(HKDF_SHA512),
             _ => None,
         }
     }
@@ -312,7 +413,13 @@ impl XmlKeyManagementAlgorithm {
             Self::EcdhEsHkdfSha256Aes128KeyWrap => Some(&AES_128),
             Self::EcdhEsHkdfSha256Aes256KeyWrap
             | Self::EcdhEsHkdfSha384Aes256KeyWrap
-            | Self::EcdhEsHkdfSha512Aes256KeyWrap => Some(&AES_256),
+            | Self::EcdhEsHkdfSha512Aes256KeyWrap
+            | Self::MlKem512HkdfSha384Aes256KeyWrap
+            | Self::MlKem512HkdfSha512Aes256KeyWrap
+            | Self::MlKem768HkdfSha384Aes256KeyWrap
+            | Self::MlKem768HkdfSha512Aes256KeyWrap
+            | Self::MlKem1024HkdfSha384Aes256KeyWrap
+            | Self::MlKem1024HkdfSha512Aes256KeyWrap => Some(&AES_256),
             _ => None,
         }
     }
@@ -328,6 +435,12 @@ impl XmlKeyManagementAlgorithm {
             | Self::RsaOaepSha512Mgf1Sha512
             | Self::EcdhEsHkdfSha384Aes256KeyWrap
             | Self::EcdhEsHkdfSha512Aes256KeyWrap => XmlAlgorithmSecurityTier::ClassicalStrong,
+            Self::MlKem512HkdfSha384Aes256KeyWrap
+            | Self::MlKem512HkdfSha512Aes256KeyWrap
+            | Self::MlKem768HkdfSha384Aes256KeyWrap
+            | Self::MlKem768HkdfSha512Aes256KeyWrap
+            | Self::MlKem1024HkdfSha384Aes256KeyWrap
+            | Self::MlKem1024HkdfSha512Aes256KeyWrap => XmlAlgorithmSecurityTier::PostQuantum,
         }
     }
 }
@@ -469,6 +582,67 @@ impl XmlEncryptionProfile {
         }
     }
 
+    /// Post-quantum profile: AES-256-GCM + ML-KEM-768/1024 + HKDF-SHA384/512 + AES-256-KW
+    /// (zero downgrade to classical algorithms).
+    #[must_use]
+    pub fn post_quantum_v1() -> Self {
+        Self {
+            name: "post-quantum-v1".to_owned(),
+            allowed_content_algorithms: vec![XmlContentEncryptionAlgorithm::Aes256Gcm],
+            allowed_key_management_algorithms: vec![
+                XmlKeyManagementAlgorithm::MlKem768HkdfSha384Aes256KeyWrap,
+                XmlKeyManagementAlgorithm::MlKem768HkdfSha512Aes256KeyWrap,
+                XmlKeyManagementAlgorithm::MlKem1024HkdfSha384Aes256KeyWrap,
+                XmlKeyManagementAlgorithm::MlKem1024HkdfSha512Aes256KeyWrap,
+            ],
+            allowed_ec_curves: Vec::new(),
+            minimum_rsa_key_size_bits: 3072,
+            allow_element_replacement: true,
+            allow_content_replacement: true,
+            allow_detached_cipher_reference: false,
+        }
+    }
+
+    /// Post-quantum profile allowing all three FIPS 203 parameter sets (`ML-KEM-512/768/1024`).
+    #[must_use]
+    pub fn post_quantum_all_v1() -> Self {
+        Self {
+            name: "post-quantum-all-v1".to_owned(),
+            allowed_key_management_algorithms: vec![
+                XmlKeyManagementAlgorithm::MlKem512HkdfSha384Aes256KeyWrap,
+                XmlKeyManagementAlgorithm::MlKem512HkdfSha512Aes256KeyWrap,
+                XmlKeyManagementAlgorithm::MlKem768HkdfSha384Aes256KeyWrap,
+                XmlKeyManagementAlgorithm::MlKem768HkdfSha512Aes256KeyWrap,
+                XmlKeyManagementAlgorithm::MlKem1024HkdfSha384Aes256KeyWrap,
+                XmlKeyManagementAlgorithm::MlKem1024HkdfSha512Aes256KeyWrap,
+            ],
+            ..Self::post_quantum_v1()
+        }
+    }
+
+    /// CNSA 2.0 strict profile: AES-256-GCM + ML-KEM-1024 + HKDF-SHA384/512 + AES-256-KW.
+    #[must_use]
+    pub fn cnsa20_v1() -> Self {
+        Self {
+            name: "cnsa20-v1".to_owned(),
+            allowed_key_management_algorithms: vec![
+                XmlKeyManagementAlgorithm::MlKem1024HkdfSha384Aes256KeyWrap,
+                XmlKeyManagementAlgorithm::MlKem1024HkdfSha512Aes256KeyWrap,
+            ],
+            ..Self::post_quantum_v1()
+        }
+    }
+
+    /// Opt-in detached binary AEAD post-quantum profile (`ML-KEM-768/1024`).
+    #[must_use]
+    pub fn detached_post_quantum_v1() -> Self {
+        Self {
+            name: "detached-post-quantum-v1".to_owned(),
+            allow_detached_cipher_reference: true,
+            ..Self::post_quantum_v1()
+        }
+    }
+
     /// Returns `true` if `alg` is permitted.
     #[must_use]
     pub fn is_content_allowed(&self, alg: XmlContentEncryptionAlgorithm) -> bool {
@@ -507,6 +681,10 @@ pub(crate) enum RecipientPublicKey {
     Ecdh {
         curve: EcCurve,
         uncompressed_point: Vec<u8>,
+    },
+    MlKem {
+        variant: crate::pqc::MlKemVariant,
+        encapsulation_key: Vec<u8>,
     },
 }
 
@@ -576,6 +754,28 @@ impl XmlEncryptionRecipient {
             },
             key_name,
             certificate_der,
+        })
+    }
+
+    /// Constructs a post-quantum FIPS 203 ML-KEM recipient from raw encapsulation key bytes.
+    pub fn from_ml_kem_public_key(
+        variant: crate::pqc::MlKemVariant,
+        encapsulation_key: Vec<u8>,
+        key_name: Option<String>,
+    ) -> Result<Self, XmlSecurityError> {
+        if encapsulation_key.len() != variant.encapsulation_key_len() {
+            return Err(XmlSecurityError::new(
+                XmlSecurityFailureKind::InvalidInput,
+                "CXML_SEC_INVALID_MLKEM_KEY",
+            ));
+        }
+        Ok(Self {
+            key: RecipientPublicKey::MlKem {
+                variant,
+                encapsulation_key,
+            },
+            key_name,
+            certificate_der: None,
         })
     }
 
@@ -663,6 +863,20 @@ pub trait XmlDecryptionKeyResolver: Send + Sync + fmt::Debug {
         &self,
         hint: &XmlEncryptedKeyHint,
     ) -> Option<(String, EcCurve, Arc<EcdhPrivateKey>)>;
+
+    /// Resolves a FIPS 203 ML-KEM decapsulation key pair matching `hint`.
+    fn resolve_ml_kem_private_key(
+        &self,
+        _hint: &XmlEncryptedKeyHint,
+    ) -> Option<(String, Arc<crate::pqc::MlKemKeyPair>)> {
+        None
+    }
+}
+
+#[derive(Debug)]
+struct MlKemKeyEntry {
+    key_id: String,
+    key: Arc<crate::pqc::MlKemKeyPair>,
 }
 
 #[derive(Debug)]
@@ -685,6 +899,7 @@ struct EcdhKeyEntry {
 pub struct StaticDecryptionKeyResolver {
     rsa_keys: Vec<RsaKeyEntry>,
     ecdh_keys: Vec<EcdhKeyEntry>,
+    ml_kem_keys: Vec<MlKemKeyEntry>,
     allow_fallback_to_first: bool,
 }
 
@@ -695,8 +910,25 @@ impl StaticDecryptionKeyResolver {
         Self {
             rsa_keys: Vec::new(),
             ecdh_keys: Vec::new(),
+            ml_kem_keys: Vec::new(),
             allow_fallback_to_first,
         }
+    }
+
+    /// Creates a resolver holding a single FIPS 203 ML-KEM key pair.
+    #[must_use]
+    pub fn from_ml_kem(key_id: impl Into<String>, key: Arc<crate::pqc::MlKemKeyPair>) -> Self {
+        let mut s = Self::new(true);
+        s.add_ml_kem(key_id, key);
+        s
+    }
+
+    /// Registers a FIPS 203 ML-KEM key pair entry.
+    pub fn add_ml_kem(&mut self, key_id: impl Into<String>, key: Arc<crate::pqc::MlKemKeyPair>) {
+        self.ml_kem_keys.push(MlKemKeyEntry {
+            key_id: key_id.into(),
+            key,
+        });
     }
 
     /// Creates a resolver holding a single RSA private key.
@@ -789,6 +1021,22 @@ impl XmlDecryptionKeyResolver for StaticDecryptionKeyResolver {
             matched.curve,
             Arc::clone(&matched.key),
         ))
+    }
+
+    fn resolve_ml_kem_private_key(
+        &self,
+        hint: &XmlEncryptedKeyHint,
+    ) -> Option<(String, Arc<crate::pqc::MlKemKeyPair>)> {
+        let matched = self
+            .ml_kem_keys
+            .iter()
+            .find(|e| hint.key_name.as_deref() == Some(e.key_id.as_str()))
+            .or_else(|| {
+                self.allow_fallback_to_first
+                    .then(|| self.ml_kem_keys.first())
+                    .flatten()
+            })?;
+        Some((matched.key_id.clone(), Arc::clone(&matched.key)))
     }
 }
 
@@ -935,12 +1183,20 @@ impl DecryptedXmlResult {
         self.key_management_algorithm
     }
 
-    /// Returns the weakest security tier between content and key-management algorithms.
+    /// Returns the security tier between content and key-management algorithms, preserving
+    /// post-quantum/hybrid tier when paired with AES-256-GCM (128-bit Grover margin).
     #[must_use]
     pub fn security_tier(&self) -> XmlAlgorithmSecurityTier {
-        self.content_algorithm
-            .security_tier()
-            .max(self.key_management_algorithm.security_tier())
+        let content_tier = self.content_algorithm.security_tier();
+        let km_tier = self.key_management_algorithm.security_tier();
+        if matches!(
+            km_tier,
+            XmlAlgorithmSecurityTier::PostQuantum | XmlAlgorithmSecurityTier::Hybrid
+        ) && self.content_algorithm == XmlContentEncryptionAlgorithm::Aes256Gcm
+        {
+            return km_tier;
+        }
+        content_tier.max(km_tier)
     }
 }
 
@@ -1033,12 +1289,20 @@ impl DetachedDecryptedBinaryResult {
         self.key_management_algorithm
     }
 
-    /// Returns the weakest security tier between content and key-management algorithms.
+    /// Returns the security tier between content and key-management algorithms, preserving
+    /// post-quantum/hybrid tier when paired with AES-256-GCM (128-bit Grover margin).
     #[must_use]
     pub fn security_tier(&self) -> XmlAlgorithmSecurityTier {
-        self.content_algorithm
-            .security_tier()
-            .max(self.key_management_algorithm.security_tier())
+        let content_tier = self.content_algorithm.security_tier();
+        let km_tier = self.key_management_algorithm.security_tier();
+        if matches!(
+            km_tier,
+            XmlAlgorithmSecurityTier::PostQuantum | XmlAlgorithmSecurityTier::Hybrid
+        ) && self.content_algorithm == XmlContentEncryptionAlgorithm::Aes256Gcm
+        {
+            return km_tier;
+        }
+        content_tier.max(km_tier)
     }
 }
 
