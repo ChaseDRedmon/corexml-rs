@@ -1,0 +1,49 @@
+[package]
+name = "corexml-fuzz-targets"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+corexml-fuzz = { path = ".." }
+
+[[bin]]
+name = "fuzz_reader"
+path = "fuzz_targets/fuzz_reader.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_writer"
+path = "fuzz_targets/fuzz_writer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_dom"
+path = "fuzz_targets/fuzz_dom.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_c14n"
+path = "fuzz_targets/fuzz_c14n.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_xmldsig_xsw"
+path = "fuzz_targets/fuzz_xmldsig_xsw.rs"
+test = false
+doc = false
+bench = false

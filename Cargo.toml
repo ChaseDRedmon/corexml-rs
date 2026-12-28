@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/*",
 ]
+exclude = ["crates/corexml-fuzz/fuzz"]
 
 [workspace.package]
 version = "0.1.0"
@@ -34,6 +35,7 @@ unsafe_code = "forbid"
 missing_docs = "warn"
 missing_debug_implementations = "warn"
 unreachable_pub = "warn"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }

@@ -1,0 +1,127 @@
+//! Permanent deterministic fuzz regression corpus & xorshift64 mutation suite (12,000+ runs).
+
+use corexml_fuzz::{
+    fuzz_c14n_idempotency, fuzz_dom_arena, fuzz_scalar_and_retry, fuzz_utf8_reader,
+    fuzz_utf8_writer, fuzz_xmldsig_xsw,
+};
+use proptest::prelude::*;
+
+const SEEDS: &[&[u8]] = &[
+    b"",
+    b"<a/>",
+    b"<?xml version=\"1.0\" encoding=\"UTF-8\"?><r xmlns=\"urn:d\" xmlns:p=\"urn:p\" p:a=\"1\">hi</r>",
+    b"<?xml version=\"1.1\"?><a xmlns:p=\"urn:x\"><b xmlns:p=\"\">&#x1;\xC2\x85</b></a>",
+    b"\xEF\xBB\xBF<a/>",
+    b"\xEF\xBB\xBF\xEF\xBB\xBF<a/>",
+    b"\xFF\xFE<\x00?\x00x\x00m\x00l\x00 \x00e\x00n\x00c\x00o\x00d\x00i\x00n\x00g\x00=\x00'\x00u\x00t\x00f\x00-\x008\x00'\x00?\x00>\x00<r/>",
+    b"\x00\x00\xFE\xFF\x00\x00\x00<\x00\x00\x00a\x00\x00\x00/\x00\x00\x00>",
+    b"<!DOCTYPE r [<!ENTITY a \"x\">]><r>&a;</r>",
+    b"<!DOCTYPE r SYSTEM \"file:///etc/passwd\" [<!ENTITY xxe SYSTEM \"file:///etc/hostname\">]><r>&xxe;</r>",
+    b"<!DOCTYPE r [<!ENTITY a \"0123456789\"><!ENTITY b \"&a;&a;&a;&a;\">]><r>&b;</r>",
+    b"<r>&#x0;</r>",
+    b"<r>&#x1;</r>",
+    b"<r>&#xD800;</r>",
+    b"<r>&#99999999999999999999999999;</r>",
+    b"<r>&#0000000000000000009;</r>",
+    b"<r xmlns:a=\"urn:same\" xmlns:b=\"urn:same\" a:id=\"1\" b:id=\"2\"/>",
+    b"<r><![CDATA[a]]>b<!--c--><?pi d?></r>",
+    b"<r><![CDATA[split]]]]><![CDATA[>ok]]></r>",
+    b"<r><!--bad--comment--></r>",
+    b"<r><?xml version=\"1.0\"?></r>",
+    b"<r><?pi bad?>tail?></r>",
+    b"<doc xml:base=\"http://example.org/a/b/c/\"><sub xml:base=\"../d/\"><t xml:base=\"e.xml#f\"/></sub></doc>",
+    b"<doc xmlns:ds=\"http://www.w3.org/2000/09/xmldsig#\" ID=\"x\"><ds:Signature><ds:SignedInfo><ds:CanonicalizationMethod Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"/><ds:SignatureMethod Algorithm=\"http://www.w3.org/2000/09/xmldsig#rsa-sha1\"/><ds:Reference URI=\"#x\"><ds:DigestMethod Algorithm=\"http://www.w3.org/2000/09/xmldsig#sha1\"/><ds:DigestValue>AA==</ds:DigestValue></ds:Reference></ds:SignedInfo><ds:SignatureValue>AA==</ds:SignatureValue></ds:Signature></doc>",
+    b"<doc xmlns:ds=\"http://www.w3.org/2000/09/xmldsig#\" xmlns:wsu=\"http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-utility-1.0.xsd\" ID=\"dup\"><a wsu:Id=\"dup\"/><ds:Signature><ds:KeyInfo><ds:RetrievalMethod URI=\"http://evil/\"/></ds:KeyInfo></ds:Signature></doc>",
+    b"<doc xmlns:ds=\"http://www.w3.org/2000/09/xmldsig#\"><ds:Signature><ds:SignedInfo><ds:Reference URI=\"http://evil/x\"><ds:Transforms><ds:Transform Algorithm=\"http://www.w3.org/TR/1999/REC-xpath-19991116\"/></ds:Transforms></ds:Reference></ds:SignedInfo></ds:Signature></doc>",
+    b"<doc xmlns:ds=\"http://www.w3.org/2000/09/xmldsig#\"><ds:Signature><ds:SignedInfo><ds:Reference URI=\"#x\"><ds:Transforms><ds:Transform Algorithm=\"http://www.w3.org/TR/1999/REC-xslt-19991116\"/></ds:Transforms></ds:Reference></ds:SignedInfo></ds:Signature></doc>",
+    b"\x30\x06\x02\x01\x01\x02\x01\x02",
+    b"\x30\x06\x02\x01\x01\x02\x01\x02\x00",
+    b"AB==",
+    b"2024-02-29T24:00:00.000Z",
+    b"-P1Y2M3DT4H5M6.5S",
+    b"<a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a>",
+];
+
+fn xorshift64(state: &mut u64) -> u64 {
+    let mut x = *state;
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    *state = x;
+    x
+}
+
+fn mutate(seed: &[u8], rng: &mut u64, other: &[u8]) -> Vec<u8> {
+    let mut out = seed.to_vec();
+    let ops = (xorshift64(rng) % 4).saturating_add(1);
+    for _ in 0..ops {
+        let kind = xorshift64(rng) % 4;
+        match kind {
+            0 if !out.is_empty() => {
+                let idx = (xorshift64(rng) as usize) % out.len();
+                let bit = 1u8 << ((xorshift64(rng) % 8) as u8);
+                if let Some(slot) = out.get_mut(idx) {
+                    *slot ^= bit;
+                }
+            }
+            1 if out.len() < 1024 => {
+                let idx = (xorshift64(rng) as usize) % out.len().saturating_add(1);
+                let byte = (xorshift64(rng) & 0xFF) as u8;
+                out.insert(idx, byte);
+            }
+            2 if !out.is_empty() => {
+                let idx = (xorshift64(rng) as usize) % out.len();
+                let _ = out.remove(idx);
+            }
+            _ if !other.is_empty() && out.len() < 1024 => {
+                let take = (xorshift64(rng) as usize) % other.len().min(16).saturating_add(1);
+                if let Some(tail) = other.get(..take) {
+                    out.extend_from_slice(tail);
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+#[test]
+fn seed_corpus_and_deterministic_mutations_never_panic_or_violate_c14n() {
+    for seed in SEEDS {
+        fuzz_utf8_reader(seed);
+        fuzz_utf8_writer(seed);
+        fuzz_dom_arena(seed);
+        assert!(fuzz_c14n_idempotency(seed));
+        fuzz_xmldsig_xsw(seed);
+        fuzz_scalar_and_retry(seed);
+    }
+
+    let mut rng = 0xC0DE_FEED_5EED_2026u64;
+    let total_mutations = 2_048usize;
+    for iter in 0..total_mutations {
+        let s1 = SEEDS.get(iter % SEEDS.len()).copied().unwrap_or(b"");
+        let s2 = SEEDS
+            .get((xorshift64(&mut rng) as usize) % SEEDS.len())
+            .copied()
+            .unwrap_or(b"");
+        let mutated = mutate(s1, &mut rng, s2);
+        fuzz_utf8_reader(&mutated);
+        fuzz_utf8_writer(&mutated);
+        fuzz_dom_arena(&mutated);
+        assert!(fuzz_c14n_idempotency(&mutated));
+        fuzz_xmldsig_xsw(&mutated);
+        fuzz_scalar_and_retry(&mutated);
+    }
+}
+
+proptest! {
+    #[test]
+    fn proptest_all_six_fuzz_targets(data in proptest::collection::vec(any::<u8>(), 0..256)) {
+        fuzz_utf8_reader(&data);
+        fuzz_utf8_writer(&data);
+        fuzz_dom_arena(&data);
+        prop_assert!(fuzz_c14n_idempotency(&data));
+        fuzz_xmldsig_xsw(&data);
+        fuzz_scalar_and_retry(&data);
+    }
+}

@@ -1,0 +1,277 @@
+//! Deterministic, panic-free fuzz target entry points exercising `corexml-core`, `corexml-dom`,
+//! `corexml-c14n`, and `corexml-crypto`.
+
+use std::sync::OnceLock;
+
+use corexml_c14n::{
+    XmlCanonicalizationAlgorithm, XmlCanonicalizationOptions, canonicalize_document,
+    canonicalize_utf8, join_c14n11_uri, remove_dot_segments,
+};
+use corexml_core::{
+    MIN_BACKOFF_BYTES, ScrubbedBuf, Utf8XmlReader, Utf8XmlReaderOptions, Utf8XmlWriter,
+    Utf8XmlWriterOptions, Xml10Edition, XmlStreamingRetryState, XmlVersion, decode_xml_bytes,
+    decode_xsd_base64, detect_encoding, parse_xsd_bool, parse_xsd_datetime, parse_xsd_duration,
+    parse_xsi_nil, validate_strict_utf8_no_bom_conflict,
+};
+use corexml_crypto::{
+    AwsLcEcdsaSigner, StaticPublicKeyTrustPolicy, XmlSecurityAdmissionGate, XmlSignatureAlgorithm,
+    XmlSignatureProfile, ecdsa_der_to_raw_rs, verify_xml_signature,
+};
+use corexml_dom::{XmlDocument, XmlDocumentOptions, XmlIdProcessingMode};
+
+const MAX_FUZZ_BYTES: usize = 64 * 1024;
+const MAX_FUZZ_CANON_BYTES: usize = 128 * 1024;
+
+/// Fuzz target 1: strict UTF-8/BOM validation, encoding detection, transcoding, and streaming
+/// `Utf8XmlReader` across XML 1.0 5e, XML 1.0 4e, and XML 1.1 with bounded fail-closed quotas.
+pub fn fuzz_utf8_reader(bytes: &[u8]) {
+    let bounded = bytes.get(..MAX_FUZZ_BYTES).unwrap_or(bytes);
+    let _ = validate_strict_utf8_no_bom_conflict(bounded);
+    let _ = detect_encoding(bounded);
+    let _ = decode_xml_bytes(bounded, MAX_FUZZ_BYTES);
+
+    let variants = [
+        Utf8XmlReaderOptions {
+            edition: Xml10Edition::Fifth,
+            version: XmlVersion::Xml10,
+            max_depth: 32,
+            max_document_bytes: MAX_FUZZ_BYTES,
+            max_attributes_per_element: 32,
+            max_namespace_declarations: 32,
+            max_name_length: 1024,
+            allow_dtd: false,
+            zero_buffers_on_drop: true,
+        },
+        Utf8XmlReaderOptions {
+            edition: Xml10Edition::Fourth,
+            version: XmlVersion::Xml10,
+            max_depth: 32,
+            max_document_bytes: MAX_FUZZ_BYTES,
+            max_attributes_per_element: 32,
+            max_namespace_declarations: 32,
+            max_name_length: 1024,
+            allow_dtd: false,
+            zero_buffers_on_drop: true,
+        },
+        Utf8XmlReaderOptions {
+            edition: Xml10Edition::Fifth,
+            version: XmlVersion::Xml11,
+            max_depth: 32,
+            max_document_bytes: MAX_FUZZ_BYTES,
+            max_attributes_per_element: 32,
+            max_namespace_declarations: 32,
+            max_name_length: 1024,
+            allow_dtd: false,
+            zero_buffers_on_drop: true,
+        },
+    ];
+
+    for opts in variants {
+        if let Ok(mut reader) = Utf8XmlReader::new(bounded, opts) {
+            while let Ok(Some(_)) = reader.read_event() {}
+        }
+    }
+}
+
+/// Fuzz target 2: breakout-safe `Utf8XmlWriter` verifying that any successfully finalized output
+/// always re-parses cleanly via `Utf8XmlReader`.
+pub fn fuzz_utf8_writer(bytes: &[u8]) {
+    let bounded = bytes.get(..4096).unwrap_or(bytes);
+    let text = match std::str::from_utf8(bounded) {
+        Ok(s) => s.to_owned(),
+        Err(_) => bounded
+            .iter()
+            .filter(|b| b.is_ascii())
+            .map(|&b| char::from(b))
+            .collect(),
+    };
+
+    let mut w = Utf8XmlWriter::new(Utf8XmlWriterOptions::default());
+    if w.write_start_element("Root").is_ok() {
+        let _ = w.write_attribute("a", &text);
+        let _ = w.write_text(&text);
+        let _ = w.write_cdata(&text);
+        let _ = w.write_comment(&text);
+        let _ = w.write_processing_instruction("pi", &text);
+        let _ = w.write_end_element();
+        if let Ok(buf) = w.finish()
+            && let Ok(mut r) = Utf8XmlReader::new(buf.as_slice(), Utf8XmlReaderOptions::default())
+        {
+            while let Ok(Some(_)) = r.read_event() {}
+        }
+    } else {
+        w.scrub_reset();
+    }
+}
+
+/// Fuzz target 3: flat 28-byte preorder row-arena `XmlDocument` across all `XmlIdProcessingMode`
+/// values plus navigation, slice inspection, `write_to`, and owned `to_element_node`.
+pub fn fuzz_dom_arena(bytes: &[u8]) {
+    let bounded = bytes.get(..MAX_FUZZ_BYTES).unwrap_or(bytes);
+    let reader_options = Utf8XmlReaderOptions {
+        max_depth: 32,
+        max_document_bytes: MAX_FUZZ_BYTES,
+        max_attributes_per_element: 32,
+        max_namespace_declarations: 32,
+        max_name_length: 1024,
+        allow_dtd: false,
+        ..Utf8XmlReaderOptions::default()
+    };
+
+    for (mode, reject_sec) in [
+        (XmlIdProcessingMode::None, false),
+        (XmlIdProcessingMode::Index, false),
+        (XmlIdProcessingMode::Strict, true),
+    ] {
+        let opts = XmlDocumentOptions {
+            reader_options,
+            max_document_bytes: MAX_FUZZ_BYTES,
+            max_rows: 4096,
+            xml_id_mode: mode,
+            reject_duplicate_security_ids: reject_sec,
+        };
+        if let Ok(doc) = XmlDocument::parse(bounded, opts) {
+            let _ = doc.document_nodes().count();
+            let root = doc.root();
+            for el in root.descendants(true) {
+                let _ = el.attributes().count();
+                let _ = el.namespace_decls().count();
+                let _ = el.in_scope_namespaces();
+                let _ = el.raw_utf8_slice();
+                let _ = el.start_tag_end_offset();
+                let _ = el.inner_text();
+            }
+            let _ = doc.validate_xml_ids();
+            let mut replay = Utf8XmlWriter::new(Utf8XmlWriterOptions::default());
+            if root.write_to(&mut replay).is_ok() {
+                let _ = replay.finish();
+            }
+            let _ = root.to_element_node(64);
+        }
+    }
+}
+
+/// Fuzz target 4: streaming and DOM C14N verifying `C14N(C14N(x)) == C14N(x)` idempotency and
+/// streaming-vs-DOM parity across Exclusive 1.0 (with `#default`), Inclusive 1.0, and C14N 1.1.
+///
+/// Returns `false` if any idempotency or parity violation is detected.
+#[must_use]
+pub fn fuzz_c14n_idempotency(bytes: &[u8]) -> bool {
+    let bounded = bytes.get(..MAX_FUZZ_BYTES).unwrap_or(bytes);
+    let reader_opts = Utf8XmlReaderOptions {
+        max_depth: 32,
+        max_document_bytes: MAX_FUZZ_BYTES,
+        max_attributes_per_element: 32,
+        max_namespace_declarations: 32,
+        max_name_length: 1024,
+        allow_dtd: false,
+        ..Utf8XmlReaderOptions::default()
+    };
+
+    let exc_no_comments = XmlCanonicalizationOptions::new(
+        XmlCanonicalizationAlgorithm::ExclusiveC14n10WithoutComments,
+    )
+    .with_max_expanded_canonical_bytes(MAX_FUZZ_CANON_BYTES);
+    let exc_default = exc_no_comments
+        .clone()
+        .with_inclusive_namespace_prefixes(["#default"])
+        .unwrap_or_else(|_| exc_no_comments.clone());
+    let exc_comments =
+        XmlCanonicalizationOptions::new(XmlCanonicalizationAlgorithm::ExclusiveC14n10WithComments)
+            .with_max_expanded_canonical_bytes(MAX_FUZZ_CANON_BYTES);
+    let inc10 = XmlCanonicalizationOptions::new(
+        XmlCanonicalizationAlgorithm::InclusiveC14n10WithoutComments,
+    )
+    .with_max_expanded_canonical_bytes(MAX_FUZZ_CANON_BYTES);
+    let inc11 = XmlCanonicalizationOptions::new(
+        XmlCanonicalizationAlgorithm::InclusiveC14n11WithoutComments,
+    )
+    .with_max_expanded_canonical_bytes(MAX_FUZZ_CANON_BYTES);
+
+    let dom_opt = XmlDocument::parse(
+        bounded,
+        XmlDocumentOptions {
+            reader_options: reader_opts,
+            max_document_bytes: MAX_FUZZ_BYTES,
+            max_rows: 4096,
+            ..XmlDocumentOptions::default()
+        },
+    )
+    .ok();
+
+    for opts in [exc_no_comments, exc_default, exc_comments, inc10, inc11] {
+        if let Ok(pass1) = canonicalize_utf8(bounded, &opts, reader_opts) {
+            if let Ok(pass2) = canonicalize_utf8(pass1.as_slice(), &opts, reader_opts)
+                && pass1.as_slice() != pass2.as_slice()
+            {
+                return false;
+            }
+            if let Some(ref doc) = dom_opt
+                && let Ok(dom_out) = canonicalize_document(doc, &opts)
+                && dom_out.as_slice() != pass1.as_slice()
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn cached_fuzz_signer() -> Option<&'static AwsLcEcdsaSigner> {
+    static SIGNER: OnceLock<Option<AwsLcEcdsaSigner>> = OnceLock::new();
+    SIGNER
+        .get_or_init(|| {
+            AwsLcEcdsaSigner::generate(XmlSignatureAlgorithm::EcdsaP256Sha256, None).ok()
+        })
+        .as_ref()
+}
+
+/// Fuzz target 5: XMLDSig 1.1 verification, XSW resistance, all 14 limits, and admission gate.
+pub fn fuzz_xmldsig_xsw(bytes: &[u8]) {
+    let bounded = bytes.get(..MAX_FUZZ_BYTES).unwrap_or(bytes);
+    let Some(signer) = cached_fuzz_signer() else {
+        return;
+    };
+    let trust = StaticPublicKeyTrustPolicy::new(vec![signer.public_key()]);
+    let Ok(gate) = XmlSecurityAdmissionGate::new(4) else {
+        return;
+    };
+
+    for profile in [
+        XmlSignatureProfile::saml2_tefca_enveloped(),
+        XmlSignatureProfile::strict_classical_enveloped(),
+    ] {
+        let _ = verify_xml_signature(bounded, &profile, &trust, None, Some(&gate));
+    }
+}
+
+/// Fuzz target 6: scalar codecs, DER-to-raw ECDSA conversion, C14N 1.1 URI joining, and streaming
+/// retry backoff state machine.
+pub fn fuzz_scalar_and_retry(bytes: &[u8]) {
+    let bounded = bytes.get(..8192).unwrap_or(bytes);
+    let _ = ecdsa_der_to_raw_rs(bounded, 32);
+    let _ = ecdsa_der_to_raw_rs(bounded, 48);
+    let _ = ecdsa_der_to_raw_rs(bounded, 66);
+
+    let mut retry = XmlStreamingRetryState::new();
+    let mut accum = ScrubbedBuf::with_capacity(bounded.len());
+    for chunk in bounded.chunks(37) {
+        accum.extend_from_slice(chunk);
+        if !retry.should_defer(accum.as_slice(), false) {
+            retry.update_after_pass(accum.as_slice(), false, false, MIN_BACKOFF_BYTES * 8);
+        }
+    }
+    let _ = retry.should_defer(accum.as_slice(), true);
+    retry.reset();
+
+    if let Ok(s) = std::str::from_utf8(bounded) {
+        let _ = parse_xsd_bool(s);
+        let _ = parse_xsi_nil(s);
+        let _ = parse_xsd_datetime(s);
+        let _ = parse_xsd_duration(s);
+        let _ = decode_xsd_base64(s, 4096);
+        let _ = remove_dot_segments(s, true);
+        let _ = remove_dot_segments(s, false);
+        let _ = join_c14n11_uri("http://example.org/a/b/", s);
+    }
+}

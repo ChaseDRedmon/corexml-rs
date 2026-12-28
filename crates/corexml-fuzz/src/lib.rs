@@ -4,6 +4,15 @@
 
 use corexml_core::validate_strict_utf8_no_bom_conflict;
 
+#[cfg(any(kani, test))]
+mod kani_proofs;
+pub mod targets;
+
+pub use targets::{
+    fuzz_c14n_idempotency, fuzz_dom_arena, fuzz_scalar_and_retry, fuzz_utf8_reader,
+    fuzz_utf8_writer, fuzz_xmldsig_xsw,
+};
+
 /// Deterministic smoke entry point exercising UTF-8 / BOM / XML 1.0 character validation.
 #[must_use]
 pub fn fuzz_strict_utf8_validation(bytes: &[u8]) -> bool {
