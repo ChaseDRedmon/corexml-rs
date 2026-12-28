@@ -6,6 +6,18 @@ use std::collections::BTreeSet;
 
 use corexml_core::{XmlProcessingError, XmlProcessingFailureKind, is_ncname_5e};
 
+pub mod engine;
+pub mod sink;
+pub mod xml_base;
+
+pub use engine::{
+    canonicalization_algorithm_uri, canonicalize_document, canonicalize_document_to_sink,
+    canonicalize_element, canonicalize_element_excluding_to_sink, canonicalize_element_to_sink,
+    canonicalize_utf8, canonicalize_utf8_to_sink,
+};
+pub use sink::CanonicalSink;
+pub use xml_base::{join_c14n11_uri, remove_dot_segments, resolve_uri};
+
 /// Default maximum expanded canonical UTF-8 byte output matching CoreXml (`2 MiB`).
 pub const DEFAULT_MAX_EXPANDED_CANONICAL_BYTES: usize = 2 * 1024 * 1024;
 
@@ -34,6 +46,15 @@ impl XmlCanonicalizationAlgorithm {
         matches!(
             self,
             Self::ExclusiveC14n10WithoutComments | Self::ExclusiveC14n10WithComments
+        )
+    }
+
+    /// Returns `true` for Inclusive C14N 1.1 variants.
+    #[must_use]
+    pub const fn is_c14n_11(self) -> bool {
+        matches!(
+            self,
+            Self::InclusiveC14n11WithoutComments | Self::InclusiveC14n11WithComments
         )
     }
 
@@ -74,6 +95,29 @@ impl Default for XmlCanonicalizationOptions {
 }
 
 impl XmlCanonicalizationOptions {
+    /// Creates options for `algorithm` using default security limits.
+    #[must_use]
+    pub fn new(algorithm: XmlCanonicalizationAlgorithm) -> Self {
+        Self {
+            algorithm,
+            ..Self::default()
+        }
+    }
+
+    /// Sets the maximum expanded canonical UTF-8 byte output.
+    #[must_use]
+    pub fn with_max_expanded_canonical_bytes(mut self, max_bytes: usize) -> Self {
+        self.max_expanded_canonical_bytes = max_bytes;
+        self
+    }
+
+    /// Controls omission of direct-child enveloped `ds:Signature` subtrees.
+    #[must_use]
+    pub fn with_exclude_enveloped_signature(mut self, exclude: bool) -> Self {
+        self.exclude_enveloped_signature = exclude;
+        self
+    }
+
     /// Sets and validates Exclusive C14N 1.0 `InclusiveNamespaces PrefixList` tokens.
     ///
     /// Rejects non-exclusive algorithms, empty tokens, and tokens that are neither `#default`
