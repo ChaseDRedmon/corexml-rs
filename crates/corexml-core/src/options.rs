@@ -48,6 +48,9 @@ pub struct Utf8XmlReaderOptions {
     pub max_namespace_declarations: usize,
     /// Maximum XML element/attribute/prefix name length in bytes (default `4096`).
     pub max_name_length: usize,
+    /// Optional maximum character-reference body length between `&#` and `;` (including
+    /// leading `x` for hex references). Defaults to `None` (no cap; W3C 20130923 conformant).
+    pub max_char_ref_length: Option<usize>,
     /// Whether DTD processing is permitted (default `false`; fail-closed).
     pub allow_dtd: bool,
     /// Whether internal scratch buffers are zeroed on reuse and drop (default `true`).
@@ -64,6 +67,7 @@ impl Default for Utf8XmlReaderOptions {
             max_attributes_per_element: DEFAULT_MAX_ATTRIBUTES_PER_ELEMENT,
             max_namespace_declarations: DEFAULT_MAX_NAMESPACE_DECLARATIONS,
             max_name_length: DEFAULT_MAX_NAME_LENGTH,
+            max_char_ref_length: None,
             allow_dtd: false,
             zero_buffers_on_drop: true,
         }

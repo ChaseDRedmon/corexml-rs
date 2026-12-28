@@ -277,6 +277,20 @@ impl<'a> Utf8XmlReader<'a> {
         self.input
     }
 
+    /// Resolves `prefix` (`None` for the default namespace) against active in-scope namespace
+    /// bindings, returning `None` if unbound or explicitly unbound to `""`.
+    #[must_use]
+    pub fn lookup_namespace(&self, prefix: Option<&str>) -> Option<&str> {
+        if prefix == Some("xml") {
+            return Some(XML_NS_URI);
+        }
+        self.ns_bindings
+            .iter()
+            .rev()
+            .find(|b| b.prefix.as_deref() == prefix)
+            .and_then(|b| (!b.uri.as_str().is_empty()).then_some(b.uri.as_str()))
+    }
+
     /// Reads the next XML event, returning `Ok(None)` at well-formed end-of-document.
     pub fn read_event(&mut self) -> Result<Option<XmlEvent>, XmlProcessingError> {
         if let Some((prefix, local_name, namespace_uri)) = self.pending_empty_end.take() {
@@ -801,6 +815,11 @@ impl<'a> Utf8XmlReader<'a> {
         let resolved = if let Some(num) = body.strip_prefix('#') {
             if num.is_empty() {
                 return Err(self.err(XmlProcessingFailureKind::IllegalCharacter));
+            }
+            if let Some(max_len) = self.options.max_char_ref_length
+                && num.len() > max_len
+            {
+                return Err(self.err(XmlProcessingFailureKind::MalformedXml));
             }
             let scalar = if let Some(hex) = num.strip_prefix('x') {
                 if hex.is_empty() {

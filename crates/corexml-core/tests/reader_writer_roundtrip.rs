@@ -305,3 +305,43 @@ fn writer_write_raw_xml_validates_position_and_chars() {
         Ok(r#"<Root><Child k="1">ok</Child></Root>"#)
     );
 }
+
+#[test]
+fn reader_lookup_namespace_and_max_char_ref_length() {
+    let xml = r#"<r xmlns="urn:def" xmlns:p="urn:outer"><p:c xmlns:p="urn:inner"/></r>"#;
+    let reader_res = Utf8XmlReader::from_str(xml, Utf8XmlReaderOptions::default());
+    assert!(reader_res.is_ok());
+    if let Ok(mut reader) = reader_res {
+        let _ = reader.read_event(); // <r>
+        assert_eq!(reader.lookup_namespace(None), Some("urn:def"));
+        assert_eq!(reader.lookup_namespace(Some("p")), Some("urn:outer"));
+        assert_eq!(
+            reader.lookup_namespace(Some("xml")),
+            Some("http://www.w3.org/XML/1998/namespace")
+        );
+        assert_eq!(reader.lookup_namespace(Some("missing")), None);
+        let _ = reader.read_event(); // <p:c>
+        assert_eq!(reader.lookup_namespace(Some("p")), Some("urn:inner"));
+        let _ = reader.read_event(); // </p:c>
+        assert_eq!(reader.lookup_namespace(Some("p")), Some("urn:outer"));
+    }
+
+    let padded_text = "<r>&#00000000000065;</r>";
+    let padded_attr = r#"<r a="&#00000000000065;"/>"#;
+    assert!(collect_events(padded_text, Utf8XmlReaderOptions::default()).is_ok());
+    assert!(collect_events(padded_attr, Utf8XmlReaderOptions::default()).is_ok());
+
+    let capped = Utf8XmlReaderOptions {
+        max_char_ref_length: Some(10),
+        ..Utf8XmlReaderOptions::default()
+    };
+    assert_eq!(
+        collect_events(padded_text, capped),
+        Err(XmlProcessingFailureKind::MalformedXml)
+    );
+    assert_eq!(
+        collect_events(padded_attr, capped),
+        Err(XmlProcessingFailureKind::MalformedXml)
+    );
+    assert!(collect_events("<r>&#65;&#x41;</r>", capped).is_ok());
+}

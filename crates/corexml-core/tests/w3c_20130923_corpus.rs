@@ -407,6 +407,7 @@ fn w3c_20130923_xml10_5e_namespace_conformance() {
         max_namespace_declarations: 1024,
         max_name_length: 65_536,
         max_document_bytes: MAX_INPUT_BYTES,
+        max_char_ref_length: None,
         allow_dtd: false,
         zero_buffers_on_drop: true,
     };
