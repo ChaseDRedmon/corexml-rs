@@ -68,3 +68,10 @@ path = "fuzz_targets/fuzz_as4_rm_wsdl.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "fuzz_http_axum_soap"
+path = "fuzz_targets/fuzz_http_axum_soap.rs"
+test = false
+doc = false
+bench = false

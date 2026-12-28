@@ -21,8 +21,17 @@ base64 = "0.22"
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 der = { version = "0.7.10", features = ["alloc", "oid", "pem", "std"] }
 x509-cert = { version = "0.2.5", features = ["pem", "std"] }
-rustls-webpki = { version = "0.103.17", default-features = false, features = ["aws-lc-rs", "std"] }
-rustls-pki-types = "1.16"
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "http2", "tokio"] }
+bytes = "1"
+http = "1"
+http-body = "1"
+http-body-util = "0.1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-manual-roots-no-provider", "http2"] }
+tokio = { version = "1", default-features = false, features = ["macros", "net", "rt", "rt-multi-thread", "io-util", "time"] }
+tower = { version = "0.5", default-features = false, features = ["util"] }
+tower-layer = "0.3"
+tower-service = "0.3"
 proptest = "1"
 regex = "1"
 proc-macro2 = "1"
@@ -32,6 +41,7 @@ serde = { version = "1", features = ["derive"] }
 
 # Internal workspace crates
 corexml-as4 = { version = "0.1.0", path = "crates/corexml-as4" }
+corexml-axum = { version = "0.1.0", path = "crates/corexml-axum" }
 corexml-c14n = { version = "0.1.0", path = "crates/corexml-c14n" }
 corexml-catalogs = { version = "0.1.0", path = "crates/corexml-catalogs" }
 corexml-core = { version = "0.1.0", path = "crates/corexml-core" }
@@ -40,6 +50,7 @@ corexml-crypto-legacy = { version = "0.1.0", path = "crates/corexml-crypto-legac
 corexml-derive = { version = "0.1.0", path = "crates/corexml-derive" }
 corexml-dom = { version = "0.1.0", path = "crates/corexml-dom" }
 corexml-dtd-infoset = { version = "0.1.0", path = "crates/corexml-dtd-infoset" }
+corexml-http = { version = "0.1.0", path = "crates/corexml-http" }
 corexml-json = { version = "0.1.0", path = "crates/corexml-json" }
 corexml-relaxng = { version = "0.1.0", path = "crates/corexml-relaxng" }
 corexml-rm = { version = "0.1.0", path = "crates/corexml-rm" }
@@ -47,6 +58,7 @@ corexml-saml2 = { version = "0.1.0", path = "crates/corexml-saml2" }
 corexml-schema = { version = "0.1.0", path = "crates/corexml-schema" }
 corexml-schematron = { version = "0.1.0", path = "crates/corexml-schematron" }
 corexml-serde = { version = "0.1.0", path = "crates/corexml-serde" }
+corexml-soap = { version = "0.1.0", path = "crates/corexml-soap" }
 corexml-wsdl = { version = "0.1.0", path = "crates/corexml-wsdl" }
 corexml-xades = { version = "0.1.0", path = "crates/corexml-xades" }
 corexml-xpath = { version = "0.1.0", path = "crates/corexml-xpath" }

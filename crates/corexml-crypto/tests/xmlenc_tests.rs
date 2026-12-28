@@ -73,6 +73,25 @@ fn rsa_oaep_aes_gcm_element_and_content_round_trips() {
     assert!(dec_sc.open_decrypted_document().is_ok());
     assert_eq!(dec_sc.mode(), XmlEncryptionMode::Content);
 
+    // 3b. #Content replacement on a non-empty element (regression test for start_tag_end_offset).
+    let non_empty = br#"<Envelope><Secret Id="s3"><Inner>hello</Inner></Secret></Envelope>"#;
+    let enc_ne = encrypt_xml_element_by_id(
+        non_empty,
+        "s3",
+        XmlEncryptionMode::Content,
+        &recipient,
+        &enc_opts,
+    )
+    .unwrap();
+    assert!(
+        !std::str::from_utf8(enc_ne.as_slice())
+            .unwrap()
+            .contains("<<xenc:")
+    );
+    let dec_ne = decrypt_xml_document(enc_ne.as_slice(), &resolver, &dec_opts).unwrap();
+    assert_eq!(dec_ne.as_bytes(), non_empty);
+    assert_eq!(dec_ne.mode(), XmlEncryptionMode::Content);
+
     // 4. AES-128-GCM profile round-trip.
     let aes128_profile = XmlEncryptionProfile {
         allowed_content_algorithms: vec![XmlContentEncryptionAlgorithm::Aes128Gcm],

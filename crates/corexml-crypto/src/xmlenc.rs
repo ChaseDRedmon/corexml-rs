@@ -425,7 +425,7 @@ fn encrypt_selected_element(
                     Some(target.qname().to_owned()),
                 )
             } else {
-                let content_start = target.start_tag_end_offset().saturating_add(1);
+                let content_start = target.start_tag_end_offset();
                 let tail = utf8_xml.get(content_start..elem_end).ok_or_else(|| {
                     XmlSecurityError::new(
                         XmlSecurityFailureKind::InvalidInput,

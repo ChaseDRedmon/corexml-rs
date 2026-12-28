@@ -4,6 +4,7 @@
 use std::sync::OnceLock;
 
 use corexml_as4::{As4Limits, gzip_decompress, parse_ebms3_soap_envelope, parse_mime_package};
+use corexml_axum::negotiate_fhir_accept;
 use corexml_c14n::{
     XmlCanonicalizationAlgorithm, XmlCanonicalizationOptions, canonicalize_document,
     canonicalize_utf8, join_c14n11_uri, remove_dot_segments,
@@ -27,6 +28,7 @@ use corexml_crypto_legacy::{
 };
 use corexml_dom::{XmlDocument, XmlDocumentOptions, XmlIdProcessingMode};
 use corexml_dtd_infoset::{DtdInfosetOptions, DtdInfosetReader, DtdNamedEntityTable};
+use corexml_http::{MtomLimits, decode_http_xml_bytes, parse_media_type, parse_mtom_package};
 use corexml_json::{
     XmlJsonTranscodeOptions, fhir_json_to_xml, fhir_xml_to_json, json_to_xml, xml_to_json,
 };
@@ -47,6 +49,10 @@ use corexml_schematron::{
 use corexml_serde::{
     XmlDeserialize, XmlSerdeOptions, XmlSerialize, from_xml_bytes, serde_from_xml_bytes,
     serde_to_xml_bytes, to_xml_bytes,
+};
+use corexml_soap::{
+    SoapEnvelopeLimits, extract_issued_saml2_assertion_utf8, parse_rst, parse_rstr, parse_rstrc,
+    parse_soap_envelope,
 };
 use corexml_wsdl::{WsdlParseOptions, parse_wsdl11, parse_wsdl20};
 use corexml_xades::{
@@ -791,4 +797,36 @@ pub fn fuzz_as4_rm_wsdl(bytes: &[u8]) {
     };
     let _ = parse_wsdl11(bounded, &wsdl_opts, None);
     let _ = parse_wsdl20(bounded, &wsdl_opts, None);
+}
+
+/// Fuzz target 20: HTTP media types / RFC 7303 decoders, MTOM, FHIR Accept negotiation, and
+/// SOAP / WS-Trust 1.3/1.4 parsers.
+pub fn fuzz_http_axum_soap(bytes: &[u8]) {
+    let bounded = bytes.get(..16 * 1024).unwrap_or(bytes);
+    let _ = decode_http_xml_bytes(bounded, Some("utf-16"), 16 * 1024, true);
+    let _ = decode_http_xml_bytes(bounded, Some("windows-1252"), 16 * 1024, true);
+    let mtom_limits = MtomLimits {
+        max_root_xml_bytes: 8 * 1024,
+        max_part_bytes: 8 * 1024,
+        max_total_bytes: 16 * 1024,
+        max_parts: 8,
+        max_header_bytes: 1024,
+        max_cid_resolution_depth: 2,
+    };
+    if let Ok(s) = std::str::from_utf8(bounded) {
+        let _ = parse_media_type(s);
+        let _ = negotiate_fhir_accept(s, "application/fhir+json");
+        let _ = parse_mtom_package(s, bounded, &mtom_limits);
+    }
+    let soap_limits = SoapEnvelopeLimits {
+        max_envelope_bytes: 16 * 1024,
+        max_depth: 16,
+        max_attributes: 16,
+        max_headers: 16,
+    };
+    let _ = parse_soap_envelope(bounded, true, true, &[], &soap_limits);
+    let _ = parse_rst(bounded, &soap_limits);
+    let _ = parse_rstr(bounded, &soap_limits);
+    let _ = parse_rstrc(bounded, &soap_limits);
+    let _ = extract_issued_saml2_assertion_utf8(bounded, &soap_limits);
 }

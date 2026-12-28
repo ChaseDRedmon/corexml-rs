@@ -1,0 +1,36 @@
+[package]
+name = "corexml-axum"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Zero-unsafe Axum/Tower streaming XML extractors, RFC 9457 ProblemXml responses, and FHIR R4 Directory XML<->JSON bridge"
+readme = "../../README.md"
+keywords = ["xml", "axum", "tower", "fhir", "rfc9457"]
+categories = ["web-programming::http-server", "encoding"]
+
+[package.metadata.docs.rs]
+rustdoc-args = ["--cfg", "docsrs"]
+
+[dependencies]
+axum = { workspace = true }
+bytes = { workspace = true }
+corexml-core = { workspace = true }
+corexml-http = { workspace = true, default-features = false }
+corexml-json = { workspace = true }
+corexml-serde = { workspace = true }
+http = { workspace = true }
+http-body = { workspace = true }
+http-body-util = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+tower-layer = { workspace = true }
+tower-service = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }
+tower = { workspace = true }
+
+[lints]
+workspace = true
