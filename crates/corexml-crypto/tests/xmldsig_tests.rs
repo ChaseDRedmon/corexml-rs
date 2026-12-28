@@ -400,3 +400,120 @@ fn anti_xsw_tamper_legacy_bans_and_admission_gate() {
         ecdsa_der_to_raw_rs(&[0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x02, 0x00], 4).is_err()
     );
 }
+
+#[test]
+fn multi_reference_sign_targets_placeholder_when_prior_signature_exists() {
+    let Ok(assertion_signer) =
+        AwsLcEcdsaSigner::generate(XmlSignatureAlgorithm::EcdsaP256Sha256, None)
+    else {
+        return;
+    };
+    let Ok(msg_signer) = AwsLcEcdsaSigner::generate(XmlSignatureAlgorithm::EcdsaP256Sha256, None)
+    else {
+        return;
+    };
+
+    let assertion = br#"<saml:Assertion xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="assert-1"><saml:Issuer>qhin-a</saml:Issuer></saml:Assertion>"#;
+    let signed_assertion = sign_enveloped_xml(
+        assertion,
+        Some("assert-1"),
+        XmlCanonicalizationAlgorithm::ExclusiveC14n10WithoutComments,
+        &[],
+        XmlDigestAlgorithm::Sha256,
+        &assertion_signer,
+    );
+    assert!(signed_assertion.is_ok(), "{:?}", signed_assertion.err());
+    let signed_assertion = signed_assertion.unwrap_or_default();
+    let signed_assertion_str = std::str::from_utf8(signed_assertion.as_slice()).unwrap_or("");
+
+    let soap = format!(
+        r#"<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:wsu="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-utility-1.0.xsd"><s:Header><wsse:Security xmlns:wsse="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd"><wsu:Timestamp wsu:Id="ts-1"><wsu:Created>2026-12-27T00:00:00Z</wsu:Created></wsu:Timestamp>{signed_assertion_str}</wsse:Security></s:Header><s:Body wsu:Id="body-1"><Echo>hi</Echo></s:Body></s:Envelope>"#
+    );
+    let doc = XmlDocument::parse_str(&soap, XmlDocumentOptions::default());
+    assert!(doc.is_ok());
+    let Some(doc) = doc.ok() else {
+        return;
+    };
+    let sec_id = doc
+        .root()
+        .first_child_element("Header", "http://www.w3.org/2003/05/soap-envelope")
+        .and_then(|h| {
+            h.first_child_element(
+                "Security",
+                "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd",
+            )
+        })
+        .map(|s| s.node_id());
+    assert!(sec_id.is_some());
+    let Some(sec_id) = sec_id else {
+        return;
+    };
+
+    let signed_soap = sign_multi_reference_enveloped_xml(
+        soap.as_bytes(),
+        sec_id,
+        &["ts-1", "body-1"],
+        XmlCanonicalizationAlgorithm::ExclusiveC14n10WithoutComments,
+        &[],
+        XmlDigestAlgorithm::Sha256,
+        &msg_signer,
+    );
+    assert!(signed_soap.is_ok(), "{:?}", signed_soap.err());
+    let signed_soap = signed_soap.unwrap_or_default();
+
+    let reparsed = XmlDocument::parse(signed_soap.as_slice(), XmlDocumentOptions::default());
+    assert!(reparsed.is_ok());
+    let Some(reparsed) = reparsed.ok() else {
+        return;
+    };
+    let sec = reparsed
+        .root()
+        .first_child_element("Header", "http://www.w3.org/2003/05/soap-envelope")
+        .and_then(|h| {
+            h.first_child_element(
+                "Security",
+                "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd",
+            )
+        });
+    assert!(sec.is_some());
+    let Some(sec) = sec else {
+        return;
+    };
+    let assertion_sig = sec
+        .first_child_element("Assertion", "urn:oasis:names:tc:SAML:2.0:assertion")
+        .and_then(|a| a.first_child_element("Signature", "http://www.w3.org/2000/09/xmldsig#"))
+        .map(|s| s.node_id());
+    let msg_sig = sec
+        .first_child_element("Signature", "http://www.w3.org/2000/09/xmldsig#")
+        .map(|s| s.node_id());
+    assert!(assertion_sig.is_some() && msg_sig.is_some());
+    let (Some(assertion_sig), Some(msg_sig)) = (assertion_sig, msg_sig) else {
+        return;
+    };
+
+    let assert_trust = StaticPublicKeyTrustPolicy::new(vec![assertion_signer.public_key()]);
+    let msg_trust = StaticPublicKeyTrustPolicy::new(vec![msg_signer.public_key()]);
+
+    assert!(
+        corexml_crypto::verify_document_signature(
+            &reparsed,
+            assertion_sig,
+            &XmlSignatureProfile::saml2_tefca_enveloped(),
+            &assert_trust,
+            None,
+            None,
+        )
+        .is_ok()
+    );
+    assert!(
+        corexml_crypto::verify_document_signature(
+            &reparsed,
+            msg_sig,
+            &XmlSignatureProfile::soap_multi_reference(),
+            &msg_trust,
+            None,
+            None,
+        )
+        .is_ok()
+    );
+}

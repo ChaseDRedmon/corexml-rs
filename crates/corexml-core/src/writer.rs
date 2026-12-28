@@ -455,6 +455,28 @@ impl Utf8XmlWriter {
         Ok(())
     }
 
+    /// Writes a pre-validated raw XML fragment directly inside the currently open element.
+    ///
+    /// Rejects calls outside an open element and validates every scalar value against the active
+    /// XML version's raw character rules.
+    pub fn write_raw_xml(&mut self, raw_xml: &str) -> Result<(), XmlProcessingError> {
+        if self.stack.is_empty() {
+            return Err(XmlProcessingError::new(
+                XmlProcessingFailureKind::MalformedXml,
+            ));
+        }
+        self.close_open_start_tag()?;
+        for ch in raw_xml.chars() {
+            if !self.is_valid_raw_char(ch) {
+                return Err(XmlProcessingError::new(
+                    XmlProcessingFailureKind::IllegalCharacter,
+                ));
+            }
+        }
+        self.buf.extend_from_slice(raw_xml.as_bytes());
+        Ok(())
+    }
+
     /// Writes a `<![CDATA[...]]>` section, splitting embedded `]]>` breakouts when
     /// `options.prevent_breakouts` is enabled.
     pub fn write_cdata(&mut self, text: &str) -> Result<(), XmlProcessingError> {

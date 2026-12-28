@@ -389,3 +389,26 @@ fn owned_element_node_mutation_and_deep_nesting_iterative() {
     assert_eq!(deep_doc.root().inner_text().as_str(), "z");
     assert!(deep_doc.root().to_element_node(256).is_ok());
 }
+
+#[test]
+fn has_processing_instructions_detects_prolog_nested_and_epilog_pis() {
+    let clean = XmlDocument::parse_str(
+        r#"<?xml version="1.0" encoding="UTF-8"?><Root><Child>ok</Child></Root>"#,
+        XmlDocumentOptions::default(),
+    );
+    assert!(clean.is_ok());
+    assert!(!clean.is_ok_and(|d| d.has_processing_instructions()));
+
+    for pi_xml in [
+        "<?pi-prolog a=1?><Root/>",
+        "<Root><?pi-nested a=1?></Root>",
+        "<Root/><?pi-epilog a=1?>",
+    ] {
+        let doc = XmlDocument::parse_str(pi_xml, XmlDocumentOptions::default());
+        assert!(doc.is_ok(), "failed to parse {pi_xml}: {:?}", doc.err());
+        assert!(
+            doc.is_ok_and(|d| d.has_processing_instructions()),
+            "expected PI detection for {pi_xml}"
+        );
+    }
+}

@@ -282,3 +282,26 @@ fn scalar_codecs_enforce_strict_xsd_rules() {
         Some(XmlProcessingFailureKind::MaxSizeExceeded)
     );
 }
+
+#[test]
+fn writer_write_raw_xml_validates_position_and_chars() {
+    let mut w = Utf8XmlWriter::new(Utf8XmlWriterOptions::default());
+    assert_eq!(
+        w.write_raw_xml("<a/>").err().map(|e| e.kind),
+        Some(XmlProcessingFailureKind::MalformedXml)
+    );
+    assert!(w.write_start_element("Root").is_ok());
+    assert_eq!(
+        w.write_raw_xml("<bad\0/>").err().map(|e| e.kind),
+        Some(XmlProcessingFailureKind::IllegalCharacter)
+    );
+    assert!(w.write_raw_xml(r#"<Child k="1">ok</Child>"#).is_ok());
+    assert!(w.write_end_element().is_ok());
+    let out = w.finish();
+    assert!(out.is_ok());
+    let out = out.unwrap_or_default();
+    assert_eq!(
+        std::str::from_utf8(out.as_slice()),
+        Ok(r#"<Root><Child k="1">ok</Child></Root>"#)
+    );
+}

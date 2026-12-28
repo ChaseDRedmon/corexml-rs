@@ -453,6 +453,15 @@ impl XmlDocument {
         self.rows.len()
     }
 
+    /// Returns `true` if the document contains any processing instruction node (prolog, nested,
+    /// or epilog; excluding the leading XML declaration).
+    #[must_use]
+    pub fn has_processing_instructions(&self) -> bool {
+        self.rows
+            .iter()
+            .any(|r| r.kind() == Some(RowKind::ProcessingInstruction))
+    }
+
     /// Returns the BOM-stripped validated UTF-8 bytes of the parsed document.
     #[must_use]
     pub fn raw_utf8(&self) -> &[u8] {

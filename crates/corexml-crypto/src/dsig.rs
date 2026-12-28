@@ -906,16 +906,7 @@ pub fn sign_multi_reference_enveloped_xml(
     let spliced = splice_into_element(doc.raw_utf8(), parent_elem, sig_xml.as_slice())?;
     let reparsed = XmlDocument::parse(spliced.as_slice(), XmlDocumentOptions::default())
         .map_err(XmlSecurityError::from)?;
-    let si_elem = reparsed
-        .root()
-        .descendants(true)
-        .find(|e| e.local_name() == "SignedInfo" && e.namespace_uri() == DSIG_NS_URI)
-        .ok_or_else(|| {
-            XmlSecurityError::new(
-                XmlSecurityFailureKind::MalformedXml_mapped(),
-                "CXML_SEC_SIGNED_INFO",
-            )
-        })?;
+    let si_elem = find_placeholder_signed_info(&reparsed)?;
     let canonical_si = canonicalize_element(si_elem, &c14n_opts).map_err(XmlSecurityError::from)?;
     let digest = sig_alg
         .digest_algorithm()
@@ -1148,18 +1139,35 @@ fn prepare_enveloped_sign(
     let spliced = splice_into_element(doc.raw_utf8(), target_elem, sig_xml.as_slice())?;
     let reparsed = XmlDocument::parse(spliced.as_slice(), XmlDocumentOptions::default())
         .map_err(XmlSecurityError::from)?;
-    let si_elem = reparsed
+    let si_elem = find_placeholder_signed_info(&reparsed)?;
+    let canonical_si = canonicalize_element(si_elem, &c14n_opts).map_err(XmlSecurityError::from)?;
+    Ok((spliced, sig_alg, canonical_si))
+}
+
+fn find_placeholder_signed_info(doc: &XmlDocument) -> Result<XmlElementView<'_>, XmlSecurityError> {
+    let sig_elem = doc
         .root()
         .descendants(true)
-        .find(|e| e.local_name() == "SignedInfo" && e.namespace_uri() == DSIG_NS_URI)
+        .find(|s| {
+            s.local_name() == "Signature"
+                && s.namespace_uri() == DSIG_NS_URI
+                && s.first_child_element("SignatureValue", DSIG_NS_URI)
+                    .is_some_and(|v| v.inner_text().as_str() == PLACEHOLDER_SIG)
+        })
         .ok_or_else(|| {
             XmlSecurityError::new(
                 XmlSecurityFailureKind::TargetNotFound,
                 "CXML_SEC_SIGNED_INFO",
             )
         })?;
-    let canonical_si = canonicalize_element(si_elem, &c14n_opts).map_err(XmlSecurityError::from)?;
-    Ok((spliced, sig_alg, canonical_si))
+    sig_elem
+        .first_child_element("SignedInfo", DSIG_NS_URI)
+        .ok_or_else(|| {
+            XmlSecurityError::new(
+                XmlSecurityFailureKind::TargetNotFound,
+                "CXML_SEC_SIGNED_INFO",
+            )
+        })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1398,15 +1406,4 @@ fn finalize_placeholder(
     out.extend_from_slice(b64.as_bytes());
     out.extend_from_slice(tail.as_bytes());
     Ok(out)
-}
-
-trait FailureKindExt {
-    #[allow(non_snake_case)]
-    fn MalformedXml_mapped() -> Self;
-}
-
-impl FailureKindExt for XmlSecurityFailureKind {
-    fn MalformedXml_mapped() -> Self {
-        Self::TargetNotFound
-    }
 }
