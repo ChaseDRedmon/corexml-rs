@@ -321,6 +321,9 @@ impl<'a> Utf8XmlReader<'a> {
                         self.state = ReaderState::Prolog;
                         return Ok(Some(XmlEvent::XmlDeclaration(decl)));
                     }
+                    if self.options.version == XmlVersion::Xml11 {
+                        return Err(self.err(XmlProcessingFailureKind::MalformedXml));
+                    }
                     self.state = ReaderState::Prolog;
                 }
                 ReaderState::Prolog => {
@@ -479,7 +482,12 @@ impl<'a> Utf8XmlReader<'a> {
         Ok(())
     }
 
-    fn skip_xml_whitespace(&mut self) -> Result<bool, XmlProcessingError> {
+    fn is_active_xml_whitespace(&self, ch: char) -> bool {
+        matches!(ch, ' ' | '\t' | '\r' | '\n')
+            || (self.options.version == XmlVersion::Xml11 && matches!(ch, '\u{0085}' | '\u{2028}'))
+    }
+
+    fn skip_xml_decl_whitespace(&mut self) -> Result<bool, XmlProcessingError> {
         let mut saw_ws = false;
         while let Some(ch) = self.peek_char() {
             if matches!(ch, ' ' | '\t' | '\r' | '\n') {
@@ -492,9 +500,22 @@ impl<'a> Utf8XmlReader<'a> {
         Ok(saw_ws)
     }
 
+    fn skip_xml_whitespace(&mut self) -> Result<bool, XmlProcessingError> {
+        let mut saw_ws = false;
+        while let Some(ch) = self.peek_char() {
+            if self.is_active_xml_whitespace(ch) {
+                let _ = self.next_normalized_char()?;
+                saw_ws = true;
+            } else {
+                break;
+            }
+        }
+        Ok(saw_ws)
+    }
+
     fn skip_misc_whitespace(&mut self) -> Result<(), XmlProcessingError> {
         while let Some(ch) = self.peek_char() {
-            if matches!(ch, ' ' | '\t' | '\r' | '\n') {
+            if self.is_active_xml_whitespace(ch) {
                 let _ = self.next_normalized_char()?;
             } else {
                 break;
@@ -505,7 +526,7 @@ impl<'a> Utf8XmlReader<'a> {
 
     fn parse_xml_declaration(&mut self) -> Result<XmlDecl, XmlProcessingError> {
         self.consume_literal("<?xml")?;
-        if !self.skip_xml_whitespace()? {
+        if !self.skip_xml_decl_whitespace()? {
             return Err(self.err(XmlProcessingFailureKind::MalformedXml));
         }
 
@@ -525,7 +546,7 @@ impl<'a> Utf8XmlReader<'a> {
         let mut encoding: Option<String> = None;
         let mut standalone: Option<bool> = None;
 
-        let mut saw_ws = self.skip_xml_whitespace()?;
+        let mut saw_ws = self.skip_xml_decl_whitespace()?;
         if self.remaining().starts_with("?>") {
             self.consume_literal("?>")?;
             return Ok(XmlDecl {
@@ -561,7 +582,7 @@ impl<'a> Utf8XmlReader<'a> {
             _ => return Err(self.err(XmlProcessingFailureKind::MalformedXml)),
         }
 
-        saw_ws = self.skip_xml_whitespace()?;
+        saw_ws = self.skip_xml_decl_whitespace()?;
         if self.remaining().starts_with("?>") {
             self.consume_literal("?>")?;
             return Ok(XmlDecl {
@@ -582,7 +603,7 @@ impl<'a> Utf8XmlReader<'a> {
         }
         standalone = Some(parse_standalone_value(&last_val, self.line, self.column)?);
 
-        let _ = self.skip_xml_whitespace()?;
+        let _ = self.skip_xml_decl_whitespace()?;
         self.consume_literal("?>")?;
         Ok(XmlDecl {
             version,
@@ -608,9 +629,9 @@ impl<'a> Utf8XmlReader<'a> {
         if name.is_empty() {
             return Err(self.err(XmlProcessingFailureKind::MalformedXml));
         }
-        let _ = self.skip_xml_whitespace()?;
+        let _ = self.skip_xml_decl_whitespace()?;
         self.consume_literal("=")?;
-        let _ = self.skip_xml_whitespace()?;
+        let _ = self.skip_xml_decl_whitespace()?;
         let quote = match self.peek_char() {
             Some(q @ ('"' | '\'')) => q,
             _ => return Err(self.err(XmlProcessingFailureKind::MalformedXml)),
@@ -628,7 +649,7 @@ impl<'a> Utf8XmlReader<'a> {
                 self.column = self.column.saturating_add(1);
                 return Ok((name.to_owned(), val.to_owned()));
             }
-            if !self.is_valid_raw_char(ch) || matches!(ch, '\r' | '\n') {
+            if !self.is_valid_raw_char(ch) || matches!(ch, '\r' | '\n' | '\u{0085}' | '\u{2028}') {
                 return Err(self.err(XmlProcessingFailureKind::MalformedXml));
             }
             self.pos = self.pos.saturating_add(ch.len_utf8());

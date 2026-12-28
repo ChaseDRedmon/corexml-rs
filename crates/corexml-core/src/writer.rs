@@ -759,6 +759,12 @@ impl Utf8XmlWriter {
                 '\t' => self.buf.extend_from_slice(b"&#x9;"),
                 '\n' => self.buf.extend_from_slice(b"&#xA;"),
                 '\r' => self.buf.extend_from_slice(b"&#xD;"),
+                '\u{0085}' if self.options.version == XmlVersion::Xml11 => {
+                    self.buf.extend_from_slice(b"&#x85;");
+                }
+                '\u{2028}' if self.options.version == XmlVersion::Xml11 => {
+                    self.buf.extend_from_slice(b"&#x2028;");
+                }
                 _ if self.options.version == XmlVersion::Xml11 && !is_valid_xml_11_raw_char(ch) => {
                     let esc = format!("&#x{:X};", ch as u32);
                     self.buf.extend_from_slice(esc.as_bytes());
@@ -796,6 +802,12 @@ impl Utf8XmlWriter {
             '<' => self.buf.extend_from_slice(b"&lt;"),
             '>' => self.buf.extend_from_slice(b"&gt;"),
             '\r' => self.buf.extend_from_slice(b"&#xD;"),
+            '\u{0085}' if self.options.version == XmlVersion::Xml11 => {
+                self.buf.extend_from_slice(b"&#x85;");
+            }
+            '\u{2028}' if self.options.version == XmlVersion::Xml11 => {
+                self.buf.extend_from_slice(b"&#x2028;");
+            }
             _ if self.options.version == XmlVersion::Xml11 && !is_valid_xml_11_raw_char(ch) => {
                 let esc = format!("&#x{:X};", ch as u32);
                 self.buf.extend_from_slice(esc.as_bytes());

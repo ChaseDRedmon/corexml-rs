@@ -6,6 +6,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+exclude = [
+    "tests/w3c_20130923_dtd_corpus.rs",
+    "corpus/**",
+]
 
 [lints]
 workspace = true

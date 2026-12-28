@@ -19,7 +19,7 @@ pub use entities::{DtdNamedEntityTable, is_predefined_xml_entity, resolve_predef
 pub use error::{DtdInfosetError, DtdInfosetFailureKind};
 pub use model::{
     DtdAttDef, DtdAttDefault, DtdDefaultedAttribute, DtdInfosetDocument, DtdMetadata, DtdNotation,
-    DtdUnparsedEntity,
+    DtdProcessingInstruction, DtdUnparsedEntity, is_non_cdata_type,
 };
 pub use options::{DtdInfosetOptions, ExternalDtdLimits};
 pub use reader::DtdInfosetReader;

@@ -357,3 +357,117 @@ fn reader_classifies_unknown_named_entities() {
         Err(XmlProcessingFailureKind::UnknownEntity)
     );
 }
+
+#[test]
+fn xml11_nel_ls_whitespace_decl_requirement_and_char_ref_roundtrip() {
+    let xml11 = Utf8XmlReaderOptions {
+        version: XmlVersion::Xml11,
+        ..Utf8XmlReaderOptions::default()
+    };
+
+    for eol in ["\u{0085}", "\u{2028}", "\r\u{0085}", "\r\n", "\r"] {
+        let doc = format!(
+            "<?xml version=\"1.1\"?><r{eol}a=\"x{eol}y\">x{eol}y<![CDATA[x{eol}y]]><?p x{eol}y?><!--x{eol}y--></r{eol}>"
+        );
+        let events = collect_events(&doc, xml11);
+        assert!(
+            events.is_ok(),
+            "expected XML 1.1 EOL acceptance: {events:?}"
+        );
+        let events = events.unwrap_or_default();
+        let attr_val = events.iter().find_map(|e| match e {
+            XmlEvent::StartElement { attributes, .. } => {
+                attributes.first().map(|a| a.value.as_str())
+            }
+            _ => None,
+        });
+        assert_eq!(attr_val, Some("x y"));
+
+        let text_val = events.iter().find_map(|e| match e {
+            XmlEvent::Text(t) => Some(t.as_str()),
+            _ => None,
+        });
+        assert_eq!(text_val, Some("x\ny"));
+
+        let cdata_val = events.iter().find_map(|e| match e {
+            XmlEvent::CData(c) => Some(c.as_str()),
+            _ => None,
+        });
+        assert_eq!(cdata_val, Some("x\ny"));
+
+        let pi_val = events.iter().find_map(|e| match e {
+            XmlEvent::ProcessingInstruction { data, .. } => Some(data.as_str()),
+            _ => None,
+        });
+        assert_eq!(pi_val, Some("x\ny"));
+
+        let comment_val = events.iter().find_map(|e| match e {
+            XmlEvent::Comment(c) => Some(c.as_str()),
+            _ => None,
+        });
+        assert_eq!(comment_val, Some("x\ny"));
+    }
+
+    // CR + LS is two separate line endings, unlike CR + NEL.
+    let cr_ls = collect_events("<?xml version=\"1.1\"?><r>x\r\u{2028}y</r>", xml11);
+    assert!(cr_ls.is_ok());
+    let cr_ls_text = cr_ls.unwrap_or_default().into_iter().find_map(|e| match e {
+        XmlEvent::Text(t) => Some(t.as_str().to_owned()),
+        _ => None,
+    });
+    assert_eq!(cr_ls_text.as_deref(), Some("x\n\ny"));
+
+    // XML 1.1 requires an initial XML 1.1 declaration and rejects NEL/LS inside XMLDecl.
+    for rejected in [
+        "<r/>",
+        "<?xml version=\"1.0\"?><r/>",
+        " <?xml version=\"1.1\"?><r/>",
+        "<!--c--><?xml version=\"1.1\"?><r/>",
+        "<?xml\u{0085}version=\"1.1\"?><r/>",
+        "<?xml\u{2028}version=\"1.1\"?><r/>",
+        "<?xml version\u{0085}=\"1.1\"?><r/>",
+        "<?xml version=\"1.1\"\u{0085}encoding=\"utf-8\"?><r/>",
+        "<?xml version=\"1.1\"\u{2028}encoding=\"utf-8\"?><r/>",
+    ] {
+        assert_eq!(
+            collect_events(rejected, xml11),
+            Err(XmlProcessingFailureKind::MalformedXml),
+            "expected XML 1.1 rejection for {rejected:?}"
+        );
+    }
+
+    // Character-referenced NEL and LS survive writer round-trip intact.
+    let refs = "<?xml version=\"1.1\"?><r a=\"&#x85;&#x2028;\">&#x85;&#x2028;</r>";
+    let parsed = collect_events(refs, xml11);
+    assert!(parsed.is_ok());
+    let mut w = Utf8XmlWriter::new(Utf8XmlWriterOptions {
+        version: XmlVersion::Xml11,
+        ..Utf8XmlWriterOptions::default()
+    });
+    assert!(w.write_xml_declaration(None, None).is_ok());
+    assert!(w.write_start_element("r").is_ok());
+    assert!(w.write_attribute("a", "\u{0085}\u{2028}").is_ok());
+    assert!(w.write_text("\u{0085}\u{2028}").is_ok());
+    assert!(w.write_end_element().is_ok());
+    let out = w.finish();
+    assert!(out.is_ok());
+    let out = out.unwrap_or_default();
+    let out_str = std::str::from_utf8(out.as_slice());
+    assert_eq!(
+        out_str,
+        Ok("<?xml version=\"1.1\"?><r a=\"&#x85;&#x2028;\">&#x85;&#x2028;</r>")
+    );
+    let reparsed = collect_events(out_str.unwrap_or(""), xml11);
+    assert!(reparsed.is_ok());
+    let reparsed_events = reparsed.unwrap_or_default();
+    let rt_attr = reparsed_events.iter().find_map(|e| match e {
+        XmlEvent::StartElement { attributes, .. } => attributes.first().map(|a| a.value.as_str()),
+        _ => None,
+    });
+    let rt_text = reparsed_events.iter().find_map(|e| match e {
+        XmlEvent::Text(t) => Some(t.as_str()),
+        _ => None,
+    });
+    assert_eq!(rt_attr, Some("\u{0085}\u{2028}"));
+    assert_eq!(rt_text, Some("\u{0085}\u{2028}"));
+}

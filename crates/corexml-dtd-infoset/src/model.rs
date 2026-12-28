@@ -5,6 +5,22 @@ use std::collections::HashMap;
 use corexml_core::ScrubbedBuf;
 use corexml_dom::XmlDocument;
 
+/// Processing instruction recorded inside an internal DTD subset.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DtdProcessingInstruction {
+    /// Processing instruction target NCName.
+    pub target: String,
+    /// Processing instruction data (empty if none; leading separator whitespace stripped).
+    pub data: String,
+}
+
+/// Returns `true` when `att_type` is not `CDATA` and therefore requires XML 1.0 §3.3.3
+/// leading/trailing space trimming and space-run collapsing during normalization.
+#[must_use]
+pub fn is_non_cdata_type(att_type: &str) -> bool {
+    att_type != "CDATA"
+}
+
 /// Declared `<!NOTATION>` record exposed without executing external viewers or fetches.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DtdNotation {
@@ -96,6 +112,7 @@ pub struct DtdInfosetDocument {
     defaulted_attributes: Vec<DtdDefaultedAttribute>,
     unparsed_entities: HashMap<String, DtdUnparsedEntity>,
     notations: HashMap<String, DtdNotation>,
+    internal_subset_pis: Vec<DtdProcessingInstruction>,
 }
 
 impl DtdInfosetDocument {
@@ -106,6 +123,7 @@ impl DtdInfosetDocument {
         defaulted_attributes: Vec<DtdDefaultedAttribute>,
         unparsed_entities: HashMap<String, DtdUnparsedEntity>,
         notations: HashMap<String, DtdNotation>,
+        internal_subset_pis: Vec<DtdProcessingInstruction>,
     ) -> Self {
         Self {
             document,
@@ -114,6 +132,7 @@ impl DtdInfosetDocument {
             defaulted_attributes,
             unparsed_entities,
             notations,
+            internal_subset_pis,
         }
     }
 
@@ -163,5 +182,11 @@ impl DtdInfosetDocument {
     #[must_use]
     pub fn get_notation(&self, name: &str) -> Option<&DtdNotation> {
         self.notations.get(name)
+    }
+
+    /// Returns processing instructions encountered inside the internal DTD subset.
+    #[must_use]
+    pub fn internal_subset_pis(&self) -> &[DtdProcessingInstruction] {
+        &self.internal_subset_pis
     }
 }
