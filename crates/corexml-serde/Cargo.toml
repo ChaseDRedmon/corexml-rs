@@ -1,0 +1,22 @@
+[package]
+name = "corexml-serde"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Bounded, zero-unsafe typed XML serialization, derive traits, and serde bridge backed by corexml-core"
+
+[features]
+default = ["derive"]
+derive = ["dep:corexml-derive"]
+
+[dependencies]
+corexml-core = { workspace = true }
+corexml-derive = { workspace = true, optional = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+zeroize = { workspace = true }
+
+[lints]
+workspace = true

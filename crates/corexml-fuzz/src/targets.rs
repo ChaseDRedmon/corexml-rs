@@ -20,6 +20,10 @@ use corexml_crypto::{
 };
 use corexml_dom::{XmlDocument, XmlDocumentOptions, XmlIdProcessingMode};
 use corexml_schema::{XmlCompiledSchema, XmlSchemaCompilationOptions, XmlSchemaValidationOptions};
+use corexml_serde::{
+    XmlDeserialize, XmlSerdeOptions, XmlSerialize, from_xml_bytes, serde_from_xml_bytes,
+    serde_to_xml_bytes, to_xml_bytes,
+};
 use corexml_xpath::{
     XmlNamespaceContext, XmlXPathContext, XmlXPathDocument, XmlXPathExpression, XmlXPathOptions,
 };
@@ -364,5 +368,38 @@ pub fn fuzz_xsd_compile_and_validate(bytes: &[u8]) {
     if let Ok(compiled) = XmlCompiledSchema::compile_bytes(bounded, &compile_opts) {
         let _ = compiled.validate_bytes(bounded, &val_opts);
         let _ = compiled.validate_bytes(b"<root><a>1</a></root>", &val_opts);
+    }
+}
+
+/// Fuzz target 10: bounded derived `XmlDeserialize`/`XmlSerialize` and `serde` XML bridge.
+pub fn fuzz_serde_bridge(bytes: &[u8]) {
+    #[derive(Debug, XmlSerialize, XmlDeserialize, serde::Serialize, serde::Deserialize)]
+    #[xml(root = "Fuzz")]
+    struct FuzzDoc {
+        #[xml(attr)]
+        #[serde(rename = "@id")]
+        id: Option<String>,
+        #[xml(default)]
+        #[serde(default)]
+        item: Vec<String>,
+    }
+
+    let bounded = bytes.get(..16 * 1024).unwrap_or(bytes);
+    let opts = XmlSerdeOptions {
+        max_document_bytes: 16 * 1024,
+        max_depth: 16,
+        max_elements: 256,
+        max_attributes_per_element: 32,
+        max_collection_items: 64,
+        max_text_bytes: 4096,
+        max_decoded_binary_bytes: 1024,
+        root_name: Some("Fuzz".to_owned()),
+        ..XmlSerdeOptions::default()
+    };
+    if let Ok(doc) = from_xml_bytes::<FuzzDoc>(bounded, &opts) {
+        let _ = to_xml_bytes(&doc, &opts);
+    }
+    if let Ok(doc) = serde_from_xml_bytes::<FuzzDoc>(bounded, &opts) {
+        let _ = serde_to_xml_bytes(&doc, &opts);
     }
 }

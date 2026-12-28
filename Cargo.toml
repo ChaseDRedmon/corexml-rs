@@ -24,6 +24,10 @@ rustls-webpki = { version = "0.103.17", default-features = false, features = ["a
 rustls-pki-types = "1.16"
 proptest = "1"
 regex = "1"
+proc-macro2 = "1"
+quote = "1"
+syn = { version = "2", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
 
 # Internal workspace crates
 corexml-core = { version = "0.1.0", path = "crates/corexml-core" }
@@ -33,6 +37,8 @@ corexml-crypto = { version = "0.1.0", path = "crates/corexml-crypto" }
 corexml-xpath = { version = "0.1.0", path = "crates/corexml-xpath" }
 corexml-catalogs = { version = "0.1.0", path = "crates/corexml-catalogs" }
 corexml-schema = { version = "0.1.0", path = "crates/corexml-schema" }
+corexml-derive = { version = "0.1.0", path = "crates/corexml-derive" }
+corexml-serde = { version = "0.1.0", path = "crates/corexml-serde" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

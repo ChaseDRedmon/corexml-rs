@@ -263,6 +263,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "corexml-derive"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "corexml-dom"
 version = "0.1.0"
 dependencies = [
@@ -280,8 +289,10 @@ dependencies = [
  "corexml-crypto",
  "corexml-dom",
  "corexml-schema",
+ "corexml-serde",
  "corexml-xpath",
  "proptest",
+ "serde",
 ]
 
 [[package]]
@@ -292,6 +303,17 @@ dependencies = [
  "corexml-core",
  "corexml-dom",
  "regex",
+ "thiserror",
+ "zeroize",
+]
+
+[[package]]
+name = "corexml-serde"
+version = "0.1.0"
+dependencies = [
+ "corexml-core",
+ "corexml-derive",
+ "serde",
  "thiserror",
  "zeroize",
 ]

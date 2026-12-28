@@ -1,0 +1,331 @@
+//! Integration and security tests for `#[derive(XmlSerialize, XmlDeserialize)]`.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use corexml_serde::{
+    ScrubbedBuf, ScrubbedString, XmlDeserialize, XmlSerdeErrorKind, XmlSerdeOptions, XmlSerialize,
+    XmlUnmappedMemberHandling, XsdDateTime, XsdDuration, from_xml_str, scrubbed_string,
+    to_xml_string,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq, XmlSerialize, XmlDeserialize)]
+enum Status {
+    #[xml(rename = "active")]
+    Active,
+    #[xml(rename = "retired")]
+    Retired,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, XmlSerialize, XmlDeserialize)]
+struct Code {
+    #[xml(attr)]
+    system: String,
+    #[xml(text)]
+    value: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, XmlSerialize, XmlDeserialize)]
+struct NoteA {
+    #[xml(attr)]
+    author: String,
+    #[xml(text)]
+    body: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, XmlSerialize, XmlDeserialize)]
+struct NoteB {
+    code: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, XmlSerialize, XmlDeserialize)]
+enum TaggedChoice {
+    #[xml(rename = "alpha")]
+    Alpha(NoteA),
+    #[xml(rename = "beta")]
+    Beta(NoteB),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, XmlSerialize, XmlDeserialize)]
+#[xml(polymorphic)]
+enum PolyPayload {
+    #[xml(rename = "NoteAType")]
+    A(NoteA),
+    #[xml(rename = "NoteBType")]
+    B(NoteB),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, XmlSerialize, XmlDeserialize)]
+#[xml(polymorphic, discriminator = "kind")]
+enum CustomPoly {
+    #[xml(rename = "first")]
+    First(NoteB),
+    #[xml(rename = "second")]
+    Second(NoteA),
+}
+
+#[derive(Debug, Clone, PartialEq, XmlSerialize, XmlDeserialize)]
+#[xml(root = "Patient", namespace = "urn:example:hl7")]
+struct Patient {
+    #[xml(attr)]
+    id: String,
+    #[xml(attr)]
+    opt_attr: Option<u32>,
+    status: Status,
+    #[xml(nillable)]
+    middle_name: Option<String>,
+    nickname: Option<String>,
+    #[xml(default)]
+    score: u32,
+    #[xml(skip)]
+    local_only: usize,
+    secret_ssn: ScrubbedString,
+    digest: ScrubbedBuf,
+    recorded_at: XsdDateTime,
+    duration: XsdDuration,
+    ratio: f64,
+    code: Code,
+    tag: Vec<String>,
+    #[xml(item = "entry")]
+    items: Vec<NoteB>,
+    choice: TaggedChoice,
+    payload: PolyPayload,
+    custom_poly: CustomPoly,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, XmlSerialize, XmlDeserialize)]
+#[xml(root = "StrictDoc", deny_unknown)]
+struct StrictDoc {
+    #[xml(attr)]
+    id: String,
+    value: String,
+}
+
+#[test]
+fn round_trips_derived_struct_enums_polymorphic_and_scrubbed_types() {
+    let mut digest = ScrubbedBuf::new();
+    digest.extend_from_slice(&[0xDE, 0xAD, 0xBE, 0xEF]);
+
+    let sample = Patient {
+        id: "p-1".to_owned(),
+        opt_attr: Some(7),
+        status: Status::Active,
+        middle_name: None,
+        nickname: None,
+        score: 42,
+        local_only: 99,
+        secret_ssn: scrubbed_string("000-00-0000"),
+        digest,
+        recorded_at: XsdDateTime {
+            year: 2026,
+            month: 12,
+            day: 28,
+            hour: 10,
+            minute: 30,
+            second: 45,
+            nanoseconds: 500_000_000,
+            offset_minutes: Some(0),
+        },
+        duration: XsdDuration {
+            negative: false,
+            years: 1,
+            months: 2,
+            days: 3,
+            hours: 4,
+            minutes: 5,
+            seconds: 6,
+            nanoseconds: 0,
+        },
+        ratio: 1.5,
+        code: Code {
+            system: "http://loinc.org".to_owned(),
+            value: "34133-9".to_owned(),
+        },
+        tag: vec!["one".to_owned(), "two".to_owned()],
+        items: vec![NoteB { code: 10 }, NoteB { code: 20 }],
+        choice: TaggedChoice::Alpha(NoteA {
+            author: "dr".to_owned(),
+            body: "ok".to_owned(),
+        }),
+        payload: PolyPayload::B(NoteB { code: 77 }),
+        custom_poly: CustomPoly::First(NoteB { code: 5 }),
+    };
+
+    let opts = XmlSerdeOptions::default();
+    let xml = to_xml_string(&sample, &opts).unwrap();
+    assert!(
+        xml.as_str().contains("xsi:nil=\"true\""),
+        "xml: {}",
+        xml.as_str()
+    );
+    assert!(
+        xml.as_str().contains("xsi:type=\"NoteBType\""),
+        "xml: {}",
+        xml.as_str()
+    );
+
+    let decoded: Patient = from_xml_str(xml.as_str(), &opts).unwrap();
+    let mut expected = sample;
+    expected.local_only = 0; // skipped field resets to Default
+    assert_eq!(decoded, expected);
+}
+
+#[test]
+fn rejects_dtd_pi_nil_violations_duplicates_unknowns_and_bad_polymorphic() {
+    let opts = XmlSerdeOptions::default();
+
+    // 1. DTD hard-rejected.
+    let err = from_xml_str::<StrictDoc>(
+        r#"<!DOCTYPE StrictDoc><StrictDoc id="1"><value>a</value></StrictDoc>"#,
+        &opts,
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, XmlSerdeErrorKind::DtdProhibited);
+
+    // 2. PI hard-rejected by default, allowed when opted out.
+    let pi_xml = r#"<?pi test?><StrictDoc id="1"><value>a</value></StrictDoc>"#;
+    let err = from_xml_str::<StrictDoc>(pi_xml, &opts).unwrap_err();
+    assert_eq!(err.kind, XmlSerdeErrorKind::ProcessingInstructionProhibited);
+    let allow_pi = XmlSerdeOptions {
+        reject_processing_instructions: false,
+        ..XmlSerdeOptions::default()
+    };
+    assert_eq!(
+        from_xml_str::<StrictDoc>(pi_xml, &allow_pi).unwrap().value,
+        "a"
+    );
+
+    // 3. Duplicate non-Vec element rejected (both required and Option).
+    let dup_xml = r#"<StrictDoc id="1"><value>a</value><value>b</value></StrictDoc>"#;
+    let err = from_xml_str::<StrictDoc>(dup_xml, &opts).unwrap_err();
+    assert_eq!(err.kind, XmlSerdeErrorKind::DuplicateMember);
+
+    #[allow(dead_code)]
+    #[derive(Debug, XmlDeserialize)]
+    #[xml(root = "OptBox")]
+    struct OptBox {
+        #[xml(nillable)]
+        a: Option<String>,
+        b: Option<String>,
+    }
+    let dup_opt = r#"<OptBox><a>1</a><a>2</a></OptBox>"#;
+    let err = from_xml_str::<OptBox>(dup_opt, &opts).unwrap_err();
+    assert_eq!(err.kind, XmlSerdeErrorKind::DuplicateMember);
+
+    // 4. Strict xsi:nil: whitespace-only nil allowed on nillable; content or non-nillable rejected.
+    let nil_ok = r#"<OptBox xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><a xsi:nil="true">   </a></OptBox>"#;
+    assert!(from_xml_str::<OptBox>(nil_ok, &opts).unwrap().a.is_none());
+
+    let nil_content = r#"<OptBox xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><a xsi:nil="true">bad</a></OptBox>"#;
+    let err = from_xml_str::<OptBox>(nil_content, &opts).unwrap_err();
+    assert_eq!(err.kind, XmlSerdeErrorKind::NilViolation);
+
+    let nil_child = r#"<OptBox xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><a xsi:nil="true"><x/></a></OptBox>"#;
+    let err = from_xml_str::<OptBox>(nil_child, &opts).unwrap_err();
+    assert_eq!(err.kind, XmlSerdeErrorKind::NilViolation);
+
+    let nil_non_nillable = r#"<OptBox xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><b xsi:nil="true"/></OptBox>"#;
+    let err = from_xml_str::<OptBox>(nil_non_nillable, &opts).unwrap_err();
+    assert_eq!(err.kind, XmlSerdeErrorKind::NilViolation);
+
+    // 5. deny_unknown and Disallow reject unknown attributes/elements; Skip allows unknown subtrees.
+    let extra_attr = r#"<StrictDoc id="1" evil="x"><value>a</value></StrictDoc>"#;
+    assert_eq!(
+        from_xml_str::<StrictDoc>(extra_attr, &opts)
+            .unwrap_err()
+            .kind,
+        XmlSerdeErrorKind::UnexpectedAttribute
+    );
+    let extra_elem = r#"<StrictDoc id="1"><value>a</value><extra/></StrictDoc>"#;
+    assert_eq!(
+        from_xml_str::<StrictDoc>(extra_elem, &opts)
+            .unwrap_err()
+            .kind,
+        XmlSerdeErrorKind::UnexpectedElement
+    );
+
+    let disallow_opts = XmlSerdeOptions {
+        unmapped_member_handling: XmlUnmappedMemberHandling::Disallow,
+        ..XmlSerdeOptions::default()
+    };
+    assert_eq!(
+        from_xml_str::<OptBox>(
+            r#"<OptBox><unknown><nested/></unknown></OptBox>"#,
+            &disallow_opts
+        )
+        .unwrap_err()
+        .kind,
+        XmlSerdeErrorKind::UnexpectedElement
+    );
+    assert!(
+        from_xml_str::<OptBox>(r#"<OptBox><unknown><nested/></unknown></OptBox>"#, &opts).is_ok()
+    );
+
+    // 6. Unknown polymorphic xsi:type rejected fail-closed.
+    #[allow(dead_code)]
+    #[derive(Debug, XmlDeserialize)]
+    #[xml(root = "Holder")]
+    struct Holder {
+        p: PolyPayload,
+    }
+    let bad_poly = r#"<Holder xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><p xsi:type="EvilType"><code/></p></Holder>"#;
+    let err = from_xml_str::<Holder>(bad_poly, &opts).unwrap_err();
+    assert_eq!(err.kind, XmlSerdeErrorKind::UnknownPolymorphicType);
+
+    // 7. Quotas, non-finite floats, and canonical base64.
+    let deep_opts = XmlSerdeOptions {
+        max_depth: 3,
+        ..XmlSerdeOptions::default()
+    };
+    assert_eq!(
+        from_xml_str::<OptBox>(r#"<OptBox><x><a><b><c/></b></a></x></OptBox>"#, &deep_opts)
+            .unwrap_err()
+            .kind,
+        XmlSerdeErrorKind::LimitExceeded
+    );
+
+    let tiny_elem = XmlSerdeOptions {
+        max_elements: 2,
+        ..XmlSerdeOptions::default()
+    };
+    assert_eq!(
+        from_xml_str::<OptBox>(r#"<OptBox><x/><y/></OptBox>"#, &tiny_elem)
+            .unwrap_err()
+            .kind,
+        XmlSerdeErrorKind::LimitExceeded
+    );
+
+    #[derive(Debug, XmlSerialize, XmlDeserialize)]
+    #[xml(root = "Num")]
+    struct Num {
+        v: f64,
+    }
+    assert_eq!(
+        to_xml_string(&Num { v: f64::NAN }, &opts).unwrap_err().kind,
+        XmlSerdeErrorKind::NonFiniteFloat
+    );
+    assert_eq!(
+        from_xml_str::<Num>("<Num><v>NaN</v></Num>", &opts)
+            .unwrap_err()
+            .kind,
+        XmlSerdeErrorKind::NonFiniteFloat
+    );
+
+    #[allow(dead_code)]
+    #[derive(Debug, XmlDeserialize)]
+    #[xml(root = "Bin")]
+    struct Bin {
+        data: ScrubbedBuf,
+    }
+    // Non-canonical trailing padding bit in RFC 4648 base64 (`AB==`).
+    assert!(from_xml_str::<Bin>("<Bin><data>AB==</data></Bin>", &opts).is_err());
+    let small_bin = XmlSerdeOptions {
+        max_decoded_binary_bytes: 2,
+        ..XmlSerdeOptions::default()
+    };
+    assert_eq!(
+        from_xml_str::<Bin>("<Bin><data>AQID</data></Bin>", &small_bin)
+            .unwrap_err()
+            .kind,
+        XmlSerdeErrorKind::LimitExceeded
+    );
+}
