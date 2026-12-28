@@ -39,6 +39,7 @@ corexml-catalogs = { version = "0.1.0", path = "crates/corexml-catalogs" }
 corexml-schema = { version = "0.1.0", path = "crates/corexml-schema" }
 corexml-derive = { version = "0.1.0", path = "crates/corexml-derive" }
 corexml-json = { version = "0.1.0", path = "crates/corexml-json" }
+corexml-schematron = { version = "0.1.0", path = "crates/corexml-schematron" }
 corexml-serde = { version = "0.1.0", path = "crates/corexml-serde" }
 
 [workspace.lints.rust]

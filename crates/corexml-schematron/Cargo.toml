@@ -1,0 +1,18 @@
+[package]
+name = "corexml-schematron"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Bounded, zero-unsafe ISO Schematron compiler and SVRL validator with pluggable query bindings"
+
+[dependencies]
+corexml-catalogs = { workspace = true }
+corexml-core = { workspace = true }
+corexml-dom = { workspace = true }
+corexml-xpath = { workspace = true }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true

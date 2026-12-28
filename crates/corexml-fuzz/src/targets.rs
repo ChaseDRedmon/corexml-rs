@@ -23,6 +23,9 @@ use corexml_json::{
     XmlJsonTranscodeOptions, fhir_json_to_xml, fhir_xml_to_json, json_to_xml, xml_to_json,
 };
 use corexml_schema::{XmlCompiledSchema, XmlSchemaCompilationOptions, XmlSchemaValidationOptions};
+use corexml_schematron::{
+    SchematronCompilationOptions, SchematronSchema, SchematronValidationOptions,
+};
 use corexml_serde::{
     XmlDeserialize, XmlSerdeOptions, XmlSerialize, from_xml_bytes, serde_from_xml_bytes,
     serde_to_xml_bytes, to_xml_bytes,
@@ -427,4 +430,33 @@ pub fn fuzz_xml_json_transcode(bytes: &[u8]) {
         let _ = fhir_json_to_xml(fjson.as_slice(), &opts);
     }
     let _ = fhir_json_to_xml(bounded, &opts);
+}
+
+/// Fuzz target 12: bounded ISO Schematron compilation and validation.
+pub fn fuzz_schematron_compile_and_validate(bytes: &[u8]) {
+    let bounded = bytes.get(..16 * 1024).unwrap_or(bytes);
+    let comp_opts = SchematronCompilationOptions {
+        max_schema_bytes: 16 * 1024,
+        max_include_depth: 2,
+        max_patterns: 16,
+        max_rules_per_pattern: 32,
+        max_assertions_per_rule: 32,
+        max_variables: 32,
+        max_abstract_depth: 4,
+        max_param_expansion_len: 1024,
+        ..SchematronCompilationOptions::default()
+    };
+    let val_opts = SchematronValidationOptions {
+        max_document_bytes: 16 * 1024,
+        max_findings: 16,
+        max_rules_evaluated: 128,
+        max_assertions_evaluated: 256,
+        max_xpath_steps: 2_000,
+        max_message_chars: 256,
+        ..SchematronValidationOptions::default()
+    };
+    if let Ok(schema) = SchematronSchema::compile(bounded, &comp_opts) {
+        let _ = schema.validate_bytes(bounded, &val_opts);
+        let _ = schema.validate_bytes(b"<root><a/></root>", &val_opts);
+    }
 }

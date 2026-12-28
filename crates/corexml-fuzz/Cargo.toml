@@ -16,6 +16,7 @@ corexml-crypto = { workspace = true }
 corexml-dom = { workspace = true }
 corexml-json = { workspace = true }
 corexml-schema = { workspace = true }
+corexml-schematron = { workspace = true }
 corexml-serde = { workspace = true }
 corexml-xpath = { workspace = true }
 serde = { workspace = true }

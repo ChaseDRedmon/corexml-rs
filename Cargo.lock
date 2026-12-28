@@ -290,6 +290,7 @@ dependencies = [
  "corexml-dom",
  "corexml-json",
  "corexml-schema",
+ "corexml-schematron",
  "corexml-serde",
  "corexml-xpath",
  "proptest",
@@ -315,6 +316,17 @@ dependencies = [
  "regex",
  "thiserror",
  "zeroize",
+]
+
+[[package]]
+name = "corexml-schematron"
+version = "0.1.0"
+dependencies = [
+ "corexml-catalogs",
+ "corexml-core",
+ "corexml-dom",
+ "corexml-xpath",
+ "thiserror",
 ]
 
 [[package]]
