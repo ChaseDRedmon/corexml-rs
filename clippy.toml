@@ -1,0 +1,9 @@
+# Rust compile-time counterpart to CoreXml's src/BannedSymbols.txt and CXMS001-CXMS004.
+disallowed-methods = [
+    { path = "std::vec::Vec::clear", reason = "Use ScrubbedBuf::scrub_clear() or zeroize before clearing sensitive buffers." },
+    { path = "std::string::String::clear", reason = "Use ScrubbedString::scrub_clear() or zeroize before clearing sensitive buffers." },
+    { path = "std::string::String::from_utf8_lossy", reason = "Forbidden: CoreXml never silently substitutes U+FFFD on malformed UTF-8." },
+    { path = "std::str::from_utf8_unchecked", reason = "Forbidden: zero-unsafe strict UTF-8 policy." },
+    { path = "std::string::String::from_utf8_unchecked", reason = "Forbidden: zero-unsafe strict UTF-8 policy." },
+    { path = "std::mem::transmute", reason = "Forbidden: zero-unsafe policy." },
+]

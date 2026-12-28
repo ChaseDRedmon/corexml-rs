@@ -1,0 +1,29 @@
+[package]
+name = "corexml-crypto"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Fail-closed XMLDSig 1.1 limits, privacy-safe security errors, algorithm tiers, and aws-lc-rs FIPS support"
+readme = "../../README.md"
+keywords = ["xml", "xmldsig", "cryptography", "fips", "security"]
+categories = ["cryptography"]
+
+[package.metadata.docs.rs]
+rustdoc-args = ["--cfg", "docsrs"]
+
+[features]
+default = []
+fips = ["aws-lc-rs/fips"]
+
+[dependencies]
+aws-lc-rs = { workspace = true, features = ["aws-lc-sys"] }
+corexml-c14n = { workspace = true }
+corexml-core = { workspace = true }
+corexml-dom = { workspace = true }
+thiserror = { workspace = true }
+zeroize = { workspace = true }
+
+[lints]
+workspace = true

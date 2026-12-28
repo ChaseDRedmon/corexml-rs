@@ -1,0 +1,22 @@
+[package]
+name = "corexml-c14n"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Streaming UTF-8 Exclusive C14N 1.0 and Inclusive C14N 1.0/1.1 canonicalization options and engine"
+readme = "../../README.md"
+keywords = ["xml", "c14n", "canonicalization", "xmldsig", "security"]
+categories = ["encoding", "cryptography"]
+
+[package.metadata.docs.rs]
+rustdoc-args = ["--cfg", "docsrs"]
+
+[dependencies]
+corexml-core = { workspace = true }
+corexml-dom = { workspace = true }
+zeroize = { workspace = true }
+
+[lints]
+workspace = true

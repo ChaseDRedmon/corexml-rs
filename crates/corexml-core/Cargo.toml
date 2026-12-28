@@ -1,0 +1,22 @@
+[package]
+name = "corexml-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Zero-unsafe, zero-on-reuse XML 1.0/1.1 core primitives, scrubbed buffers, options, errors, and strict character validators"
+readme = "../../README.md"
+keywords = ["xml", "security", "zeroize", "utf8", "hipaa"]
+categories = ["encoding", "parser-implementations"]
+
+[package.metadata.docs.rs]
+rustdoc-args = ["--cfg", "docsrs"]
+
+[dependencies]
+memchr = { workspace = true }
+thiserror = { workspace = true }
+zeroize = { workspace = true }
+
+[lints]
+workspace = true

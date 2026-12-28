@@ -1,0 +1,19 @@
+[package]
+name = "corexml-fuzz"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Fuzzing and property-based verification harness for corexml-rs"
+
+[dependencies]
+corexml-c14n = { workspace = true }
+corexml-core = { workspace = true }
+corexml-crypto = { workspace = true }
+corexml-dom = { workspace = true }
+proptest = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,0 +1,24 @@
+# Build artifacts
+/target
+**/.blaze/
+
+# Rust backup files
+**/*.rs.bk
+
+# Conformance corpus scratch data (not vendored)
+/corpus
+
+# Environment and secrets
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Editor / OS files
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.swo

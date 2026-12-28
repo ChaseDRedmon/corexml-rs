@@ -1,0 +1,21 @@
+[package]
+name = "corexml-dom"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Read-only flat preorder row-arena XML document model with strict xml:id and duplicate-ID enforcement"
+readme = "../../README.md"
+keywords = ["xml", "dom", "security", "zeroize", "hipaa"]
+categories = ["data-structures", "parser-implementations"]
+
+[package.metadata.docs.rs]
+rustdoc-args = ["--cfg", "docsrs"]
+
+[dependencies]
+corexml-core = { workspace = true }
+zeroize = { workspace = true }
+
+[lints]
+workspace = true
