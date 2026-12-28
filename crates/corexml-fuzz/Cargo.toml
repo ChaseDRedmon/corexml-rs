@@ -14,7 +14,9 @@ corexml-catalogs = { workspace = true }
 corexml-core = { workspace = true }
 corexml-crypto = { workspace = true }
 corexml-dom = { workspace = true }
+corexml-dtd-infoset = { workspace = true }
 corexml-json = { workspace = true }
+corexml-relaxng = { workspace = true }
 corexml-schema = { workspace = true }
 corexml-schematron = { workspace = true }
 corexml-serde = { workspace = true }

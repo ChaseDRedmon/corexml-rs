@@ -19,8 +19,13 @@ use corexml_crypto::{
     XmlSignatureProfile, ecdsa_der_to_raw_rs, verify_xml_signature,
 };
 use corexml_dom::{XmlDocument, XmlDocumentOptions, XmlIdProcessingMode};
+use corexml_dtd_infoset::{DtdInfosetOptions, DtdInfosetReader, DtdNamedEntityTable};
 use corexml_json::{
     XmlJsonTranscodeOptions, fhir_json_to_xml, fhir_xml_to_json, json_to_xml, xml_to_json,
+};
+use corexml_relaxng::{
+    NvdlCompilationOptions, NvdlSchema, NvdlValidationOptions, RelaxNgCompilationOptions,
+    RelaxNgSchema, RelaxNgSyntax, RelaxNgValidationOptions,
 };
 use corexml_schema::{XmlCompiledSchema, XmlSchemaCompilationOptions, XmlSchemaValidationOptions};
 use corexml_schematron::{
@@ -493,4 +498,70 @@ pub fn fuzz_xpath2_eval(bytes: &[u8]) {
         };
         let _ = compiled.evaluate_document(&dom, &ctx);
     }
+}
+
+/// Fuzz target 14: bounded RELAX NG (XML & Compact) compilation, validation, and NVDL dispatch.
+pub fn fuzz_relaxng_and_nvdl(bytes: &[u8]) {
+    let bounded = bytes.get(..16 * 1024).unwrap_or(bytes);
+    let comp = RelaxNgCompilationOptions {
+        max_schema_bytes: 16 * 1024,
+        max_include_depth: 2,
+        max_include_documents: 4,
+        max_patterns: 1_024,
+        max_pattern_expansion_steps: 4_000,
+        max_recursion_depth: 24,
+        max_regex_pattern_length: 128,
+        detect_ambiguity: true,
+        ..RelaxNgCompilationOptions::default()
+    };
+    let val = RelaxNgValidationOptions {
+        max_document_bytes: 16 * 1024,
+        max_depth: 24,
+        max_active_derivative_states: 512,
+        max_derivative_steps: 2_000,
+        max_diagnostics: 16,
+        max_element_text_chars: 4_096,
+        collect_infoset_annotations: true,
+        ..RelaxNgValidationOptions::default()
+    };
+    if let Ok(schema) = RelaxNgSchema::compile_bytes(bounded, RelaxNgSyntax::Auto, &comp) {
+        let _ = schema.validate_bytes(bounded, &val);
+        let _ = schema.validate_bytes(b"<root><a/></root>", &val);
+    }
+    let nvdl_comp = NvdlCompilationOptions {
+        max_schema_bytes: 16 * 1024,
+        max_modes: 8,
+        max_rules: 32,
+        relaxng_options: comp,
+        ..NvdlCompilationOptions::default()
+    };
+    let nvdl_val = NvdlValidationOptions {
+        max_document_bytes: 16 * 1024,
+        max_depth: 24,
+        max_sections: 64,
+        max_diagnostics: 16,
+        ..NvdlValidationOptions::default()
+    };
+    if let Ok(nvdl) = NvdlSchema::compile_bytes(bounded, &nvdl_comp) {
+        let _ = nvdl.validate_bytes(bounded, &nvdl_val);
+    }
+}
+
+/// Fuzz target 15: bounded opt-in `corexml-dtd-infoset` adapter with MathML/JATS entities.
+pub fn fuzz_dtd_infoset(bytes: &[u8]) {
+    let bounded = bytes.get(..16 * 1024).unwrap_or(bytes);
+    let table = std::sync::Arc::new(DtdNamedEntityTable::mathml_and_jats().clone());
+    let opts = DtdInfosetOptions {
+        allow_internal_subset: true,
+        external_dtd_resolver: None,
+        named_entity_table: Some(table),
+        max_characters_in_document: 16 * 1024,
+        max_characters_from_entities: 2_048,
+        max_entity_expansion_depth: 8,
+        max_depth: 24,
+        max_output_bytes: 16 * 1024,
+        max_recorded_default_attributes: 64,
+        ..DtdInfosetOptions::default()
+    };
+    let _ = DtdInfosetReader::parse_bytes(bounded, &opts);
 }

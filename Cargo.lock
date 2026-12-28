@@ -280,6 +280,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "corexml-dtd-infoset"
+version = "0.1.0"
+dependencies = [
+ "corexml-catalogs",
+ "corexml-core",
+ "corexml-dom",
+ "thiserror",
+]
+
+[[package]]
 name = "corexml-fuzz"
 version = "0.1.0"
 dependencies = [
@@ -288,7 +298,9 @@ dependencies = [
  "corexml-core",
  "corexml-crypto",
  "corexml-dom",
+ "corexml-dtd-infoset",
  "corexml-json",
+ "corexml-relaxng",
  "corexml-schema",
  "corexml-schematron",
  "corexml-serde",
@@ -305,6 +317,19 @@ dependencies = [
  "corexml-core",
  "thiserror",
  "zeroize",
+]
+
+[[package]]
+name = "corexml-relaxng"
+version = "0.1.0"
+dependencies = [
+ "corexml-catalogs",
+ "corexml-core",
+ "corexml-dom",
+ "corexml-schema",
+ "corexml-schematron",
+ "regex",
+ "thiserror",
 ]
 
 [[package]]

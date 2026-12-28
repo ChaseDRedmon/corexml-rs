@@ -37,6 +37,8 @@ corexml-crypto = { version = "0.1.0", path = "crates/corexml-crypto" }
 corexml-xpath = { version = "0.1.0", path = "crates/corexml-xpath" }
 corexml-xpath2 = { version = "0.1.0", path = "crates/corexml-xpath2" }
 corexml-catalogs = { version = "0.1.0", path = "crates/corexml-catalogs" }
+corexml-dtd-infoset = { version = "0.1.0", path = "crates/corexml-dtd-infoset" }
+corexml-relaxng = { version = "0.1.0", path = "crates/corexml-relaxng" }
 corexml-schema = { version = "0.1.0", path = "crates/corexml-schema" }
 corexml-derive = { version = "0.1.0", path = "crates/corexml-derive" }
 corexml-json = { version = "0.1.0", path = "crates/corexml-json" }

@@ -1,0 +1,17 @@
+[package]
+name = "corexml-dtd-infoset"
+description = "Opt-in, catalog-jailed DTD Infoset adapter with MathML/JATS named entities and default attributes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+corexml-catalogs.workspace = true
+corexml-core.workspace = true
+corexml-dom.workspace = true
+thiserror.workspace = true
