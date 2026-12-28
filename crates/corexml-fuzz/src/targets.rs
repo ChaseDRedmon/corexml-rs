@@ -1256,3 +1256,103 @@ pub fn fuzz_geospatial(bytes: &[u8]) {
         Some(16 * 1024),
     );
 }
+
+/// Fuzz target 28: TTML/IMSC/EBU-TT-D/SMPTE-TT, MPEG-DASH MPD/Patch/duration, SMPTE IMF package
+/// readers, EBUCore/BXF/SCTE-224 broadcast codecs, BuildTools editors, and Localization editors.
+pub fn fuzz_media_buildtools_localization(bytes: &[u8]) {
+    let bounded = bytes.get(..16 * 1024).unwrap_or(bytes);
+
+    let tt_opts = corexml_timedtext::TtmlOptions {
+        max_document_bytes: 16 * 1024,
+        max_depth: 16,
+        max_attributes_per_element: 32,
+        max_cues: 128,
+        max_styles: 64,
+        max_regions: 64,
+        max_style_chain_depth: 8,
+        max_base64_bytes: 16 * 1024,
+    };
+    let _ = corexml_timedtext::SmpteTtReader::read_utf8(bounded, &tt_opts);
+    let _ = corexml_timedtext::ImscProfileValidator::validate_utf8(
+        bounded,
+        corexml_timedtext::ImscProfile::Imsc12Text,
+        &tt_opts,
+    );
+    let _ = corexml_timedtext::EbuTtdValidator::validate_utf8(bounded, &tt_opts);
+    if let Ok(s) = std::str::from_utf8(bounded) {
+        let _ = corexml_timedtext::TtmlTimecode::parse(
+            s,
+            &corexml_timedtext::TtmlTimecodeContext::ntsc_2997_drop(),
+        );
+        let _ = corexml_timedtext::TtmlTimecode::parse(
+            s,
+            &corexml_timedtext::TtmlTimecodeContext::pal_25_drop(),
+        );
+        let _ = corexml_dash::DashDuration::parse(s);
+        let _ = corexml_buildtools::BuildPathContainmentPolicy::validate_lexical(s);
+        let _ = corexml_localization::is_valid_bcp47_tag(s);
+    }
+
+    let dash_limits = corexml_dash::DashLimits {
+        max_document_bytes: 16 * 1024,
+        max_depth: 16,
+        max_attributes_per_element: 32,
+        max_periods: 32,
+        max_adaptation_sets_per_period: 32,
+        max_representations_per_set: 32,
+        max_segment_timeline_entries: 128,
+        max_repeat_count_per_entry: 128,
+        max_expanded_segments: 256,
+        max_patch_operations: 32,
+        max_xlink_depth: 2,
+        max_xlink_expansions: 4,
+    };
+    let _ = corexml_dash::DashMpdReader::read_utf8(bounded, &dash_limits);
+    let _ = corexml_dash::DashMpdPatcher::parse_patch(bounded, &dash_limits);
+
+    let imf_opts = corexml_imf::ImfOptions {
+        max_xml_bytes: 16 * 1024,
+        max_depth: 16,
+        max_assets: 128,
+        hash_buffer_bytes: 4_096,
+        allow_legacy_sha1_bit_rot_check: false,
+    };
+    let _ = corexml_imf::ImfPackageReader::read_volume_index(bounded, &imf_opts);
+    let _ = corexml_imf::ImfPackageReader::read_asset_map(bounded, &imf_opts);
+    let _ = corexml_imf::ImfPackageReader::read_packing_list(bounded, &imf_opts);
+    let _ = corexml_imf::ImfPackageReader::read_composition_playlist(bounded, &imf_opts);
+    let _ = corexml_imf::ImfPackageReader::read_output_profile_list(bounded, &imf_opts);
+
+    let bc_opts = corexml_broadcast::BroadcastOptions {
+        max_document_bytes: 16 * 1024,
+        max_depth: 16,
+        max_attributes_per_element: 32,
+        max_items: 128,
+    };
+    let _ = corexml_broadcast::EbuCoreCodec::read_utf8(bounded, &bc_opts);
+    let _ = corexml_broadcast::BxfCodec::read_utf8(bounded, &bc_opts);
+    let _ = corexml_broadcast::Scte224Codec::read_utf8(bounded, &bc_opts);
+
+    let trivia_opts = XmlTriviaOptions {
+        max_input_bytes: 16 * 1024,
+        max_depth: 16,
+        max_attributes: 32,
+        max_name_length: 256,
+    };
+    let _ = corexml_buildtools::MsBuildProjectEditor::parse_utf8(bounded, trivia_opts);
+    let _ = corexml_buildtools::SlnxDocument::parse_utf8(bounded, trivia_opts);
+    let _ = corexml_buildtools::NuspecDocument::parse_utf8(bounded, trivia_opts);
+    let _ = corexml_buildtools::MavenPomEditor::parse_utf8(bounded, trivia_opts);
+
+    let resx_opts = corexml_localization::ResxReaderOptions {
+        repository_root: None,
+        check_filesystem_symlinks: false,
+        allow_file_refs: true,
+        allow_primitives: true,
+        xml_options: trivia_opts,
+    };
+    let _ = corexml_localization::ResxSafeReader::read_utf8(bounded, &resx_opts);
+    let _ = corexml_localization::Xliff12Document::parse_utf8(bounded, trivia_opts);
+    let _ = corexml_localization::Xliff2Document::parse_utf8(bounded, trivia_opts);
+    let _ = corexml_localization::AndroidResourceXmlEditor::parse_utf8(bounded, trivia_opts);
+}

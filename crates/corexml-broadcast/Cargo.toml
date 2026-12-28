@@ -1,0 +1,15 @@
+[package]
+name = "corexml-broadcast"
+description = "Zero-unsafe streaming UTF-8 codecs for EBUCore v1.10, SMPTE ST 2021-4 BXF, and SCTE 224 (ESNI)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+corexml-core.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

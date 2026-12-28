@@ -13,6 +13,8 @@ aws-lc-rs = { workspace = true, features = ["aws-lc-sys"] }
 corexml-as4 = { workspace = true }
 corexml-asic = { workspace = true }
 corexml-axum = { workspace = true }
+corexml-broadcast = { workspace = true }
+corexml-buildtools = { workspace = true }
 corexml-c14n = { workspace = true }
 corexml-catalogs = { workspace = true }
 corexml-codelists = { workspace = true }
@@ -20,6 +22,7 @@ corexml-compression = { workspace = true }
 corexml-core = { workspace = true }
 corexml-crypto = { workspace = true }
 corexml-crypto-legacy = { workspace = true }
+corexml-dash = { workspace = true }
 corexml-dom = { workspace = true }
 corexml-dtd-infoset = { workspace = true }
 corexml-einvoicing = { workspace = true }
@@ -29,11 +32,13 @@ corexml-geo-metadata = { workspace = true }
 corexml-gml = { workspace = true }
 corexml-gpx = { workspace = true }
 corexml-http = { workspace = true, default-features = false }
+corexml-imf = { workspace = true }
 corexml-iso20022 = { workspace = true }
 corexml-json = { workspace = true }
 corexml-kml = { workspace = true }
 corexml-legaldocml = { workspace = true }
 corexml-linking = { workspace = true }
+corexml-localization = { workspace = true }
 corexml-manufacturing = { workspace = true }
 corexml-niem = { workspace = true }
 corexml-publishing = { workspace = true }
@@ -47,6 +52,7 @@ corexml-serde = { workspace = true }
 corexml-soap = { workspace = true }
 corexml-svg-sanitizer = { workspace = true }
 corexml-taxfiling = { workspace = true }
+corexml-timedtext = { workspace = true }
 corexml-trivia = { workspace = true }
 corexml-wsdl = { workspace = true }
 corexml-xades = { workspace = true }

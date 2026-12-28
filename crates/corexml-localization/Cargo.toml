@@ -1,0 +1,16 @@
+[package]
+name = "corexml-localization"
+description = "Zero-unsafe, fail-closed, minimal-diff localization XML editors for .resx, XLIFF 1.2/2.x, and Android resource XML over corexml-trivia"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+corexml-core.workspace = true
+corexml-trivia.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

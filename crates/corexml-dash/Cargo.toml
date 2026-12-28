@@ -1,0 +1,16 @@
+[package]
+name = "corexml-dash"
+description = "Zero-unsafe UTF-8 MPEG-DASH MPD reader/writer, exact rational i128 ISO 8601 duration, bounded SegmentTimeline expander, MPD patcher, and SSRF-safe XLink policy"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+corexml-core.workspace = true
+corexml-linking.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

@@ -28,6 +28,12 @@ impl<'a> XmlSpanPatcher<'a> {
         }
     }
 
+    /// Returns the number of queued span edits.
+    #[must_use]
+    pub const fn edit_count(&self) -> usize {
+        self.edits.len()
+    }
+
     /// Replaces the text content of `elem_idx` (expanding self-closing `<Tag/>` if needed),
     /// escaping XML special characters.
     pub fn replace_element_text(
@@ -118,6 +124,54 @@ impl<'a> XmlSpanPatcher<'a> {
         self.edits.push(SpanEdit {
             span: el.full_span,
             replacement: fragment_xml.as_bytes().to_vec(),
+        });
+        Ok(self)
+    }
+
+    /// Replaces the inner XML content of `elem_idx` with a validated DTD-free fragment,
+    /// expanding self-closing `<Tag/>` elements into `<Tag>{fragment}</Tag>`.
+    pub fn replace_element_inner_raw_xml(
+        &mut self,
+        elem_idx: usize,
+        fragment_xml: &str,
+    ) -> Result<&mut Self, TriviaError> {
+        validate_fragment(fragment_xml)?;
+        let el = self.doc.element(elem_idx).ok_or_else(|| {
+            TriviaError::new(TriviaFailureKind::OutOfBoundsSpan, "CXML_TRIVIA_BAD_ELEM")
+        })?;
+        if let Some(cs) = el.content_span {
+            self.edits.push(SpanEdit {
+                span: cs,
+                replacement: fragment_xml.as_bytes().to_vec(),
+            });
+        } else {
+            let slash_start = el.start_tag_span.end().saturating_sub(2);
+            self.edits.push(SpanEdit {
+                span: TextSpan::new(slash_start, 2),
+                replacement: format!(">{fragment_xml}</{}>", el.qname).into_bytes(),
+            });
+        }
+        Ok(self)
+    }
+
+    /// Removes `elem_idx` verbatim, consuming a single immediately trailing `\r\n` or `\n`
+    /// if present.
+    pub fn remove_element(&mut self, elem_idx: usize) -> Result<&mut Self, TriviaError> {
+        let el = self.doc.element(elem_idx).ok_or_else(|| {
+            TriviaError::new(TriviaFailureKind::OutOfBoundsSpan, "CXML_TRIVIA_BAD_ELEM")
+        })?;
+        let raw = self.doc.raw_bytes();
+        let end = el.full_span.end();
+        let extra = if raw.get(end..end.saturating_add(2)) == Some(b"\r\n") {
+            2
+        } else if raw.get(end) == Some(&b'\n') {
+            1
+        } else {
+            0
+        };
+        self.edits.push(SpanEdit {
+            span: TextSpan::new(el.full_span.start, el.full_span.len.saturating_add(extra)),
+            replacement: Vec::new(),
         });
         Ok(self)
     }

@@ -1,0 +1,27 @@
+[package]
+name = "corexml-imf"
+description = "Zero-unsafe SMPTE IMF package reader (VOLINDEX, ASSETMAP, PKL, CPL, OPL), canonical root/symlink confinement, O(1)-heap streaming MXF fixity verifier, and ST 430-2 RSA-SHA256+ trust policy"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = []
+fips = ["corexml-crypto/fips", "aws-lc-rs/fips"]
+post-quantum = ["corexml-crypto/post-quantum"]
+
+[dependencies]
+aws-lc-rs = { workspace = true, features = ["aws-lc-sys"] }
+base64.workspace = true
+corexml-core.workspace = true
+corexml-crypto.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+corexml-c14n.workspace = true
+
+[lints]
+workspace = true

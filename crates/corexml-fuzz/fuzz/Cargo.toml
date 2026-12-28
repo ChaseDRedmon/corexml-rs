@@ -124,3 +124,10 @@ path = "fuzz_targets/fuzz_geospatial.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "fuzz_media_buildtools_localization"
+path = "fuzz_targets/fuzz_media_buildtools_localization.rs"
+test = false
+doc = false
+bench = false
