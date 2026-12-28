@@ -33,6 +33,11 @@ use corexml_relaxng::{
     NvdlCompilationOptions, NvdlSchema, NvdlValidationOptions, RelaxNgCompilationOptions,
     RelaxNgSchema, RelaxNgSyntax, RelaxNgValidationOptions,
 };
+use corexml_saml2::{
+    Saml2Limits, Saml2VerificationOptions, decode_and_verify_redirect, decode_http_post_payload,
+    deflate_decompress, parse_assertion, parse_authn_request, parse_response,
+    read_entities_descriptor, read_entity_descriptor, verify_signed_assertion,
+};
 use corexml_schema::{XmlCompiledSchema, XmlSchemaCompilationOptions, XmlSchemaValidationOptions};
 use corexml_schematron::{
     SchematronCompilationOptions, SchematronSchema, SchematronValidationOptions,
@@ -697,4 +702,47 @@ pub fn fuzz_crypto_legacy_and_xades(bytes: &[u8]) {
         2048,
         0,
     );
+}
+
+/// Fuzz target 18: OASIS SAML 2.0 protocol, metadata, HTTP-POST/Redirect, and DEFLATE bomb guards.
+pub fn fuzz_saml2_protocol_redirect_metadata(bytes: &[u8]) {
+    let bounded = bytes.get(..16 * 1024).unwrap_or(bytes);
+    let limits = Saml2Limits {
+        max_xml_bytes: 16 * 1024,
+        max_decoded_characters: 16 * 1024,
+        max_depth: 16,
+        max_attributes_per_element: 16,
+        max_namespace_bindings: 16,
+        max_decompressed_bytes: 8 * 1024,
+        max_compression_ratio: 20,
+        max_compressed_bytes: 8 * 1024,
+        max_post_base64_bytes: 16 * 1024,
+        max_decoded_base64_bytes: 16 * 1024,
+        max_certificates_per_entity: 4,
+        max_entities_in_bundle: 8,
+        ..Saml2Limits::default()
+    };
+    let _ = parse_assertion(bounded, &limits);
+    let _ = parse_authn_request(bounded, &limits);
+    let _ = parse_response(bounded, &limits);
+    let _ = read_entity_descriptor(bounded, &limits, Some(1_760_000_000), 120);
+    let _ = read_entities_descriptor(bounded, &limits, Some(1_760_000_000), 120);
+    let _ = deflate_decompress(bounded, &limits);
+    let trust = StaticPublicKeyTrustPolicy::new(Vec::new());
+    let vopts = Saml2VerificationOptions {
+        limits: limits.clone(),
+        ..Saml2VerificationOptions::default()
+    };
+    let _ = verify_signed_assertion(bounded, &trust, &vopts);
+    if let Ok(s) = std::str::from_utf8(bounded) {
+        let _ = decode_http_post_payload(s, &limits);
+        let _ = decode_and_verify_redirect(
+            s,
+            Some(&trust),
+            false,
+            &[XmlSignatureAlgorithm::EcdsaP384Sha384],
+            3072,
+            &limits,
+        );
+    }
 }

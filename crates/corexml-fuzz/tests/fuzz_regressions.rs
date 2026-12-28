@@ -2,10 +2,10 @@
 
 use corexml_fuzz::{
     fuzz_c14n_idempotency, fuzz_catalog_parse, fuzz_crypto_legacy_and_xades, fuzz_dom_arena,
-    fuzz_dtd_infoset, fuzz_relaxng_and_nvdl, fuzz_scalar_and_retry,
-    fuzz_schematron_compile_and_validate, fuzz_serde_bridge, fuzz_utf8_reader, fuzz_utf8_writer,
-    fuzz_xml_json_transcode, fuzz_xmldsig_xsw, fuzz_xmlenc_decrypt, fuzz_xpath_eval,
-    fuzz_xpath2_eval, fuzz_xsd_compile_and_validate,
+    fuzz_dtd_infoset, fuzz_relaxng_and_nvdl, fuzz_saml2_protocol_redirect_metadata,
+    fuzz_scalar_and_retry, fuzz_schematron_compile_and_validate, fuzz_serde_bridge,
+    fuzz_utf8_reader, fuzz_utf8_writer, fuzz_xml_json_transcode, fuzz_xmldsig_xsw,
+    fuzz_xmlenc_decrypt, fuzz_xpath_eval, fuzz_xpath2_eval, fuzz_xsd_compile_and_validate,
 };
 use proptest::prelude::*;
 
@@ -105,6 +105,7 @@ fn seed_corpus_and_deterministic_mutations_never_panic_or_violate_c14n() {
         fuzz_schematron_compile_and_validate(seed);
         fuzz_xpath2_eval(seed);
         fuzz_crypto_legacy_and_xades(seed);
+        fuzz_saml2_protocol_redirect_metadata(seed);
     }
 
     let mut rng = 0xC0DE_FEED_5EED_2026u64;
@@ -130,6 +131,7 @@ fn seed_corpus_and_deterministic_mutations_never_panic_or_violate_c14n() {
         fuzz_schematron_compile_and_validate(&mutated);
         fuzz_xpath2_eval(&mutated);
         fuzz_crypto_legacy_and_xades(&mutated);
+        fuzz_saml2_protocol_redirect_metadata(&mutated);
     }
     for cat in [
         br#"<catalog xmlns="urn:oasis:names:tc:entity:xmlns:xml:catalog"><uri name="u" uri="a.xsd"/></catalog>"#.as_slice(),
@@ -177,5 +179,6 @@ proptest! {
         fuzz_dtd_infoset(&data);
         fuzz_xmlenc_decrypt(&data);
         fuzz_crypto_legacy_and_xades(&data);
+        fuzz_saml2_protocol_redirect_metadata(&data);
     }
 }
