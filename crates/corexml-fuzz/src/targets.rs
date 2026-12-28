@@ -4,12 +4,14 @@
 use std::sync::OnceLock;
 
 use corexml_as4::{As4Limits, gzip_decompress, parse_ebms3_soap_envelope, parse_mime_package};
+use corexml_asic::{parse_asic_signatures_xml, parse_odf_manifest};
 use corexml_axum::negotiate_fhir_accept;
 use corexml_c14n::{
     XmlCanonicalizationAlgorithm, XmlCanonicalizationOptions, canonicalize_document,
     canonicalize_utf8, join_c14n11_uri, remove_dot_segments,
 };
 use corexml_catalogs::{XmlCatalog, XmlCatalogOptions};
+use corexml_compression::{ZstdXmlLimits, decompress_zstd_xml};
 use corexml_core::{
     MIN_BACKOFF_BYTES, ScrubbedBuf, Utf8XmlReader, Utf8XmlReaderOptions, Utf8XmlWriter,
     Utf8XmlWriterOptions, Xml10Edition, XmlStreamingRetryState, XmlVersion, decode_xml_bytes,
@@ -63,6 +65,7 @@ use corexml_xpath::{
     XmlNamespaceContext, XmlXPathContext, XmlXPathDocument, XmlXPathExpression, XmlXPathOptions,
 };
 use corexml_xpath2::{XmlXPath2Context, XmlXPath2Expression, XmlXPath2Options};
+use corexml_zip::{OpcPackageOptions, OpcPackageReader, XmlZipPackageLimits, XmlZipPackageReader};
 
 const MAX_FUZZ_BYTES: usize = 64 * 1024;
 const MAX_FUZZ_CANON_BYTES: usize = 128 * 1024;
@@ -829,4 +832,44 @@ pub fn fuzz_http_axum_soap(bytes: &[u8]) {
     let _ = parse_rstr(bounded, &soap_limits);
     let _ = parse_rstrc(bounded, &soap_limits);
     let _ = extract_issued_saml2_assertion_utf8(bounded, &soap_limits);
+}
+
+/// Fuzz target 21: bounded ZIP/OPC, ASiC manifest/signatures, and Zstandard decompression.
+pub fn fuzz_zip_asic_compression(bytes: &[u8]) {
+    let bounded = bytes.get(..16 * 1024).unwrap_or(bytes);
+    let zip_limits = XmlZipPackageLimits {
+        max_entries: 16,
+        max_entry_bytes: 16 * 1024,
+        max_total_bytes: 32 * 1024,
+        max_compression_ratio: 20.0,
+        max_path_length: 256,
+        allow_directory_entries: true,
+        allow_nested_archives: false,
+    };
+    if let Ok(mut zr) = XmlZipPackageReader::open(bounded, zip_limits.clone()) {
+        let _ = zr.validate_stored_first_entry(None);
+        let names: Vec<String> = zr.entries().iter().map(|e| e.name.clone()).collect();
+        for n in names {
+            let _ = zr.read_entry_bytes(&n);
+        }
+    }
+    let _ = OpcPackageReader::open(
+        bounded,
+        OpcPackageOptions {
+            zip_limits,
+            allow_external_relationships: false,
+            allow_interleaved_parts: false,
+        },
+    );
+    let _ = parse_odf_manifest(bounded);
+    let _ = parse_asic_signatures_xml(bounded);
+    let zstd_limits = ZstdXmlLimits {
+        max_decompressed_bytes: 8 * 1024,
+        max_compressed_bytes: 16 * 1024,
+        max_compression_ratio: 20.0,
+        max_window_log2: 18,
+        max_fragment_bytes: 4 * 1024,
+        compression_level: 3,
+    };
+    let _ = decompress_zstd_xml(bounded, None, &zstd_limits);
 }

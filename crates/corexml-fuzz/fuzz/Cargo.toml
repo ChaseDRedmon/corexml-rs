@@ -75,3 +75,10 @@ path = "fuzz_targets/fuzz_http_axum_soap.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "fuzz_zip_asic_compression"
+path = "fuzz_targets/fuzz_zip_asic_compression.rs"
+test = false
+doc = false
+bench = false

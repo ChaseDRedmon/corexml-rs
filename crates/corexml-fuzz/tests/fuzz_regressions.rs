@@ -6,7 +6,7 @@ use corexml_fuzz::{
     fuzz_saml2_protocol_redirect_metadata, fuzz_scalar_and_retry,
     fuzz_schematron_compile_and_validate, fuzz_serde_bridge, fuzz_utf8_reader, fuzz_utf8_writer,
     fuzz_xml_json_transcode, fuzz_xmldsig_xsw, fuzz_xmlenc_decrypt, fuzz_xpath_eval,
-    fuzz_xpath2_eval, fuzz_xsd_compile_and_validate,
+    fuzz_xpath2_eval, fuzz_xsd_compile_and_validate, fuzz_zip_asic_compression,
 };
 use proptest::prelude::*;
 
@@ -183,5 +183,6 @@ proptest! {
         fuzz_saml2_protocol_redirect_metadata(&data);
         fuzz_as4_rm_wsdl(&data);
         fuzz_http_axum_soap(&data);
+        fuzz_zip_asic_compression(&data);
     }
 }

@@ -1,0 +1,253 @@
+//! Streaming RFC 8878 Zstandard encoder/decoder with incremental byte/ratio caps, window-log
+//! bounds, scrubbed 16 KiB scratch buffers, and RFC 9842 `dcz` support.
+
+use std::io::{Cursor, Read, Write};
+
+use corexml_core::ScrubbedBuf;
+use corexml_serde::{XmlDeserialize, XmlSerdeOptions, XmlSerialize, from_xml_bytes, to_xml_bytes};
+use zeroize::Zeroizing;
+
+use crate::dictionary::ZstdXmlDictionary;
+use crate::error::{CompressionError, CompressionFailureKind};
+use crate::limits::ZstdXmlLimits;
+
+const SCRATCH_LEN: usize = 16 * 1024;
+const RATIO_MIN_BYTES: u64 = 1024;
+
+/// Compresses `plaintext` into a single RFC 8878 Zstandard frame (or RFC 9842 `dcz` stream when
+/// an HTTP dictionary is supplied).
+pub fn compress_zstd_xml(
+    plaintext: &[u8],
+    dictionary: Option<&ZstdXmlDictionary>,
+    limits: &ZstdXmlLimits,
+) -> Result<ScrubbedBuf, CompressionError> {
+    limits.validate()?;
+    if plaintext.is_empty() {
+        return Err(CompressionError::new(
+            CompressionFailureKind::InvalidInput,
+            "CXML_ZSTD_EMPTY_INPUT",
+        ));
+    }
+    if u64::try_from(plaintext.len()).unwrap_or(u64::MAX) > limits.max_decompressed_bytes {
+        return Err(CompressionError::new(
+            CompressionFailureKind::LimitExceeded,
+            "CXML_ZSTD_LIMIT_INPUT",
+        ));
+    }
+    let mut out = ScrubbedBuf::with_capacity(plaintext.len().min(4096));
+    if let Some(hdr) = dictionary.and_then(ZstdXmlDictionary::rfc9842_header) {
+        out.extend_from_slice(hdr);
+    }
+    let mut writer = ZstdXmlStreamWriter::new(Vec::new(), dictionary, limits)?;
+    writer.write_all(plaintext).map_err(|_| {
+        CompressionError::new(CompressionFailureKind::CorruptStream, "CXML_ZSTD_WRITE")
+    })?;
+    let frame = writer.finish()?;
+    out.extend_from_slice(&frame);
+    Ok(out)
+}
+
+/// Decompresses single or concatenated RFC 8878 Zstandard frames (or RFC 9842 `dcz` stream when
+/// an HTTP dictionary is supplied) into zero-on-drop memory under `limits`.
+pub fn decompress_zstd_xml(
+    compressed: &[u8],
+    dictionary: Option<&ZstdXmlDictionary>,
+    limits: &ZstdXmlLimits,
+) -> Result<ScrubbedBuf, CompressionError> {
+    limits.validate()?;
+    if compressed.is_empty() {
+        return Err(CompressionError::new(
+            CompressionFailureKind::CorruptStream,
+            "CXML_ZSTD_EMPTY_FRAME",
+        ));
+    }
+    let comp_len = u64::try_from(compressed.len()).unwrap_or(u64::MAX);
+    if comp_len > limits.max_compressed_bytes {
+        return Err(CompressionError::new(
+            CompressionFailureKind::LimitExceeded,
+            "CXML_ZSTD_LIMIT_COMPRESSED",
+        ));
+    }
+    let payload = if let Some(dict) = dictionary
+        && dict.rfc9842_header().is_some()
+    {
+        dict.strip_and_verify_rfc9842_header(compressed)?
+    } else {
+        compressed
+    };
+    if payload.is_empty() {
+        return Err(CompressionError::new(
+            CompressionFailureKind::CorruptStream,
+            "CXML_ZSTD_EMPTY_FRAME",
+        ));
+    }
+    let mut reader =
+        ZstdXmlStreamReader::new(Cursor::new(payload), dictionary, comp_len, limits.clone())?;
+    reader.read_to_scrubbed_buf()
+}
+
+/// Serializes and compresses a [`XmlSerialize`] value.
+pub fn compress_typed_xml<T: XmlSerialize>(
+    value: &T,
+    serde_opts: &XmlSerdeOptions,
+    dictionary: Option<&ZstdXmlDictionary>,
+    limits: &ZstdXmlLimits,
+) -> Result<ScrubbedBuf, CompressionError> {
+    let xml = to_xml_bytes(value, serde_opts)?;
+    compress_zstd_xml(xml.as_slice(), dictionary, limits)
+}
+
+/// Decompresses and deserializes a [`XmlDeserialize`] value.
+pub fn decompress_typed_xml<T: XmlDeserialize>(
+    compressed: &[u8],
+    serde_opts: &XmlSerdeOptions,
+    dictionary: Option<&ZstdXmlDictionary>,
+    limits: &ZstdXmlLimits,
+) -> Result<T, CompressionError> {
+    let xml = decompress_zstd_xml(compressed, dictionary, limits)?;
+    from_xml_bytes::<T>(xml.as_slice(), serde_opts).map_err(CompressionError::from)
+}
+
+/// Streaming Zstandard XML encoder writing directly into `W`.
+pub struct ZstdXmlStreamWriter<W: Write> {
+    inner: zstd::stream::write::Encoder<'static, W>,
+}
+
+impl<W: Write> std::fmt::Debug for ZstdXmlStreamWriter<W> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ZstdXmlStreamWriter").finish()
+    }
+}
+
+impl<W: Write> ZstdXmlStreamWriter<W> {
+    /// Creates a streaming Zstandard encoder with optional dictionary.
+    pub fn new(
+        writer: W,
+        dictionary: Option<&ZstdXmlDictionary>,
+        limits: &ZstdXmlLimits,
+    ) -> Result<Self, CompressionError> {
+        limits.validate()?;
+        let inner = if let Some(dict) = dictionary {
+            zstd::stream::write::Encoder::with_dictionary(
+                writer,
+                limits.compression_level,
+                dict.as_bytes(),
+            )
+        } else {
+            zstd::stream::write::Encoder::new(writer, limits.compression_level)
+        }
+        .map_err(|_| {
+            CompressionError::new(CompressionFailureKind::InvalidInput, "CXML_ZSTD_ENC_INIT")
+        })?;
+        Ok(Self { inner })
+    }
+
+    /// Completes the Zstandard frame and returns the inner writer.
+    pub fn finish(self) -> Result<W, CompressionError> {
+        self.inner.finish().map_err(|_| {
+            CompressionError::new(
+                CompressionFailureKind::CorruptStream,
+                "CXML_ZSTD_ENC_FINISH",
+            )
+        })
+    }
+}
+
+impl<W: Write> Write for ZstdXmlStreamWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.inner.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// Bounded streaming Zstandard XML decoder reading through 16 KiB zeroized scratch buffers.
+pub struct ZstdXmlStreamReader<R: Read> {
+    inner: zstd::stream::read::Decoder<'static, std::io::BufReader<R>>,
+    limits: ZstdXmlLimits,
+    compressed_hint: u64,
+    total_out: u64,
+}
+
+impl<R: Read> std::fmt::Debug for ZstdXmlStreamReader<R> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ZstdXmlStreamReader")
+            .field("total_out", &self.total_out)
+            .finish()
+    }
+}
+
+impl<R: Read> ZstdXmlStreamReader<R> {
+    /// Creates a bounded streaming decoder honoring `limits.max_window_log2`.
+    pub fn new(
+        reader: R,
+        dictionary: Option<&ZstdXmlDictionary>,
+        compressed_hint: u64,
+        limits: ZstdXmlLimits,
+    ) -> Result<Self, CompressionError> {
+        limits.validate()?;
+        let mut inner = if let Some(dict) = dictionary {
+            zstd::stream::read::Decoder::with_dictionary(
+                std::io::BufReader::new(reader),
+                dict.as_bytes(),
+            )
+        } else {
+            zstd::stream::read::Decoder::new(reader)
+        }
+        .map_err(|_| {
+            CompressionError::new(CompressionFailureKind::InvalidInput, "CXML_ZSTD_DEC_INIT")
+        })?;
+        inner.window_log_max(limits.max_window_log2).map_err(|_| {
+            CompressionError::new(CompressionFailureKind::InvalidInput, "CXML_ZSTD_WINDOW_LOG")
+        })?;
+        Ok(Self {
+            inner,
+            limits,
+            compressed_hint: compressed_hint.max(1),
+            total_out: 0,
+        })
+    }
+
+    /// Reads the entire stream (including concatenated frames) into a [`ScrubbedBuf`],
+    /// aborting immediately if byte or live compression ratio limits are exceeded.
+    pub fn read_to_scrubbed_buf(&mut self) -> Result<ScrubbedBuf, CompressionError> {
+        let mut out = ScrubbedBuf::with_capacity(
+            usize::try_from(self.limits.max_decompressed_bytes.min(16 * 1024)).unwrap_or(4096),
+        );
+        let mut scratch = Zeroizing::new([0u8; SCRATCH_LEN]);
+        loop {
+            let n = self.inner.read(&mut scratch[..]).map_err(|_| {
+                CompressionError::new(CompressionFailureKind::CorruptStream, "CXML_ZSTD_DECODE")
+            })?;
+            if n == 0 {
+                break;
+            }
+            let chunk = scratch.get(..n).unwrap_or(&[]);
+            self.total_out = self.total_out.checked_add(n as u64).ok_or_else(|| {
+                CompressionError::new(
+                    CompressionFailureKind::DecompressionBomb,
+                    "CXML_ZSTD_BOMB_SIZE",
+                )
+            })?;
+            if self.total_out > self.limits.max_decompressed_bytes {
+                return Err(CompressionError::new(
+                    CompressionFailureKind::DecompressionBomb,
+                    "CXML_ZSTD_BOMB_SIZE",
+                ));
+            }
+            if self.total_out > RATIO_MIN_BYTES
+                && (self.total_out as f64)
+                    > (self.compressed_hint as f64) * self.limits.max_compression_ratio
+            {
+                return Err(CompressionError::new(
+                    CompressionFailureKind::DecompressionBomb,
+                    "CXML_ZSTD_BOMB_RATIO",
+                ));
+            }
+            out.extend_from_slice(chunk);
+        }
+        Ok(out)
+    }
+}

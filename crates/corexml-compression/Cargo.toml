@@ -1,0 +1,33 @@
+[package]
+name = "corexml-compression"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Bounded, zero-unsafe streaming Zstandard XML framing, RFC 9842 HTTP dcz dictionaries, and precompressed XML directory store"
+readme = "../../README.md"
+keywords = ["xml", "zstd", "compression", "rfc8878", "rfc9842"]
+categories = ["compression", "encoding"]
+
+[package.metadata.docs.rs]
+rustdoc-args = ["--cfg", "docsrs"]
+
+[features]
+default = []
+fips = ["aws-lc-rs/fips"]
+
+[dependencies]
+aws-lc-rs = { workspace = true, features = ["aws-lc-sys"] }
+base64 = { workspace = true }
+corexml-core = { workspace = true }
+corexml-serde = { workspace = true }
+thiserror = { workspace = true }
+zeroize = { workspace = true }
+zstd = { workspace = true }
+
+[dev-dependencies]
+serde = { workspace = true }
+
+[lints]
+workspace = true
