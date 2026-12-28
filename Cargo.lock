@@ -302,6 +302,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "corexml-asic"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "corexml-core",
+ "corexml-crypto",
+ "corexml-dom",
+ "corexml-xades",
+ "corexml-zip",
+ "der",
+ "thiserror",
+]
+
+[[package]]
 name = "corexml-axum"
 version = "0.1.0"
 dependencies = [
@@ -616,6 +630,17 @@ dependencies = [
  "corexml-xpath",
  "regex",
  "thiserror",
+]
+
+[[package]]
+name = "corexml-zip"
+version = "0.1.0"
+dependencies = [
+ "corexml-core",
+ "corexml-dom",
+ "flate2",
+ "thiserror",
+ "zeroize",
 ]
 
 [[package]]

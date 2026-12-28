@@ -1,0 +1,34 @@
+[package]
+name = "corexml-asic"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Offline-first, zero-unsafe ETSI EN 319 162-1 ASiC-S and ASiC-E signed container writer and verifier over corexml-zip and corexml-xades"
+readme = "../../README.md"
+keywords = ["xml", "asic", "xades", "etsi", "signature"]
+categories = ["cryptography", "compression"]
+
+[package.metadata.docs.rs]
+rustdoc-args = ["--cfg", "docsrs"]
+
+[features]
+default = []
+fips = ["corexml-crypto/fips", "corexml-xades/fips"]
+post-quantum = ["corexml-crypto/post-quantum"]
+
+[dependencies]
+corexml-core = { workspace = true }
+corexml-crypto = { workspace = true }
+corexml-dom = { workspace = true }
+corexml-xades = { workspace = true }
+corexml-zip = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+aws-lc-rs = { workspace = true, features = ["aws-lc-sys"] }
+der = { workspace = true }
+
+[lints]
+workspace = true

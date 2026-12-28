@@ -1,0 +1,24 @@
+[package]
+name = "corexml-zip"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Bounded, zero-unsafe pure-Rust ZIP and ECMA-376 OPC/OOXML/OCF/KMZ reader and writer with span-disjointness and bomb defenses"
+readme = "../../README.md"
+keywords = ["xml", "zip", "opc", "ooxml", "security"]
+categories = ["compression", "parser-implementations"]
+
+[package.metadata.docs.rs]
+rustdoc-args = ["--cfg", "docsrs"]
+
+[dependencies]
+corexml-core = { workspace = true }
+corexml-dom = { workspace = true }
+flate2 = { workspace = true }
+thiserror = { workspace = true }
+zeroize = { workspace = true }
+
+[lints]
+workspace = true

@@ -41,6 +41,7 @@ serde = { version = "1", features = ["derive"] }
 
 # Internal workspace crates
 corexml-as4 = { version = "0.1.0", path = "crates/corexml-as4" }
+corexml-asic = { version = "0.1.0", path = "crates/corexml-asic" }
 corexml-axum = { version = "0.1.0", path = "crates/corexml-axum" }
 corexml-c14n = { version = "0.1.0", path = "crates/corexml-c14n" }
 corexml-catalogs = { version = "0.1.0", path = "crates/corexml-catalogs" }
@@ -63,6 +64,7 @@ corexml-wsdl = { version = "0.1.0", path = "crates/corexml-wsdl" }
 corexml-xades = { version = "0.1.0", path = "crates/corexml-xades" }
 corexml-xpath = { version = "0.1.0", path = "crates/corexml-xpath" }
 corexml-xpath2 = { version = "0.1.0", path = "crates/corexml-xpath2" }
+corexml-zip = { version = "0.1.0", path = "crates/corexml-zip" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
