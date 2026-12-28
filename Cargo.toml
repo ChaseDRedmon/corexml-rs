@@ -37,7 +37,7 @@ proptest = "1"
 regex = "1"
 proc-macro2 = "1"
 quote = "1"
-syn = { version = "2", features = ["full"] }
+syn = { version = "2", features = ["full", "visit"] }
 serde = { version = "1", features = ["derive"] }
 
 # Internal workspace crates

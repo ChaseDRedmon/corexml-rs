@@ -82,3 +82,10 @@ path = "fuzz_targets/fuzz_zip_asic_compression.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "fuzz_trivia_linking_svg"
+path = "fuzz_targets/fuzz_trivia_linking_svg.rs"
+test = false
+doc = false
+bench = false

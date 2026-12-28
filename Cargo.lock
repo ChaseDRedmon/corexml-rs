@@ -456,6 +456,7 @@ dependencies = [
  "corexml-dtd-infoset",
  "corexml-http",
  "corexml-json",
+ "corexml-linking",
  "corexml-relaxng",
  "corexml-rm",
  "corexml-saml2",
@@ -463,6 +464,8 @@ dependencies = [
  "corexml-schematron",
  "corexml-serde",
  "corexml-soap",
+ "corexml-svg-sanitizer",
+ "corexml-trivia",
  "corexml-wsdl",
  "corexml-xades",
  "corexml-xpath",
@@ -507,6 +510,15 @@ version = "0.1.0"
 dependencies = [
  "corexml-core",
  "corexml-dom",
+ "thiserror",
+]
+
+[[package]]
+name = "corexml-lint"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "syn 2.0.119",
  "thiserror",
 ]
 

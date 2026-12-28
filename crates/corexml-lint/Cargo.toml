@@ -1,0 +1,26 @@
+[package]
+name = "corexml-lint"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Consumer security policy AST linter (cargo-corexml-audit) mirroring CoreXml.Analyzers CXML1004/1013/1014/4060/5013/8001/8010/8100/9002/9004/9009"
+readme = "../../README.md"
+keywords = ["xml", "lint", "security", "audit", "corexml"]
+categories = ["development-tools", "command-line-utilities"]
+
+[package.metadata.docs.rs]
+rustdoc-args = ["--cfg", "docsrs"]
+
+[[bin]]
+name = "cargo-corexml-audit"
+path = "src/main.rs"
+
+[dependencies]
+proc-macro2 = { workspace = true, features = ["span-locations"] }
+syn = { workspace = true }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true

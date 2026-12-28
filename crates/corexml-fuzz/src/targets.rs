@@ -34,6 +34,9 @@ use corexml_http::{MtomLimits, decode_http_xml_bytes, parse_media_type, parse_mt
 use corexml_json::{
     XmlJsonTranscodeOptions, fhir_json_to_xml, fhir_xml_to_json, json_to_xml, xml_to_json,
 };
+use corexml_linking::{
+    AllowlistedLinkPolicy, ExternalLinkPolicy, XLinkGraph, XLinkGraphOptions, XmlFragmentIndex,
+};
 use corexml_relaxng::{
     NvdlCompilationOptions, NvdlSchema, NvdlValidationOptions, RelaxNgCompilationOptions,
     RelaxNgSchema, RelaxNgSyntax, RelaxNgValidationOptions,
@@ -56,6 +59,8 @@ use corexml_soap::{
     SoapEnvelopeLimits, extract_issued_saml2_assertion_utf8, parse_rst, parse_rstr, parse_rstrc,
     parse_soap_envelope,
 };
+use corexml_svg_sanitizer::{SvgSanitizerOptions, sanitize_svg};
+use corexml_trivia::{XmlSpanPatcher, XmlTriviaDocument, XmlTriviaOptions};
 use corexml_wsdl::{WsdlParseOptions, parse_wsdl11, parse_wsdl20};
 use corexml_xades::{
     XadesLimits, XadesVerificationOptions, inspect_detached_binary_signature,
@@ -872,4 +877,56 @@ pub fn fuzz_zip_asic_compression(bytes: &[u8]) {
         compression_level: 3,
     };
     let _ = decompress_zstd_xml(bounded, None, &zstd_limits);
+}
+
+/// Fuzz target 22: lossless trivia patcher, XLink/XPointer/SSRF linking, and SVG sanitizer.
+pub fn fuzz_trivia_linking_svg(bytes: &[u8]) {
+    let bounded = bytes.get(..16 * 1024).unwrap_or(bytes);
+    let trivia_opts = XmlTriviaOptions {
+        max_input_bytes: 16 * 1024,
+        max_depth: 16,
+        max_attributes: 16,
+        max_name_length: 256,
+    };
+    if let Ok(doc) = XmlTriviaDocument::parse(bounded, trivia_opts) {
+        let mut patcher = XmlSpanPatcher::new(&doc);
+        if let Some(root) = doc.root() {
+            let _ = patcher.set_attribute(root.index, "data-test", "ok");
+            let _ = patcher.apply();
+        }
+    }
+    if let Ok(doc) = XmlDocument::parse(
+        bounded,
+        XmlDocumentOptions {
+            max_document_bytes: 16 * 1024,
+            max_rows: 1024,
+            ..XmlDocumentOptions::default()
+        },
+    ) {
+        if let Ok(idx) = XmlFragmentIndex::build(&doc, &[]) {
+            let _ = idx.resolve_fragment(&doc, "element(/1/1)");
+        }
+        let gopts = XLinkGraphOptions {
+            max_links: 64,
+            max_traversal_depth: 8,
+            max_visited_paths: 64,
+        };
+        if let Ok(g) = XLinkGraph::parse(&doc, gopts) {
+            let _ = g.traverse_from("a", gopts);
+        }
+    }
+    if let Ok(s) = std::str::from_utf8(bounded) {
+        let policy = AllowlistedLinkPolicy::default().allow_host("example.org");
+        let _ = policy.check_link(s, None);
+    }
+    let svg_opts = SvgSanitizerOptions {
+        max_input_bytes: 16 * 1024,
+        max_depth: 16,
+        max_elements: 256,
+        max_attributes_per_element: 32,
+        max_use_depth: 6,
+        max_use_expansions: 64,
+        allow_data_raster_images: false,
+    };
+    let _ = sanitize_svg(bounded, svg_opts);
 }

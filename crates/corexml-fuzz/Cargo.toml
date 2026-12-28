@@ -23,6 +23,7 @@ corexml-dom = { workspace = true }
 corexml-dtd-infoset = { workspace = true }
 corexml-http = { workspace = true, default-features = false }
 corexml-json = { workspace = true }
+corexml-linking = { workspace = true }
 corexml-relaxng = { workspace = true }
 corexml-rm = { workspace = true }
 corexml-saml2 = { workspace = true }
@@ -30,6 +31,8 @@ corexml-schema = { workspace = true }
 corexml-schematron = { workspace = true }
 corexml-serde = { workspace = true }
 corexml-soap = { workspace = true }
+corexml-svg-sanitizer = { workspace = true }
+corexml-trivia = { workspace = true }
 corexml-wsdl = { workspace = true }
 corexml-xades = { workspace = true }
 corexml-xpath = { workspace = true }
