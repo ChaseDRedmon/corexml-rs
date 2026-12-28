@@ -1,0 +1,23 @@
+[package]
+name = "corexml-xbrl"
+description = "Zero-unsafe XBRL 2.1, Taxonomy Package 1.0, DTS, Dimensions 1.0, Inline XBRL 1.1, OIM 1.0 (xBRL-JSON/xBRL-CSV), Formula 1.0, and Table Linkbase 1.0 helpers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+corexml-catalogs.workspace = true
+corexml-core.workspace = true
+corexml-dom.workspace = true
+corexml-json.workspace = true
+corexml-linking.workspace = true
+corexml-schema.workspace = true
+corexml-xpath.workspace = true
+corexml-xpath2.workspace = true
+corexml-zip.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

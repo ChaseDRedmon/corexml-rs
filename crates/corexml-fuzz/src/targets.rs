@@ -30,7 +30,9 @@ use corexml_crypto_legacy::{
 };
 use corexml_dom::{XmlDocument, XmlDocumentOptions, XmlIdProcessingMode};
 use corexml_dtd_infoset::{DtdInfosetOptions, DtdInfosetReader, DtdNamedEntityTable};
+use corexml_fpml::{FpmlEnvelopeReader, FpmlLimits, FpmlReferenceGraph};
 use corexml_http::{MtomLimits, decode_http_xml_bytes, parse_media_type, parse_mtom_package};
+use corexml_iso20022::{Iso20022EnvelopeReader, Iso20022EnvelopeValidationOptions};
 use corexml_json::{
     XmlJsonTranscodeOptions, fhir_json_to_xml, fhir_xml_to_json, json_to_xml, xml_to_json,
 };
@@ -929,4 +931,57 @@ pub fn fuzz_trivia_linking_svg(bytes: &[u8]) {
         allow_data_raster_images: false,
     };
     let _ = sanitize_svg(bounded, svg_opts);
+}
+
+/// Fuzz target 23: ISO 20022 envelope, FpML reader/reference graph, and XBRL/iXBRL/OIM/package.
+pub fn fuzz_finance_xbrl(bytes: &[u8]) {
+    let bounded = bytes.get(..16 * 1024).unwrap_or(bytes);
+    let iso_opts = Iso20022EnvelopeValidationOptions {
+        max_document_bytes: 16 * 1024,
+        max_depth: 16,
+        max_diagnostics: 8,
+        ..Iso20022EnvelopeValidationOptions::default()
+    };
+    let _ = Iso20022EnvelopeReader::validate_envelope(bounded, &iso_opts, None);
+
+    let fpml_limits = FpmlLimits {
+        max_document_bytes: 16 * 1024,
+        max_depth: 16,
+        max_trades: 64,
+        max_parties: 64,
+        max_references: 128,
+        max_reference_depth: 8,
+        max_expanded_references: 128,
+    };
+    let _ = FpmlEnvelopeReader::parse(bounded, &fpml_limits);
+    if let Ok(doc) = XmlDocument::parse(
+        bounded,
+        XmlDocumentOptions {
+            max_document_bytes: 16 * 1024,
+            max_rows: 1024,
+            ..XmlDocumentOptions::default()
+        },
+    ) {
+        let _ = FpmlReferenceGraph::build(&doc, &fpml_limits);
+    }
+
+    let xbrl_limits = corexml_xbrl::XbrlLimits {
+        max_entries: 32,
+        max_entry_bytes: 16 * 1024,
+        max_total_bytes: 32 * 1024,
+        max_compression_ratio: 20.0,
+        max_document_bytes: 16 * 1024,
+        max_depth: 16,
+        max_dts_documents: 8,
+        max_facts: 64,
+        max_contexts: 32,
+        max_units: 16,
+        max_continuation_depth: 8,
+        max_csv_rows: 64,
+        max_csv_bytes: 16 * 1024,
+    };
+    let _ = corexml_xbrl::XbrlInstanceReader::parse_utf8(bounded, &xbrl_limits);
+    let _ = corexml_xbrl::InlineXbrlExtractor::extract(bounded, &xbrl_limits, false);
+    let _ = corexml_xbrl::OimConverter::from_json(bounded, &xbrl_limits);
+    let _ = corexml_xbrl::XbrlTaxonomyPackageReader::from_bytes(bounded, &xbrl_limits);
 }

@@ -468,7 +468,9 @@ dependencies = [
  "corexml-crypto-legacy",
  "corexml-dom",
  "corexml-dtd-infoset",
+ "corexml-fpml",
  "corexml-http",
+ "corexml-iso20022",
  "corexml-json",
  "corexml-linking",
  "corexml-relaxng",
@@ -482,6 +484,7 @@ dependencies = [
  "corexml-trivia",
  "corexml-wsdl",
  "corexml-xades",
+ "corexml-xbrl",
  "corexml-xpath",
  "corexml-xpath2",
  "corexml-zip",
@@ -694,6 +697,22 @@ dependencies = [
  "thiserror",
  "x509-cert",
  "zeroize",
+]
+
+[[package]]
+name = "corexml-xbrl"
+version = "0.1.0"
+dependencies = [
+ "corexml-catalogs",
+ "corexml-core",
+ "corexml-dom",
+ "corexml-json",
+ "corexml-linking",
+ "corexml-schema",
+ "corexml-xpath",
+ "corexml-xpath2",
+ "corexml-zip",
+ "thiserror",
 ]
 
 [[package]]

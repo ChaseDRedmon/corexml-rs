@@ -21,7 +21,9 @@ corexml-crypto = { workspace = true }
 corexml-crypto-legacy = { workspace = true }
 corexml-dom = { workspace = true }
 corexml-dtd-infoset = { workspace = true }
+corexml-fpml = { workspace = true }
 corexml-http = { workspace = true, default-features = false }
+corexml-iso20022 = { workspace = true }
 corexml-json = { workspace = true }
 corexml-linking = { workspace = true }
 corexml-relaxng = { workspace = true }
@@ -35,6 +37,7 @@ corexml-svg-sanitizer = { workspace = true }
 corexml-trivia = { workspace = true }
 corexml-wsdl = { workspace = true }
 corexml-xades = { workspace = true }
+corexml-xbrl = { workspace = true }
 corexml-xpath = { workspace = true }
 corexml-xpath2 = { workspace = true }
 corexml-zip = { workspace = true }

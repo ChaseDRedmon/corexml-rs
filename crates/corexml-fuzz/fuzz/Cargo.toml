@@ -89,3 +89,10 @@ path = "fuzz_targets/fuzz_trivia_linking_svg.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "fuzz_finance_xbrl"
+path = "fuzz_targets/fuzz_finance_xbrl.rs"
+test = false
+doc = false
+bench = false
