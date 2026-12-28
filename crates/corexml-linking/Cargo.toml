@@ -1,0 +1,22 @@
+[package]
+name = "corexml-linking"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Bounded, zero-unsafe W3C XLink 1.0/1.1 graph traversal, XPointer element() fragment resolver, and SSRF-safe external link policy"
+readme = "../../README.md"
+keywords = ["xml", "xlink", "xpointer", "ssrf", "linking"]
+categories = ["parser-implementations", "network-programming"]
+
+[package.metadata.docs.rs]
+rustdoc-args = ["--cfg", "docsrs"]
+
+[dependencies]
+corexml-core = { workspace = true }
+corexml-dom = { workspace = true }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true

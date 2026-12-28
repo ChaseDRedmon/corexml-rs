@@ -55,6 +55,7 @@ corexml-dom = { version = "0.1.0", path = "crates/corexml-dom" }
 corexml-dtd-infoset = { version = "0.1.0", path = "crates/corexml-dtd-infoset" }
 corexml-http = { version = "0.1.0", path = "crates/corexml-http" }
 corexml-json = { version = "0.1.0", path = "crates/corexml-json" }
+corexml-linking = { version = "0.1.0", path = "crates/corexml-linking" }
 corexml-relaxng = { version = "0.1.0", path = "crates/corexml-relaxng" }
 corexml-rm = { version = "0.1.0", path = "crates/corexml-rm" }
 corexml-saml2 = { version = "0.1.0", path = "crates/corexml-saml2" }
@@ -62,6 +63,8 @@ corexml-schema = { version = "0.1.0", path = "crates/corexml-schema" }
 corexml-schematron = { version = "0.1.0", path = "crates/corexml-schematron" }
 corexml-serde = { version = "0.1.0", path = "crates/corexml-serde" }
 corexml-soap = { version = "0.1.0", path = "crates/corexml-soap" }
+corexml-svg-sanitizer = { version = "0.1.0", path = "crates/corexml-svg-sanitizer" }
+corexml-trivia = { version = "0.1.0", path = "crates/corexml-trivia" }
 corexml-wsdl = { version = "0.1.0", path = "crates/corexml-wsdl" }
 corexml-xades = { version = "0.1.0", path = "crates/corexml-xades" }
 corexml-xpath = { version = "0.1.0", path = "crates/corexml-xpath" }

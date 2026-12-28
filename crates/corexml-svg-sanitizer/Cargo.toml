@@ -1,0 +1,22 @@
+[package]
+name = "corexml-svg-sanitizer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Fail-closed, zero-unsafe allowlist SVG 1.1/2 sanitizer with XSS, SSRF, CSS, DTD, and <use> DAG expansion bomb guards"
+readme = "../../README.md"
+keywords = ["xml", "svg", "sanitizer", "xss", "security"]
+categories = ["web-programming", "parser-implementations"]
+
+[package.metadata.docs.rs]
+rustdoc-args = ["--cfg", "docsrs"]
+
+[dependencies]
+corexml-core = { workspace = true }
+corexml-dom = { workspace = true }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true

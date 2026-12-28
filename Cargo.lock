@@ -502,6 +502,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "corexml-linking"
+version = "0.1.0"
+dependencies = [
+ "corexml-core",
+ "corexml-dom",
+ "thiserror",
+]
+
+[[package]]
 name = "corexml-relaxng"
 version = "0.1.0"
 dependencies = [
@@ -598,6 +607,24 @@ dependencies = [
  "tower-layer",
  "tower-service",
  "zeroize",
+]
+
+[[package]]
+name = "corexml-svg-sanitizer"
+version = "0.1.0"
+dependencies = [
+ "corexml-core",
+ "corexml-dom",
+ "thiserror",
+]
+
+[[package]]
+name = "corexml-trivia"
+version = "0.1.0"
+dependencies = [
+ "corexml-core",
+ "corexml-dom",
+ "thiserror",
 ]
 
 [[package]]

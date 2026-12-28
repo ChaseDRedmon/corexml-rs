@@ -1,0 +1,22 @@
+[package]
+name = "corexml-trivia"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Lossless, zero-unsafe trivia-preserving UTF-8 XML syntax tree and minimal-diff span patcher"
+readme = "../../README.md"
+keywords = ["xml", "trivia", "patcher", "lossless", "formatter"]
+categories = ["parser-implementations", "encoding"]
+
+[package.metadata.docs.rs]
+rustdoc-args = ["--cfg", "docsrs"]
+
+[dependencies]
+corexml-core = { workspace = true }
+corexml-dom = { workspace = true }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true
