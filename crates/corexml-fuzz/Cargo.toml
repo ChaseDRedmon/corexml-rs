@@ -30,10 +30,12 @@ corexml-iso20022 = { workspace = true }
 corexml-json = { workspace = true }
 corexml-legaldocml = { workspace = true }
 corexml-linking = { workspace = true }
+corexml-manufacturing = { workspace = true }
 corexml-niem = { workspace = true }
 corexml-publishing = { workspace = true }
 corexml-relaxng = { workspace = true }
 corexml-rm = { workspace = true }
+corexml-s1000d = { workspace = true }
 corexml-saml2 = { workspace = true }
 corexml-schema = { workspace = true }
 corexml-schematron = { workspace = true }

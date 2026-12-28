@@ -1143,3 +1143,77 @@ pub fn fuzz_epub_publishing(bytes: &[u8]) {
         16 * 1024,
     );
 }
+
+/// Fuzz target 26: S1000D DMC/PMC/ICN parsers, ACT/CCT/PCT, BREX, CSDB ZIP, STEP-XML, IPC-2581,
+/// and QIF 3.0 readers.
+pub fn fuzz_s1000d_manufacturing(bytes: &[u8]) {
+    let bounded = bytes.get(..16 * 1024).unwrap_or(bytes);
+
+    if let Ok(s) = std::str::from_utf8(bounded) {
+        let _ = corexml_s1000d::DmcParser::try_parse(s, true);
+        let _ = corexml_s1000d::PmcParser::try_parse(s, true);
+        let _ = corexml_s1000d::IcnParser::try_parse(s, true);
+    }
+    let _ = corexml_s1000d::ActTable::parse(bounded);
+    let _ = corexml_s1000d::CctTable::parse(bounded);
+    let _ = corexml_s1000d::PctTable::parse(bounded);
+    let _ = corexml_s1000d::BrexDocument::parse(bounded);
+    let _ = corexml_s1000d::CsdbPackageReader::open_zip(
+        bounded,
+        corexml_s1000d::CsdbPackageOptions {
+            zip_limits: XmlZipPackageLimits {
+                max_entries: 16,
+                max_entry_bytes: 16 * 1024,
+                max_total_bytes: 32 * 1024,
+                max_compression_ratio: 20.0,
+                max_path_length: 256,
+                allow_directory_entries: true,
+                allow_nested_archives: false,
+            },
+            max_data_module_bytes: 16 * 1024,
+            max_icn_bytes: 16 * 1024,
+            max_entries: 16,
+            max_total_bytes: 32 * 1024,
+            ..corexml_s1000d::CsdbPackageOptions::default()
+        },
+    );
+
+    let step_opts = corexml_manufacturing::StepXmlReaderOptions {
+        in_memory_ref_threshold: 64,
+        max_depth: 16,
+        max_buffer_bytes: 16 * 1024,
+        max_entities: 128,
+        max_spill_bytes: 64 * 1024,
+        max_references_per_entity: 32,
+        max_header_field_length: 1_024,
+        zip_limits: XmlZipPackageLimits {
+            max_entries: 16,
+            max_entry_bytes: 16 * 1024,
+            max_total_bytes: 32 * 1024,
+            max_compression_ratio: 20.0,
+            max_path_length: 256,
+            allow_directory_entries: true,
+            allow_nested_archives: false,
+        },
+        spill_directory: None,
+        build_reference_index: true,
+    };
+    let _ = corexml_manufacturing::StepXmlReader::read_stpx(bounded, &step_opts);
+    let _ = corexml_manufacturing::StepXmlReader::read_stpxz(bounded, &step_opts);
+
+    let _ = corexml_manufacturing::Ipc2581Reader::read_utf8(
+        bounded,
+        &corexml_manufacturing::Ipc2581ReaderOptions {
+            max_depth: 16,
+            max_buffer_bytes: 16 * 1024,
+        },
+    );
+    let _ = corexml_manufacturing::QifDocumentReader::read_utf8(
+        bounded,
+        &corexml_manufacturing::QifDocumentOptions {
+            max_depth: 16,
+            max_buffer_bytes: 16 * 1024,
+            max_characteristics: 128,
+        },
+    );
+}

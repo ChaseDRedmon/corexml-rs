@@ -1,0 +1,25 @@
+[package]
+name = "corexml-s1000d"
+description = "Air-gapped zero-unsafe S1000D (Issues 4.1-6.0) DMC/PMC/ICN parser, applicability evaluator, layered BREX validator, and CSDB ZIP/directory reader"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+corexml-catalogs.workspace = true
+corexml-core.workspace = true
+corexml-dom.workspace = true
+corexml-dtd-infoset.workspace = true
+corexml-linking.workspace = true
+corexml-schematron.workspace = true
+corexml-svg-sanitizer.workspace = true
+corexml-xpath.workspace = true
+corexml-xpath2.workspace = true
+corexml-zip.workspace = true
+regex.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

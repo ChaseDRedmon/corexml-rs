@@ -1,0 +1,16 @@
+[package]
+name = "corexml-manufacturing"
+description = "Zero-unsafe streaming STEP-XML AP242 (.stpx/.stpxz spill-backed graph), IPC-2581 Rev B/C, and QIF 3.0 readers with exact 28-digit decimal precision"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+corexml-core.workspace = true
+corexml-zip.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

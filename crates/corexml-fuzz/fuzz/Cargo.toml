@@ -110,3 +110,10 @@ path = "fuzz_targets/fuzz_epub_publishing.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "fuzz_s1000d_manufacturing"
+path = "fuzz_targets/fuzz_s1000d_manufacturing.rs"
+test = false
+doc = false
+bench = false

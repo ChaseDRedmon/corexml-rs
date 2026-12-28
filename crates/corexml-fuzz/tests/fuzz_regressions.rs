@@ -3,7 +3,7 @@
 use corexml_fuzz::{
     fuzz_as4_rm_wsdl, fuzz_c14n_idempotency, fuzz_catalog_parse, fuzz_crypto_legacy_and_xades,
     fuzz_dom_arena, fuzz_dtd_infoset, fuzz_epub_publishing, fuzz_finance_xbrl,
-    fuzz_gov_tax_codelists, fuzz_http_axum_soap, fuzz_relaxng_and_nvdl,
+    fuzz_gov_tax_codelists, fuzz_http_axum_soap, fuzz_relaxng_and_nvdl, fuzz_s1000d_manufacturing,
     fuzz_saml2_protocol_redirect_metadata, fuzz_scalar_and_retry,
     fuzz_schematron_compile_and_validate, fuzz_serde_bridge, fuzz_trivia_linking_svg,
     fuzz_utf8_reader, fuzz_utf8_writer, fuzz_xml_json_transcode, fuzz_xmldsig_xsw,
@@ -111,6 +111,7 @@ fn seed_corpus_and_deterministic_mutations_never_panic_or_violate_c14n() {
         fuzz_saml2_protocol_redirect_metadata(seed);
         fuzz_gov_tax_codelists(seed);
         fuzz_epub_publishing(seed);
+        fuzz_s1000d_manufacturing(seed);
     }
 
     let mut rng = 0xC0DE_FEED_5EED_2026u64;
@@ -139,6 +140,7 @@ fn seed_corpus_and_deterministic_mutations_never_panic_or_violate_c14n() {
         fuzz_saml2_protocol_redirect_metadata(&mutated);
         fuzz_gov_tax_codelists(&mutated);
         fuzz_epub_publishing(&mutated);
+        fuzz_s1000d_manufacturing(&mutated);
     }
     for cat in [
         br#"<catalog xmlns="urn:oasis:names:tc:entity:xmlns:xml:catalog"><uri name="u" uri="a.xsd"/></catalog>"#.as_slice(),
@@ -194,5 +196,6 @@ proptest! {
         fuzz_finance_xbrl(&data);
         fuzz_gov_tax_codelists(&data);
         fuzz_epub_publishing(&data);
+        fuzz_s1000d_manufacturing(&data);
     }
 }

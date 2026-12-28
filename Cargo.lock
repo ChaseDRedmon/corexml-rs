@@ -519,10 +519,12 @@ dependencies = [
  "corexml-json",
  "corexml-legaldocml",
  "corexml-linking",
+ "corexml-manufacturing",
  "corexml-niem",
  "corexml-publishing",
  "corexml-relaxng",
  "corexml-rm",
+ "corexml-s1000d",
  "corexml-saml2",
  "corexml-schema",
  "corexml-schematron",
@@ -615,6 +617,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "corexml-manufacturing"
+version = "0.1.0"
+dependencies = [
+ "corexml-core",
+ "corexml-zip",
+ "thiserror",
+]
+
+[[package]]
 name = "corexml-niem"
 version = "0.1.0"
 dependencies = [
@@ -659,6 +670,24 @@ version = "0.1.0"
 dependencies = [
  "corexml-core",
  "corexml-dom",
+ "thiserror",
+]
+
+[[package]]
+name = "corexml-s1000d"
+version = "0.1.0"
+dependencies = [
+ "corexml-catalogs",
+ "corexml-core",
+ "corexml-dom",
+ "corexml-dtd-infoset",
+ "corexml-linking",
+ "corexml-schematron",
+ "corexml-svg-sanitizer",
+ "corexml-xpath",
+ "corexml-xpath2",
+ "corexml-zip",
+ "regex",
  "thiserror",
 ]
 

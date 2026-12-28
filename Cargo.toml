@@ -62,10 +62,12 @@ corexml-iso20022 = { version = "0.1.0", path = "crates/corexml-iso20022" }
 corexml-json = { version = "0.1.0", path = "crates/corexml-json" }
 corexml-legaldocml = { version = "0.1.0", path = "crates/corexml-legaldocml" }
 corexml-linking = { version = "0.1.0", path = "crates/corexml-linking" }
+corexml-manufacturing = { version = "0.1.0", path = "crates/corexml-manufacturing" }
 corexml-niem = { version = "0.1.0", path = "crates/corexml-niem" }
 corexml-publishing = { version = "0.1.0", path = "crates/corexml-publishing" }
 corexml-relaxng = { version = "0.1.0", path = "crates/corexml-relaxng" }
 corexml-rm = { version = "0.1.0", path = "crates/corexml-rm" }
+corexml-s1000d = { version = "0.1.0", path = "crates/corexml-s1000d" }
 corexml-saml2 = { version = "0.1.0", path = "crates/corexml-saml2" }
 corexml-schema = { version = "0.1.0", path = "crates/corexml-schema" }
 corexml-schematron = { version = "0.1.0", path = "crates/corexml-schematron" }
