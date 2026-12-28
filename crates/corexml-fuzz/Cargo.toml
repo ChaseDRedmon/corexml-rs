@@ -25,9 +25,13 @@ corexml-dtd-infoset = { workspace = true }
 corexml-einvoicing = { workspace = true }
 corexml-epub = { workspace = true }
 corexml-fpml = { workspace = true }
+corexml-geo-metadata = { workspace = true }
+corexml-gml = { workspace = true }
+corexml-gpx = { workspace = true }
 corexml-http = { workspace = true, default-features = false }
 corexml-iso20022 = { workspace = true }
 corexml-json = { workspace = true }
+corexml-kml = { workspace = true }
 corexml-legaldocml = { workspace = true }
 corexml-linking = { workspace = true }
 corexml-manufacturing = { workspace = true }

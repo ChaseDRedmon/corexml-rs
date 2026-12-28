@@ -1217,3 +1217,42 @@ pub fn fuzz_s1000d_manufacturing(bytes: &[u8]) {
         },
     );
 }
+
+/// Fuzz target 27: GPX 1.1, KML/KMZ, GML chunked coordinate streams / reference resolver /
+/// CityGML & OWS bindings, and ISO 19115-3 / ISO 19139 (`gmd`) metadata reader & validator.
+pub fn fuzz_geospatial(bytes: &[u8]) {
+    let bounded = bytes.get(..16 * 1024).unwrap_or(bytes);
+
+    let _ = corexml_gpx::GpxReader::read_utf8(bounded, &corexml_gpx::GpxOptions::default());
+    let _ = corexml_kml::KmlReader::read_utf8(bounded, &corexml_kml::KmlOptions::default());
+    let _ = corexml_kml::KmzPackageReader::open(bounded, corexml_kml::KmzPackageOptions::default());
+    let _ = corexml_gml::GmlCoordinateStreamReader::read_all(
+        bounded,
+        &corexml_gml::GmlCoordinateOptions::default(),
+    );
+
+    if let Ok(doc) = XmlDocument::parse(
+        bounded,
+        XmlDocumentOptions {
+            max_document_bytes: 16 * 1024,
+            max_rows: 1024,
+            ..XmlDocumentOptions::default()
+        },
+    ) {
+        let ref_opts = corexml_gml::GmlReferenceOptions::default();
+        if let Ok(resolver) = corexml_gml::GmlReferenceResolver::new(&doc, &ref_opts) {
+            let _ = resolver.traverse(doc.root());
+        }
+        let _ = corexml_gml::CityGmlOwsBindings::read_city_model(&doc);
+        let _ = corexml_gml::CityGmlOwsBindings::read_ows_exception_report(&doc);
+        let _ = corexml_geo_metadata::Iso19115MetadataValidator::validate_document(
+            &doc,
+            &corexml_geo_metadata::Iso19115ValidationOptions::standard(),
+        );
+    }
+
+    let _ = corexml_geo_metadata::Iso19115MetadataReader::read_utf8_with_limit(
+        bounded,
+        Some(16 * 1024),
+    );
+}

@@ -1,0 +1,18 @@
+[package]
+name = "corexml-kml"
+description = "Zero-unsafe KML 2.2/2.3 (gx: extensions) and KMZ reader/writer with deny-by-default NetworkLink SSRF policy"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+corexml-core.workspace = true
+corexml-dom.workspace = true
+corexml-linking.workspace = true
+corexml-zip.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,17 @@
+[package]
+name = "corexml-gml"
+description = "Zero-unsafe streaming GML 3.1/3.2/3.3 coordinate parser, bounded gml:id/xlink:href reference resolver, and CityGML/OWS bindings"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+corexml-catalogs.workspace = true
+corexml-core.workspace = true
+corexml-dom.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

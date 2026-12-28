@@ -514,9 +514,13 @@ dependencies = [
  "corexml-einvoicing",
  "corexml-epub",
  "corexml-fpml",
+ "corexml-geo-metadata",
+ "corexml-gml",
+ "corexml-gpx",
  "corexml-http",
  "corexml-iso20022",
  "corexml-json",
+ "corexml-kml",
  "corexml-legaldocml",
  "corexml-linking",
  "corexml-manufacturing",
@@ -541,6 +545,38 @@ dependencies = [
  "corexml-zip",
  "proptest",
  "serde",
+]
+
+[[package]]
+name = "corexml-geo-metadata"
+version = "0.1.0"
+dependencies = [
+ "corexml-catalogs",
+ "corexml-core",
+ "corexml-dom",
+ "corexml-schema",
+ "corexml-schematron",
+ "corexml-xpath2",
+ "thiserror",
+]
+
+[[package]]
+name = "corexml-gml"
+version = "0.1.0"
+dependencies = [
+ "corexml-catalogs",
+ "corexml-core",
+ "corexml-dom",
+ "thiserror",
+]
+
+[[package]]
+name = "corexml-gpx"
+version = "0.1.0"
+dependencies = [
+ "corexml-core",
+ "corexml-dom",
+ "thiserror",
 ]
 
 [[package]]
@@ -586,6 +622,17 @@ dependencies = [
  "corexml-core",
  "thiserror",
  "zeroize",
+]
+
+[[package]]
+name = "corexml-kml"
+version = "0.1.0"
+dependencies = [
+ "corexml-core",
+ "corexml-dom",
+ "corexml-linking",
+ "corexml-zip",
+ "thiserror",
 ]
 
 [[package]]

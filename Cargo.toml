@@ -57,9 +57,13 @@ corexml-dtd-infoset = { version = "0.1.0", path = "crates/corexml-dtd-infoset" }
 corexml-einvoicing = { version = "0.1.0", path = "crates/corexml-einvoicing" }
 corexml-epub = { version = "0.1.0", path = "crates/corexml-epub" }
 corexml-fpml = { version = "0.1.0", path = "crates/corexml-fpml" }
+corexml-geo-metadata = { version = "0.1.0", path = "crates/corexml-geo-metadata" }
+corexml-gml = { version = "0.1.0", path = "crates/corexml-gml" }
+corexml-gpx = { version = "0.1.0", path = "crates/corexml-gpx" }
 corexml-http = { version = "0.1.0", path = "crates/corexml-http" }
 corexml-iso20022 = { version = "0.1.0", path = "crates/corexml-iso20022" }
 corexml-json = { version = "0.1.0", path = "crates/corexml-json" }
+corexml-kml = { version = "0.1.0", path = "crates/corexml-kml" }
 corexml-legaldocml = { version = "0.1.0", path = "crates/corexml-legaldocml" }
 corexml-linking = { version = "0.1.0", path = "crates/corexml-linking" }
 corexml-manufacturing = { version = "0.1.0", path = "crates/corexml-manufacturing" }

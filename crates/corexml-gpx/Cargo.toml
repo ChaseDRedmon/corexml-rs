@@ -1,0 +1,16 @@
+[package]
+name = "corexml-gpx"
+description = "Zero-unsafe streaming GPX 1.1 reader and writer with strict coordinate bounds and extension namespace preservation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+corexml-core.workspace = true
+corexml-dom.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
