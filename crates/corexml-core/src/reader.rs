@@ -869,7 +869,7 @@ impl<'a> Utf8XmlReader<'a> {
                 "amp" => '&',
                 "quot" => '"',
                 "apos" => '\'',
-                _ => return Err(self.err(XmlProcessingFailureKind::MalformedXml)),
+                _ => return Err(self.err(XmlProcessingFailureKind::UnknownEntity)),
             }
         };
 

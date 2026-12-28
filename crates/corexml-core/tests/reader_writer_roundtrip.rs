@@ -345,3 +345,15 @@ fn reader_lookup_namespace_and_max_char_ref_length() {
     );
     assert!(collect_events("<r>&#65;&#x41;</r>", capped).is_ok());
 }
+
+#[test]
+fn reader_classifies_unknown_named_entities() {
+    assert_eq!(
+        collect_events("<r>&evil;</r>", Utf8XmlReaderOptions::default()),
+        Err(XmlProcessingFailureKind::UnknownEntity)
+    );
+    assert_eq!(
+        collect_events(r#"<r a="&evil;"/>"#, Utf8XmlReaderOptions::default()),
+        Err(XmlProcessingFailureKind::UnknownEntity)
+    );
+}

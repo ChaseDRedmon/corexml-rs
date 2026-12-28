@@ -28,6 +28,8 @@ pub enum XmlProcessingFailureKind {
     DuplicateAttribute,
     /// Disallowed XML 1.0/1.1 character or invalid character reference encountered.
     IllegalCharacter,
+    /// An unknown or disallowed named XML entity reference was encountered.
+    UnknownEntity,
 }
 
 impl XmlProcessingFailureKind {
@@ -48,6 +50,7 @@ impl XmlProcessingFailureKind {
             Self::InvalidEncoding => "XML input failed strict UTF-8 or BOM encoding validation.",
             Self::DuplicateAttribute => "Element contains a duplicate XML attribute.",
             Self::IllegalCharacter => "XML input contains a disallowed character.",
+            Self::UnknownEntity => "Unknown or disallowed XML entity reference.",
         }
     }
 }
