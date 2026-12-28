@@ -12,10 +12,17 @@ Zero-`unsafe`, zero-on-reuse, fail-closed Rust XML engine ported from `CoreXml` 
 | `corexml-crypto` | Exact 14-limit `XmlSecurityLimits`, privacy-safe `XmlSecurityError`, algorithm security tiers, and `aws-lc-rs` FIPS support (M4: XMLDSig 1.1 & anti-XSW `VerifiedXmlSelection`). |
 | `corexml-fuzz` | `publish = false` fuzz/property-testing workspace crate (M5: libFuzzer targets & Kani proofs). |
 
-## Planned Phase 2 Crates
+## Full 8-Phase Porting Scope (All 51 CoreXml Packages)
 
-- `corexml-schema` — bounded XSD 1.0 subset (replaces `uppsala::XsdValidator`).
-- `corexml-serde` — hardened FHIR R4 XML codec (replaces `quick-xml` / `helios-serde` XML path).
+- **Phase 0 (M0 — Done):** Workspace foundation, `clippy.toml` banned APIs, and Phase 1 crate skeletons.
+- **Phase 1 (M1–M5):** Streaming `Utf8XmlReader`/`Utf8XmlWriter`, 28-byte preorder row DOM, streaming Exc-C14N/C14N 1.1, XMLDSig 1.1 + anti-XSW, fuzzing, and `tefca-rs` Cutover #1 (removes `bergshamra` & `uppsala` DOM).
+- **Phase 2 (M6–M8):** XPath 1.0, XSD 1.0, OASIS Catalogs 1.1, `corexml-derive`/`corexml-serde`, and `corexml-json` FHIR R4 XML↔JSON (`tefca-rs` Cutover #2 — removes `uppsala` & `quick-xml` 100%).
+- **Phase 3 (M9–M11):** ISO Schematron, XPath 2.0/3.1 (pure-Rust C-CDA R2.1 Schematron), RELAX NG/NVDL, and opt-in catalog-jailed DTD Infoset.
+- **Phase 4 (M12–M14):** XML Encryption 1.1, Post-Quantum `ML-DSA`/`ML-KEM`, quarantined `corexml-crypto-legacy`, XAdES, SAML 2.0, AS4, WS-RM, WSDL 1.1/2.0, and `corexml-http`/`corexml-axum`.
+- **Phase 5 (M15–M16):** ZIP/OPC, ASiC, Zstandard compression, lossless Trivia, XLink/XPointer, SVG sanitizer, and consumer security lint pack (`corexml-lint`).
+- **Phases 6–7 (M17–M18):** All 22 remaining finance, government, legal, tax, publishing, aerospace, industrial, geospatial, media, and developer-tooling crates.
+
+See [`docs/ROADMAP.md`](docs/ROADMAP.md) for the full milestone and C#-to-Rust package mapping.
 
 ## Compile-Time Safety Gates
 
