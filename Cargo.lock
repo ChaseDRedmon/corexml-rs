@@ -466,6 +466,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "corexml-epub"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "corexml-c14n",
+ "corexml-core",
+ "corexml-crypto",
+ "corexml-dom",
+ "corexml-linking",
+ "corexml-svg-sanitizer",
+ "corexml-zip",
+ "thiserror",
+]
+
+[[package]]
 name = "corexml-fpml"
 version = "0.1.0"
 dependencies = [
@@ -497,6 +512,7 @@ dependencies = [
  "corexml-dom",
  "corexml-dtd-infoset",
  "corexml-einvoicing",
+ "corexml-epub",
  "corexml-fpml",
  "corexml-http",
  "corexml-iso20022",
@@ -504,6 +520,7 @@ dependencies = [
  "corexml-legaldocml",
  "corexml-linking",
  "corexml-niem",
+ "corexml-publishing",
  "corexml-relaxng",
  "corexml-rm",
  "corexml-saml2",
@@ -606,6 +623,20 @@ dependencies = [
  "corexml-dom",
  "corexml-schema",
  "corexml-zip",
+ "thiserror",
+]
+
+[[package]]
+name = "corexml-publishing"
+version = "0.1.0"
+dependencies = [
+ "corexml-catalogs",
+ "corexml-core",
+ "corexml-dom",
+ "corexml-dtd-infoset",
+ "corexml-relaxng",
+ "corexml-schematron",
+ "corexml-xpath2",
  "thiserror",
 ]
 

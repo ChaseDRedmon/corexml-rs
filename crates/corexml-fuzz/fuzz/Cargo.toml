@@ -103,3 +103,10 @@ path = "fuzz_targets/fuzz_gov_tax_codelists.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "fuzz_epub_publishing"
+path = "fuzz_targets/fuzz_epub_publishing.rs"
+test = false
+doc = false
+bench = false

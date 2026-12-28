@@ -1068,3 +1068,78 @@ pub fn fuzz_gov_tax_codelists(bytes: &[u8]) {
     };
     let _ = corexml_codelists::CvaCompiler::compile(bounded, |_| None, &cva_opts);
 }
+
+/// Fuzz target 25: EPUB 3.3 container/validation/font de-obfuscation, ONIX streaming, DITA map,
+/// DocBook assembly/RELAX NG, and scholarly profile validators.
+pub fn fuzz_epub_publishing(bytes: &[u8]) {
+    let bounded = bytes.get(..16 * 1024).unwrap_or(bytes);
+
+    let epub_limits = corexml_epub::EpubPackageLimits {
+        zip_limits: XmlZipPackageLimits {
+            max_entries: 16,
+            max_entry_bytes: 16 * 1024,
+            max_total_bytes: 32 * 1024,
+            max_compression_ratio: 20.0,
+            max_path_length: 256,
+            allow_directory_entries: true,
+            allow_nested_archives: false,
+        },
+        max_xml_bytes: 16 * 1024,
+        max_manifest_items: 64,
+        max_spine_items: 64,
+        max_metadata_entries: 64,
+        max_fallback_depth: 8,
+        max_nav_items: 64,
+        max_smil_nodes: 128,
+        max_svg_bytes: 16 * 1024,
+        max_encrypted_data_entries: 16,
+        max_signatures: 4,
+    };
+    if let Ok(mut pkg) = corexml_epub::EpubPackage::open(bounded, epub_limits) {
+        let _ = corexml_epub::EpubValidator::validate(
+            &mut pkg,
+            &corexml_epub::EpubValidationOptions::default(),
+        );
+    }
+    let _ =
+        corexml_epub::deobfuscate_idpf(bounded, "urn:uuid:00000000-0000-0000-0000-000000000000");
+
+    let onix_opts = corexml_publishing::OnixFeedReaderOptions {
+        max_bytes: 16 * 1024,
+        max_depth: 16,
+        max_products: 32,
+        max_field_length: 1_024,
+        max_items_per_product: 16,
+        validate_accessibility_list196: true,
+    };
+    let _ = corexml_publishing::OnixFeedReader::read_all(bounded, &onix_opts);
+
+    let _ = corexml_publishing::DitavalFilter::parse(bounded, 16 * 1024);
+    let dita = corexml_publishing::DitaMapResolver::from_provider(
+        |u| (u == "fuzz.ditamap").then(|| bounded.to_vec()),
+        corexml_publishing::DitaMapOptions {
+            max_document_bytes: 16 * 1024,
+            max_xml_depth: 16,
+            max_depth: 4,
+            max_topics: 16,
+            max_keys: 32,
+            max_keyscope_depth: 4,
+            max_conref_expansions: 16,
+            ..corexml_publishing::DitaMapOptions::default()
+        },
+    );
+    let _ = dita.resolve("fuzz.ditamap");
+
+    let _ = corexml_publishing::PublishingProfileValidator::validate(
+        bounded,
+        corexml_publishing::PublishingProfileKind::Jats14,
+        None,
+        16 * 1024,
+    );
+    let _ = corexml_publishing::PublishingProfileValidator::validate(
+        bounded,
+        corexml_publishing::PublishingProfileKind::DataCite46,
+        None,
+        16 * 1024,
+    );
+}

@@ -1,0 +1,27 @@
+[package]
+name = "corexml-epub"
+description = "Zero-unsafe EPUB 3.3 OCF container reader, validator, Accessibility 1.1/EAA reporter, and non-cryptographic font de-obfuscation helper"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = []
+fips = ["corexml-crypto/fips", "aws-lc-rs/fips"]
+post-quantum = ["corexml-crypto/post-quantum"]
+
+[dependencies]
+aws-lc-rs = { workspace = true, features = ["aws-lc-sys"] }
+corexml-c14n.workspace = true
+corexml-core.workspace = true
+corexml-crypto.workspace = true
+corexml-dom.workspace = true
+corexml-linking.workspace = true
+corexml-svg-sanitizer.workspace = true
+corexml-zip.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
