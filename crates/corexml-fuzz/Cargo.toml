@@ -13,6 +13,7 @@ corexml-c14n = { workspace = true }
 corexml-core = { workspace = true }
 corexml-crypto = { workspace = true }
 corexml-dom = { workspace = true }
+corexml-xpath = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }

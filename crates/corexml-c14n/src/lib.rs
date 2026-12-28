@@ -13,7 +13,8 @@ pub mod xml_base;
 pub use engine::{
     canonicalization_algorithm_uri, canonicalize_document, canonicalize_document_to_sink,
     canonicalize_element, canonicalize_element_excluding_to_sink, canonicalize_element_to_sink,
-    canonicalize_utf8, canonicalize_utf8_to_sink,
+    canonicalize_filtered_document, canonicalize_filtered_document_to_sink, canonicalize_utf8,
+    canonicalize_utf8_to_sink,
 };
 pub use sink::CanonicalSink;
 pub use xml_base::{join_c14n11_uri, remove_dot_segments, resolve_uri};

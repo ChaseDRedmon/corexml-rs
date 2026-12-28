@@ -9,15 +9,17 @@ use std::task::{Context, Poll, Waker};
 
 use aws_lc_rs::rsa::KeySize;
 use aws_lc_rs::signature::RsaKeyPair;
-use corexml_c14n::XmlCanonicalizationAlgorithm;
+use corexml_c14n::{XmlCanonicalizationAlgorithm, XmlCanonicalizationOptions};
 use corexml_crypto::{
-    AwsLcEcdsaSigner, AwsLcRsaSigner, StaticPublicKeyTrustPolicy, XmlDigestAlgorithm,
-    XmlSecurityAdmissionGate, XmlSecurityFailureKind, XmlSecurityLimits, XmlSignatureAlgorithm,
-    XmlSignatureProfile, XmlTransformAlgorithm, ecdsa_der_to_raw_rs, sign_detached_xml,
+    AwsLcEcdsaSigner, AwsLcRsaSigner, StaticPublicKeyTrustPolicy, XPathFilter2SignClause,
+    XmlDigestAlgorithm, XmlDsigXPathFilter, XmlDsigXPathFilterOperation, XmlSecurityAdmissionGate,
+    XmlSecurityFailureKind, XmlSecurityLimits, XmlSignatureAlgorithm, XmlSignatureProfile,
+    XmlTransformAlgorithm, apply_xpath_filter2_utf8, ecdsa_der_to_raw_rs, sign_detached_xml,
     sign_enveloped_xml, sign_enveloped_xml_async, sign_enveloping_xml,
-    sign_multi_reference_enveloped_xml, verify_xml_signature,
+    sign_multi_reference_enveloped_xml, sign_xpath_filter2_xml, verify_xml_signature,
 };
 use corexml_dom::{XmlDocument, XmlDocumentOptions};
+use corexml_xpath::XmlXPathOptions;
 
 fn block_on_ready<F: Future>(fut: F) -> Option<F::Output> {
     let waker = Waker::noop();
@@ -515,5 +517,152 @@ fn multi_reference_sign_targets_placeholder_when_prior_signature_exists() {
             None,
         )
         .is_ok()
+    );
+}
+
+#[test]
+fn xpath_filter2_standalone_and_xmldsig_roundtrip() {
+    let xml = br#"<Envelope><Header><Keep>h1</Keep><Skip>unsigned</Skip></Header><Body><Data>payload</Data></Body></Envelope>"#;
+
+    // Standalone intersect + subtract + union
+    let f_keep = XmlDsigXPathFilter::compile(
+        XmlDsigXPathFilterOperation::Intersect,
+        "/Envelope/Header | /Envelope/Body",
+        None,
+        None,
+    );
+    let f_sub = XmlDsigXPathFilter::compile(
+        XmlDsigXPathFilterOperation::Subtract,
+        "/Envelope/Header/Skip",
+        None,
+        None,
+    );
+    let f_union = XmlDsigXPathFilter::compile(
+        XmlDsigXPathFilterOperation::Union,
+        "/Envelope/Body/Data",
+        None,
+        None,
+    );
+    assert!(f_keep.is_ok() && f_sub.is_ok() && f_union.is_ok());
+    if let (Ok(fk), Ok(fs), Ok(fu)) = (f_keep, f_sub, f_union) {
+        let out = apply_xpath_filter2_utf8(
+            xml,
+            &[fk, fs, fu],
+            &XmlCanonicalizationOptions::default(),
+            &XmlXPathOptions::default(),
+            &XmlSecurityLimits::default(),
+        );
+        assert!(out.is_ok(), "filter2 failed: {:?}", out.err());
+        let text = out
+            .ok()
+            .and_then(|b| std::str::from_utf8(b.as_slice()).ok().map(str::to_owned))
+            .unwrap_or_default();
+        assert_eq!(
+            text,
+            "<Header><Keep>h1</Keep></Header><Body><Data>payload</Data></Body>"
+        );
+    }
+
+    // Non-element match must fail closed (prevents subtract fail-open)
+    if let Ok(bad) = XmlDsigXPathFilter::compile(
+        XmlDsigXPathFilterOperation::Subtract,
+        "/Envelope/Body/Data/text()",
+        None,
+        None,
+    ) {
+        let res = apply_xpath_filter2_utf8(
+            xml,
+            &[bad],
+            &XmlCanonicalizationOptions::default(),
+            &XmlXPathOptions::default(),
+            &XmlSecurityLimits::default(),
+        );
+        assert_eq!(
+            res.err().map(|e| e.code),
+            Some("CXML_SEC_XPATH_NON_ELEMENT_NODE")
+        );
+    }
+
+    // Full XMLDSig sign & verify with XPath Filter 2.0 + here()
+    let Ok(signer) = AwsLcEcdsaSigner::generate(XmlSignatureAlgorithm::EcdsaP384Sha384, None)
+    else {
+        return;
+    };
+    let trust = StaticPublicKeyTrustPolicy::new(vec![signer.public_key()]);
+    let clauses = vec![
+        XPathFilter2SignClause {
+            operation: XmlDsigXPathFilterOperation::Intersect,
+            expression: "/Envelope".to_owned(),
+            namespaces: Vec::new(),
+        },
+        XPathFilter2SignClause {
+            operation: XmlDsigXPathFilterOperation::Subtract,
+            expression: "/Envelope/Header/Skip".to_owned(),
+            namespaces: Vec::new(),
+        },
+        XPathFilter2SignClause {
+            operation: XmlDsigXPathFilterOperation::Subtract,
+            expression: "here()/ancestor::ds:Signature[1]".to_owned(),
+            namespaces: vec![(
+                "ds".to_owned(),
+                "http://www.w3.org/2000/09/xmldsig#".to_owned(),
+            )],
+        },
+    ];
+
+    let signed = sign_xpath_filter2_xml(
+        xml,
+        &clauses,
+        XmlCanonicalizationAlgorithm::ExclusiveC14n10WithoutComments,
+        XmlDigestAlgorithm::Sha384,
+        &signer,
+    );
+    assert!(
+        signed.is_ok(),
+        "sign_xpath_filter2_xml failed: {:?}",
+        signed.err()
+    );
+    let signed = signed.unwrap_or_default();
+    let signed_str = std::str::from_utf8(signed.as_slice()).unwrap_or("");
+
+    // Default strict profile does NOT allow XPath Filter 2.0 (fail-closed opt-in)
+    let strict_default = XmlSignatureProfile::strict_classical_enveloped();
+    assert_eq!(
+        verify_xml_signature(signed.as_slice(), &strict_default, &trust, None, None)
+            .err()
+            .map(|e| e.kind),
+        Some(XmlSecurityFailureKind::UnsupportedAlgorithm)
+    );
+
+    // Opt-in profile accepts XPath Filter 2.0 while still banning legacy XPath 1.0
+    let strict_xf2 = strict_default.with_xpath_filter2();
+    assert!(verify_xml_signature(signed.as_slice(), &strict_xf2, &trust, None, None).is_ok());
+
+    // Mutating the excluded <Skip> subtree keeps the signature valid!
+    let modified_excluded = signed_str.replace("unsigned", "mutated-unsigned");
+    assert!(
+        verify_xml_signature(
+            modified_excluded.as_bytes(),
+            &strict_xf2,
+            &trust,
+            None,
+            None
+        )
+        .is_ok()
+    );
+
+    // Tampering with included <Data> invalidates the signature!
+    let tampered_included = signed_str.replace("payload", "EVIL");
+    assert_eq!(
+        verify_xml_signature(
+            tampered_included.as_bytes(),
+            &strict_xf2,
+            &trust,
+            None,
+            None
+        )
+        .err()
+        .map(|e| e.kind),
+        Some(XmlSecurityFailureKind::AuthenticationFailed)
     );
 }

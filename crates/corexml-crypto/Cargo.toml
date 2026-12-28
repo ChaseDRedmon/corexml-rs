@@ -23,6 +23,7 @@ base64 = { workspace = true }
 corexml-c14n = { workspace = true }
 corexml-core = { workspace = true }
 corexml-dom = { workspace = true }
+corexml-xpath = { workspace = true }
 der = { workspace = true }
 thiserror = { workspace = true }
 x509-cert = { workspace = true }

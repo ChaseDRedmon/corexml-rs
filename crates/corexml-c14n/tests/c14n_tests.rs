@@ -1,8 +1,11 @@
 //! Conformance, security, streaming/DOM parity, and `proptest` idempotency tests for `corexml-c14n`.
 
+use std::collections::HashSet;
+
 use corexml_c14n::{
     XmlCanonicalizationAlgorithm, XmlCanonicalizationOptions, canonicalize_document,
-    canonicalize_element, canonicalize_element_excluding_to_sink, canonicalize_utf8,
+    canonicalize_element, canonicalize_element_excluding_to_sink, canonicalize_filtered_document,
+    canonicalize_utf8,
 };
 use corexml_core::{ScrubbedBuf, Utf8XmlReaderOptions, XmlProcessingFailureKind, XmlVersion};
 use corexml_dom::{XmlDocument, XmlDocumentOptions};
@@ -178,6 +181,69 @@ fn enveloped_signature_and_excluded_node_omission() {
     assert!(!text.contains("secret"));
     assert!(!text.contains("ds:Signature"));
     assert!(text.contains("<Signature>keep</Signature>"));
+}
+
+#[test]
+fn filtered_document_canonicalization_handles_omitted_wrappers_and_xml_inheritance() {
+    let xml = r#"<!--top--><Outer xmlns:p="urn:p" xml:lang="en" xml:base="http://example.org/a/b"><Mid xml:base="c/d.xml"><p:Keep>yes</p:Keep><Drop>no</Drop></Mid></Outer>"#;
+    let doc = XmlDocument::parse_str(xml, XmlDocumentOptions::default());
+    assert!(doc.is_ok());
+    let Some(doc) = doc.ok() else {
+        return;
+    };
+    let keep = doc
+        .root()
+        .first_child_element("Mid", "")
+        .and_then(|m| m.first_child_element("Keep", "urn:p"));
+    assert!(keep.is_some());
+    let Some(keep) = keep else {
+        return;
+    };
+    let mut included = HashSet::new();
+    included.insert(keep.node_id());
+
+    // Exc-C14N 1.0 without top-level misc
+    let exc = canonicalize_filtered_document(
+        &doc,
+        &included,
+        false,
+        &XmlCanonicalizationOptions::default(),
+    );
+    assert_eq!(
+        exc.ok()
+            .as_ref()
+            .and_then(|b| std::str::from_utf8(b.as_slice()).ok()),
+        Some(r#"<p:Keep xmlns:p="urn:p">yes</p:Keep>"#)
+    );
+
+    // Inclusive C14N 1.0 with top-level comment and xml:lang/xml:base inheritance
+    let inc10_opts =
+        XmlCanonicalizationOptions::new(XmlCanonicalizationAlgorithm::InclusiveC14n10WithComments);
+    let inc10 = canonicalize_filtered_document(&doc, &included, true, &inc10_opts);
+    assert_eq!(
+        inc10
+            .ok()
+            .as_ref()
+            .and_then(|b| std::str::from_utf8(b.as_slice()).ok()),
+        Some(
+            "<!--top-->\n<p:Keep xmlns:p=\"urn:p\" xml:base=\"c/d.xml\" xml:lang=\"en\">yes</p:Keep>"
+        )
+    );
+
+    // Inclusive C14N 1.1 resolves xml:base across omitted ancestors
+    let inc11_opts = XmlCanonicalizationOptions::new(
+        XmlCanonicalizationAlgorithm::InclusiveC14n11WithoutComments,
+    );
+    let inc11 = canonicalize_filtered_document(&doc, &included, false, &inc11_opts);
+    assert_eq!(
+        inc11
+            .ok()
+            .as_ref()
+            .and_then(|b| std::str::from_utf8(b.as_slice()).ok()),
+        Some(
+            r#"<p:Keep xmlns:p="urn:p" xml:base="http://example.org/a/c/d.xml" xml:lang="en">yes</p:Keep>"#
+        )
+    );
 }
 
 #[test]

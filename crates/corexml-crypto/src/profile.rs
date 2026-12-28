@@ -163,4 +163,20 @@ impl XmlSignatureProfile {
             ..Self::soap_multi_reference()
         }
     }
+
+    /// Explicitly opts this profile into W3C XML-Signature XPath Filter 2.0 transforms.
+    ///
+    /// Legacy XMLDSig XPath 1.0 (`http://www.w3.org/TR/1999/REC-xpath-19991116`) and XSLT
+    /// remain permanently rejected.
+    #[must_use]
+    pub fn with_xpath_filter2(mut self) -> Self {
+        if !self
+            .allowed_transforms
+            .contains(&XmlTransformAlgorithm::XPathFilter2)
+        {
+            self.allowed_transforms
+                .push(XmlTransformAlgorithm::XPathFilter2);
+        }
+        self
+    }
 }

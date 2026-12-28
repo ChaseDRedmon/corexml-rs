@@ -15,6 +15,9 @@ use crate::error::{XmlSecurityError, XmlSecurityFailureKind};
 /// XMLDSig `enveloped-signature` transform URI.
 pub const ENVELOPED_SIGNATURE_URI: &str = "http://www.w3.org/2000/09/xmldsig#enveloped-signature";
 
+/// W3C XML-Signature XPath Filter 2.0 transform URI (`REC-xmldsig-filter2-20021108`).
+pub const XPATH_FILTER2_URI: &str = "http://www.w3.org/2002/06/xmldsig-filter2";
+
 /// Permitted XMLDSig digest algorithms (SHA-1 and MD5 are permanently rejected).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum XmlDigestAlgorithm {
@@ -234,6 +237,8 @@ impl XmlSignatureAlgorithm {
 pub enum XmlTransformAlgorithm {
     /// Enveloped signature transform (`http://www.w3.org/2000/09/xmldsig#enveloped-signature`).
     EnvelopedSignature,
+    /// W3C XML-Signature XPath Filter 2.0 (`http://www.w3.org/2002/06/xmldsig-filter2`).
+    XPathFilter2,
     /// Exclusive C14N 1.0 without comments.
     ExclusiveC14n10WithoutComments,
     /// Exclusive C14N 1.0 with comments.
@@ -253,6 +258,7 @@ impl XmlTransformAlgorithm {
     pub fn from_uri(uri: &str) -> Result<Self, XmlSecurityError> {
         match uri {
             ENVELOPED_SIGNATURE_URI => Ok(Self::EnvelopedSignature),
+            XPATH_FILTER2_URI => Ok(Self::XPathFilter2),
             "http://www.w3.org/2001/10/xml-exc-c14n#" => Ok(Self::ExclusiveC14n10WithoutComments),
             "http://www.w3.org/2001/10/xml-exc-c14n#WithComments" => {
                 Ok(Self::ExclusiveC14n10WithComments)
@@ -278,7 +284,7 @@ impl XmlTransformAlgorithm {
     #[must_use]
     pub const fn as_c14n_algorithm(self) -> Option<XmlCanonicalizationAlgorithm> {
         match self {
-            Self::EnvelopedSignature => None,
+            Self::EnvelopedSignature | Self::XPathFilter2 => None,
             Self::ExclusiveC14n10WithoutComments => {
                 Some(XmlCanonicalizationAlgorithm::ExclusiveC14n10WithoutComments)
             }
@@ -330,6 +336,7 @@ impl XmlTransformAlgorithm {
     pub const fn uri(self) -> &'static str {
         match self {
             Self::EnvelopedSignature => ENVELOPED_SIGNATURE_URI,
+            Self::XPathFilter2 => XPATH_FILTER2_URI,
             Self::ExclusiveC14n10WithoutComments => "http://www.w3.org/2001/10/xml-exc-c14n#",
             Self::ExclusiveC14n10WithComments => {
                 "http://www.w3.org/2001/10/xml-exc-c14n#WithComments"

@@ -2,7 +2,7 @@
 
 use corexml_fuzz::{
     fuzz_c14n_idempotency, fuzz_dom_arena, fuzz_scalar_and_retry, fuzz_utf8_reader,
-    fuzz_utf8_writer, fuzz_xmldsig_xsw,
+    fuzz_utf8_writer, fuzz_xmldsig_xsw, fuzz_xpath_eval,
 };
 use proptest::prelude::*;
 
@@ -94,6 +94,7 @@ fn seed_corpus_and_deterministic_mutations_never_panic_or_violate_c14n() {
         assert!(fuzz_c14n_idempotency(seed));
         fuzz_xmldsig_xsw(seed);
         fuzz_scalar_and_retry(seed);
+        fuzz_xpath_eval(seed);
     }
 
     let mut rng = 0xC0DE_FEED_5EED_2026u64;
@@ -111,6 +112,17 @@ fn seed_corpus_and_deterministic_mutations_never_panic_or_violate_c14n() {
         assert!(fuzz_c14n_idempotency(&mutated));
         fuzz_xmldsig_xsw(&mutated);
         fuzz_scalar_and_retry(&mutated);
+        fuzz_xpath_eval(&mutated);
+    }
+    for expr in [
+        "//*//*//*",
+        "/r/ancestor-or-self::*[last()]",
+        "concat(translate('abc','a','x'), substring('12345', 1.5, 2.6))",
+        "count(/r/p:* | id('x1')) + round(-0.5)",
+        "boolean(lang('en') and /r/a = 1 and /r/c != 'no')",
+        "1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1",
+    ] {
+        fuzz_xpath_eval(expr.as_bytes());
     }
 }
 
@@ -123,5 +135,6 @@ proptest! {
         prop_assert!(fuzz_c14n_idempotency(&data));
         fuzz_xmldsig_xsw(&data);
         fuzz_scalar_and_retry(&data);
+        fuzz_xpath_eval(&data);
     }
 }

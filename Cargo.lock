@@ -245,6 +245,7 @@ dependencies = [
  "corexml-c14n",
  "corexml-core",
  "corexml-dom",
+ "corexml-xpath",
  "der",
  "thiserror",
  "x509-cert",
@@ -267,7 +268,18 @@ dependencies = [
  "corexml-core",
  "corexml-crypto",
  "corexml-dom",
+ "corexml-xpath",
  "proptest",
+]
+
+[[package]]
+name = "corexml-xpath"
+version = "0.1.0"
+dependencies = [
+ "corexml-core",
+ "corexml-dom",
+ "thiserror",
+ "zeroize",
 ]
 
 [[package]]

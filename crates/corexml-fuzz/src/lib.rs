@@ -10,7 +10,7 @@ pub mod targets;
 
 pub use targets::{
     fuzz_c14n_idempotency, fuzz_dom_arena, fuzz_scalar_and_retry, fuzz_utf8_reader,
-    fuzz_utf8_writer, fuzz_xmldsig_xsw,
+    fuzz_utf8_writer, fuzz_xmldsig_xsw, fuzz_xpath_eval,
 };
 
 /// Deterministic smoke entry point exercising UTF-8 / BOM / XML 1.0 character validation.

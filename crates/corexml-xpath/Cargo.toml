@@ -1,0 +1,23 @@
+[package]
+name = "corexml-xpath"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Zero-unsafe bounded W3C XPath 1.0 compiler and evaluator over corexml-dom"
+readme = "../../README.md"
+keywords = ["xml", "xpath", "security", "dom", "query"]
+categories = ["parser-implementations", "encoding"]
+
+[package.metadata.docs.rs]
+rustdoc-args = ["--cfg", "docsrs"]
+
+[dependencies]
+corexml-core = { workspace = true }
+corexml-dom = { workspace = true }
+thiserror = { workspace = true }
+zeroize = { workspace = true }
+
+[lints]
+workspace = true

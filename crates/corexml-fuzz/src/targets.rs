@@ -18,6 +18,9 @@ use corexml_crypto::{
     XmlSignatureProfile, ecdsa_der_to_raw_rs, verify_xml_signature,
 };
 use corexml_dom::{XmlDocument, XmlDocumentOptions, XmlIdProcessingMode};
+use corexml_xpath::{
+    XmlNamespaceContext, XmlXPathContext, XmlXPathDocument, XmlXPathExpression, XmlXPathOptions,
+};
 
 const MAX_FUZZ_BYTES: usize = 64 * 1024;
 const MAX_FUZZ_CANON_BYTES: usize = 128 * 1024;
@@ -276,5 +279,36 @@ pub fn fuzz_scalar_and_retry(bytes: &[u8]) {
         let _ = remove_dot_segments(s, true);
         let _ = remove_dot_segments(s, false);
         let _ = join_c14n11_uri("http://example.org/a/b/", s);
+    }
+}
+
+/// Fuzz target 7: bounded W3C XPath 1.0 compiler and evaluator over a small DOM document.
+pub fn fuzz_xpath_eval(bytes: &[u8]) {
+    let bounded = bytes.get(..1024).unwrap_or(bytes);
+    let Ok(expr_str) = std::str::from_utf8(bounded) else {
+        return;
+    };
+    let doc_xml = r#"<r xmlns:p="urn:p" xml:lang="en-US"><a xml:id="x1">1</a><p:b k="v">2</p:b><c>hello</c></r>"#;
+    let Ok(dom) = XmlDocument::parse_str(doc_xml, XmlDocumentOptions::default()) else {
+        return;
+    };
+    let xpath_doc = XmlXPathDocument::from_document(&dom);
+    let mut ns = XmlNamespaceContext::new();
+    let _ = ns.add_namespace("p", "urn:p");
+    let opts = XmlXPathOptions {
+        max_expression_length: 1024,
+        max_ast_depth: 24,
+        max_evaluation_depth: 24,
+        max_evaluation_steps: 2_000,
+        max_result_nodes: 256,
+        max_string_length: 4096,
+        max_total_string_chars: 16 * 1024,
+    };
+    if let Ok(compiled) = XmlXPathExpression::compile(expr_str, Some(&ns), Some(&opts)) {
+        let ctx = XmlXPathContext {
+            options: opts,
+            ..XmlXPathContext::new()
+        };
+        let _ = compiled.evaluate(&xpath_doc, xpath_doc.root_node(), &ctx);
     }
 }

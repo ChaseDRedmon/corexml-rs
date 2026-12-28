@@ -15,11 +15,12 @@ use corexml_core::{
     XmlProcessingFailureKind, decode_xsd_base64, is_xml_whitespace,
 };
 use corexml_dom::{NodeId, XmlDocument, XmlDocumentOptions, XmlElementView, XmlIdAttributeRule};
+use corexml_xpath::{XmlNamespaceContext, XmlXPathOptions};
 
 use crate::admission::XmlSecurityAdmissionGate;
 use crate::algorithms::{
-    ENVELOPED_SIGNATURE_URI, XmlDigestAlgorithm, XmlSignatureAlgorithm, XmlTransformAlgorithm,
-    c14n_algorithm_from_uri,
+    ENVELOPED_SIGNATURE_URI, XPATH_FILTER2_URI, XmlDigestAlgorithm, XmlSignatureAlgorithm,
+    XmlTransformAlgorithm, c14n_algorithm_from_uri,
 };
 use crate::error::{XmlSecurityError, XmlSecurityFailureKind};
 use crate::keys::{
@@ -27,6 +28,9 @@ use crate::keys::{
 };
 use crate::limits::XmlSecurityLimits;
 use crate::profile::XmlSignatureProfile;
+use crate::xpath_filter2::{
+    XmlDsigXPathFilter, XmlDsigXPathFilterOperation, apply_xpath_filter2_to_document,
+};
 
 const DSIG_NS_URI: &str = "http://www.w3.org/2000/09/xmldsig#";
 const EXC_C14N_NS_URI: &str = "http://www.w3.org/2001/10/xml-exc-c14n#";
@@ -484,6 +488,7 @@ fn verify_reference(
     let mut ref_c14n = XmlCanonicalizationAlgorithm::ExclusiveC14n10WithoutComments;
     let mut ref_inclusive_prefixes: Vec<String> = Vec::new();
     let mut saw_c14n = false;
+    let mut xpath_filter_clauses: Vec<(XmlDsigXPathFilter, Option<NodeId>)> = Vec::new();
 
     if let Some(transforms_elem) = ref_elem.first_child_element("Transforms", DSIG_NS_URI) {
         let tx_elems: Vec<XmlElementView<'_>> = transforms_elem
@@ -515,6 +520,48 @@ fn verify_reference(
                 XmlTransformAlgorithm::EnvelopedSignature => {
                     exclude_enveloped = true;
                 }
+                XmlTransformAlgorithm::XPathFilter2 => {
+                    let mut saw_clause = false;
+                    for child in tx.child_elements() {
+                        if child.local_name() != "XPath"
+                            || child.namespace_uri() != XPATH_FILTER2_URI
+                        {
+                            return Err(XmlSecurityError::new(
+                                XmlSecurityFailureKind::InvalidInput,
+                                "CXML_SEC_XPATH_FILTER_CHILD",
+                            ));
+                        }
+                        if xpath_filter_clauses.len() >= limits.max_transforms_per_reference {
+                            return Err(XmlSecurityError::new(
+                                XmlSecurityFailureKind::LimitExceeded,
+                                "CXML_SEC_LIMIT_TRANSFORMS",
+                            ));
+                        }
+                        let op_attr = child.attribute("Filter", "").ok_or_else(|| {
+                            XmlSecurityError::new(
+                                XmlSecurityFailureKind::InvalidInput,
+                                "CXML_SEC_XPATH_FILTER_OP",
+                            )
+                        })?;
+                        let op = XmlDsigXPathFilterOperation::from_attr(op_attr)?;
+                        let ns_ctx = XmlNamespaceContext::from_element_in_scope(child);
+                        let expr_text = child.inner_text();
+                        let filter = XmlDsigXPathFilter::compile(
+                            op,
+                            expr_text.as_str(),
+                            Some(&ns_ctx),
+                            Some(&XmlXPathOptions::default()),
+                        )?;
+                        xpath_filter_clauses.push((filter, Some(child.node_id())));
+                        saw_clause = true;
+                    }
+                    if !saw_clause {
+                        return Err(XmlSecurityError::new(
+                            XmlSecurityFailureKind::InvalidInput,
+                            "CXML_SEC_XPATH_FILTER_EMPTY",
+                        ));
+                    }
+                }
                 other => {
                     if let Some(c14n) = other.as_c14n_algorithm() {
                         ref_c14n = c14n;
@@ -534,13 +581,30 @@ fn verify_reference(
             ));
         }
         let target_elem = doc.root();
-        let bytes = canonicalize_ref_target(
-            target_elem,
-            exclude_enveloped.then_some(sig_elem.node_id()),
-            ref_c14n,
-            &ref_inclusive_prefixes,
-            limits.max_expanded_canonical_bytes,
-        )?;
+        let bytes = if xpath_filter_clauses.is_empty() {
+            canonicalize_ref_target(
+                target_elem,
+                exclude_enveloped.then_some(sig_elem.node_id()),
+                ref_c14n,
+                &ref_inclusive_prefixes,
+                limits.max_expanded_canonical_bytes,
+            )?
+        } else {
+            let c14n_opts = build_ref_c14n_opts(
+                ref_c14n,
+                &ref_inclusive_prefixes,
+                limits.max_expanded_canonical_bytes,
+            )?;
+            apply_xpath_filter2_to_document(
+                doc,
+                None,
+                exclude_enveloped.then_some(sig_elem.node_id()),
+                &xpath_filter_clauses,
+                &c14n_opts,
+                &XmlXPathOptions::default(),
+                limits,
+            )?
+        };
         (Some(target_elem.node_id()), bytes)
     } else if let Some(fragment) = uri.strip_prefix('#') {
         if !profile.allow_same_document_id_reference {
@@ -570,13 +634,30 @@ fn verify_reference(
         if !saw_c14n {
             ref_c14n = XmlCanonicalizationAlgorithm::InclusiveC14n10WithoutComments;
         }
-        let bytes = canonicalize_ref_target(
-            target_elem,
-            exclude_enveloped.then_some(sig_elem.node_id()),
-            ref_c14n,
-            &ref_inclusive_prefixes,
-            limits.max_expanded_canonical_bytes,
-        )?;
+        let bytes = if xpath_filter_clauses.is_empty() {
+            canonicalize_ref_target(
+                target_elem,
+                exclude_enveloped.then_some(sig_elem.node_id()),
+                ref_c14n,
+                &ref_inclusive_prefixes,
+                limits.max_expanded_canonical_bytes,
+            )?
+        } else {
+            let c14n_opts = build_ref_c14n_opts(
+                ref_c14n,
+                &ref_inclusive_prefixes,
+                limits.max_expanded_canonical_bytes,
+            )?;
+            apply_xpath_filter2_to_document(
+                doc,
+                Some(target_id),
+                exclude_enveloped.then_some(sig_elem.node_id()),
+                &xpath_filter_clauses,
+                &c14n_opts,
+                &XmlXPathOptions::default(),
+                limits,
+            )?
+        };
         (Some(target_id), bytes)
     } else {
         // Permanently reject external network/file URI schemes.
@@ -1378,6 +1459,234 @@ fn splice_into_element(
         out.extend_from_slice(tail);
     }
     Ok(out)
+}
+
+/// Clause specification for [`sign_xpath_filter2_xml`].
+#[derive(Debug, Clone)]
+pub struct XPathFilter2SignClause {
+    /// Set operation (`intersect`, `subtract`, or `union`).
+    pub operation: XmlDsigXPathFilterOperation,
+    /// W3C XPath 1.0 filter expression (may reference `here()`).
+    pub expression: String,
+    /// Extra namespace bindings emitted on `<dsig-xpath:XPath>`.
+    pub namespaces: Vec<(String, String)>,
+}
+
+/// Produces an enveloped whole-document `<ds:Signature>` using W3C XPath Filter 2.0
+/// (`http://www.w3.org/2002/06/xmldsig-filter2`) with full `here()` binding support.
+pub fn sign_xpath_filter2_xml(
+    xml_bytes: &[u8],
+    clauses: &[XPathFilter2SignClause],
+    c14n_alg: XmlCanonicalizationAlgorithm,
+    digest_alg: XmlDigestAlgorithm,
+    signer: &dyn XmlDigestSigner,
+) -> Result<ScrubbedBuf, XmlSecurityError> {
+    if clauses.is_empty() {
+        return Err(XmlSecurityError::new(
+            XmlSecurityFailureKind::InvalidInput,
+            "CXML_SEC_XPATH_FILTER_EMPTY",
+        ));
+    }
+    let sig_alg = signer.algorithm();
+    let digest_placeholder = "COREXML_DIGEST_PLACEHOLDER";
+
+    let sig_placeholder = build_xpath_filter2_signature_xml(
+        sig_alg,
+        c14n_alg,
+        clauses,
+        digest_alg,
+        digest_placeholder,
+        signer.x509_certificate_der(),
+    )?;
+    let base_doc = XmlDocument::parse(xml_bytes, XmlDocumentOptions::default())
+        .map_err(XmlSecurityError::from)?;
+    let spliced = splice_into_element(
+        base_doc.raw_utf8(),
+        base_doc.root(),
+        sig_placeholder.as_slice(),
+    )?;
+    let doc = XmlDocument::parse(spliced.as_slice(), XmlDocumentOptions::default())
+        .map_err(XmlSecurityError::from)?;
+    let si_elem = find_placeholder_signed_info(&doc)?;
+    let tx_elem = si_elem
+        .first_child_element("Reference", DSIG_NS_URI)
+        .and_then(|r| r.first_child_element("Transforms", DSIG_NS_URI))
+        .and_then(|ts| {
+            ts.child_elements().find(|t| {
+                t.local_name() == "Transform"
+                    && t.namespace_uri() == DSIG_NS_URI
+                    && t.attribute("Algorithm", "") == Some(XPATH_FILTER2_URI)
+            })
+        })
+        .ok_or_else(|| {
+            XmlSecurityError::new(
+                XmlSecurityFailureKind::InvalidInput,
+                "CXML_SEC_XPATH_FILTER_EMPTY",
+            )
+        })?;
+
+    let mut bound = Vec::with_capacity(clauses.len());
+    for child in tx_elem.child_elements() {
+        if child.local_name() == "XPath" && child.namespace_uri() == XPATH_FILTER2_URI {
+            let op_attr = child.attribute("Filter", "").ok_or_else(|| {
+                XmlSecurityError::new(
+                    XmlSecurityFailureKind::InvalidInput,
+                    "CXML_SEC_XPATH_FILTER_OP",
+                )
+            })?;
+            let op = XmlDsigXPathFilterOperation::from_attr(op_attr)?;
+            let ns_ctx = XmlNamespaceContext::from_element_in_scope(child);
+            let expr = child.inner_text();
+            let filter = XmlDsigXPathFilter::compile(
+                op,
+                expr.as_str(),
+                Some(&ns_ctx),
+                Some(&XmlXPathOptions::default()),
+            )?;
+            bound.push((filter, Some(child.node_id())));
+        }
+    }
+
+    let c14n_opts = XmlCanonicalizationOptions::new(c14n_alg);
+    let filtered = apply_xpath_filter2_to_document(
+        &doc,
+        None,
+        None,
+        &bound,
+        &c14n_opts,
+        &XmlXPathOptions::default(),
+        &XmlSecurityLimits::default(),
+    )?;
+    let digest_b64 = BASE64_STD.encode(digest_alg.digest_bytes(filtered.as_slice()));
+
+    let with_digest_text = std::str::from_utf8(spliced.as_slice())
+        .map_err(|_| {
+            XmlSecurityError::new(
+                XmlSecurityFailureKind::InvalidInput,
+                "CXML_SEC_INVALID_UTF8",
+            )
+        })?
+        .replacen(digest_placeholder, &digest_b64, 1);
+    let mut with_digest = ScrubbedBuf::with_capacity(with_digest_text.len());
+    with_digest.extend_from_slice(with_digest_text.as_bytes());
+
+    let reparsed = XmlDocument::parse(with_digest.as_slice(), XmlDocumentOptions::default())
+        .map_err(XmlSecurityError::from)?;
+    let reparsed_si = find_placeholder_signed_info(&reparsed)?;
+    let canonical_si =
+        canonicalize_element(reparsed_si, &c14n_opts).map_err(XmlSecurityError::from)?;
+    let digest = sig_alg
+        .digest_algorithm()
+        .digest_bytes(canonical_si.as_slice());
+    let sig_bytes = signer.sign_signed_info(XmlSigningInput {
+        algorithm: sig_alg,
+        canonical_signed_info: canonical_si.as_slice(),
+        digest: digest.as_slice(),
+    })?;
+    finalize_placeholder(&with_digest, sig_bytes.as_slice())
+}
+
+fn build_ref_c14n_opts(
+    ref_c14n: XmlCanonicalizationAlgorithm,
+    ref_inclusive_prefixes: &[String],
+    max_expanded_canonical_bytes: usize,
+) -> Result<XmlCanonicalizationOptions, XmlSecurityError> {
+    let mut opts = XmlCanonicalizationOptions::new(ref_c14n)
+        .with_max_expanded_canonical_bytes(max_expanded_canonical_bytes);
+    if ref_c14n.is_exclusive() && !ref_inclusive_prefixes.is_empty() {
+        opts = opts
+            .with_inclusive_namespace_prefixes(ref_inclusive_prefixes.iter().map(String::as_str))
+            .map_err(XmlSecurityError::from)?;
+    }
+    Ok(opts)
+}
+
+fn build_xpath_filter2_signature_xml(
+    sig_alg: XmlSignatureAlgorithm,
+    c14n_alg: XmlCanonicalizationAlgorithm,
+    clauses: &[XPathFilter2SignClause],
+    digest_alg: XmlDigestAlgorithm,
+    digest_b64: &str,
+    x509_cert_der: Option<&[u8]>,
+) -> Result<ScrubbedBuf, XmlSecurityError> {
+    let mut w = Utf8XmlWriter::new(Utf8XmlWriterOptions::default());
+    w.write_start_element_ns(Some("ds"), "Signature", Some(DSIG_NS_URI))
+        .map_err(XmlSecurityError::from)?;
+    w.write_start_element("ds:SignedInfo")
+        .map_err(XmlSecurityError::from)?;
+    w.write_start_element("ds:CanonicalizationMethod")
+        .map_err(XmlSecurityError::from)?;
+    w.write_attribute("Algorithm", canonicalization_algorithm_uri(c14n_alg))
+        .map_err(XmlSecurityError::from)?;
+    w.write_end_element().map_err(XmlSecurityError::from)?;
+    w.write_start_element("ds:SignatureMethod")
+        .map_err(XmlSecurityError::from)?;
+    w.write_attribute("Algorithm", sig_alg.uri())
+        .map_err(XmlSecurityError::from)?;
+    w.write_end_element().map_err(XmlSecurityError::from)?;
+    w.write_start_element("ds:Reference")
+        .map_err(XmlSecurityError::from)?;
+    w.write_attribute("URI", "")
+        .map_err(XmlSecurityError::from)?;
+    w.write_start_element("ds:Transforms")
+        .map_err(XmlSecurityError::from)?;
+    w.write_start_element("ds:Transform")
+        .map_err(XmlSecurityError::from)?;
+    w.write_attribute("Algorithm", XPATH_FILTER2_URI)
+        .map_err(XmlSecurityError::from)?;
+    for clause in clauses {
+        w.write_start_element("dsig-xpath:XPath")
+            .map_err(XmlSecurityError::from)?;
+        w.write_namespace_decl(Some("dsig-xpath"), XPATH_FILTER2_URI)
+            .map_err(XmlSecurityError::from)?;
+        for (prefix, uri) in &clause.namespaces {
+            w.write_namespace_decl(Some(prefix.as_str()), uri.as_str())
+                .map_err(XmlSecurityError::from)?;
+        }
+        w.write_attribute("Filter", clause.operation.as_str())
+            .map_err(XmlSecurityError::from)?;
+        w.write_text(clause.expression.as_str())
+            .map_err(XmlSecurityError::from)?;
+        w.write_end_element().map_err(XmlSecurityError::from)?;
+    }
+    w.write_end_element().map_err(XmlSecurityError::from)?; // Transform
+    w.write_start_element("ds:Transform")
+        .map_err(XmlSecurityError::from)?;
+    w.write_attribute("Algorithm", canonicalization_algorithm_uri(c14n_alg))
+        .map_err(XmlSecurityError::from)?;
+    w.write_end_element().map_err(XmlSecurityError::from)?;
+    w.write_end_element().map_err(XmlSecurityError::from)?; // Transforms
+    w.write_start_element("ds:DigestMethod")
+        .map_err(XmlSecurityError::from)?;
+    w.write_attribute("Algorithm", digest_alg.uri())
+        .map_err(XmlSecurityError::from)?;
+    w.write_end_element().map_err(XmlSecurityError::from)?;
+    w.write_start_element("ds:DigestValue")
+        .map_err(XmlSecurityError::from)?;
+    w.write_text(digest_b64).map_err(XmlSecurityError::from)?;
+    w.write_end_element().map_err(XmlSecurityError::from)?;
+    w.write_end_element().map_err(XmlSecurityError::from)?; // Reference
+    w.write_end_element().map_err(XmlSecurityError::from)?; // SignedInfo
+    w.write_start_element("ds:SignatureValue")
+        .map_err(XmlSecurityError::from)?;
+    w.write_text(PLACEHOLDER_SIG)
+        .map_err(XmlSecurityError::from)?;
+    w.write_end_element().map_err(XmlSecurityError::from)?;
+    if let Some(cert_der) = x509_cert_der {
+        w.write_start_element("ds:KeyInfo")
+            .map_err(XmlSecurityError::from)?;
+        w.write_start_element("ds:X509Data")
+            .map_err(XmlSecurityError::from)?;
+        w.write_start_element("ds:X509Certificate")
+            .map_err(XmlSecurityError::from)?;
+        w.write_text(&BASE64_STD.encode(cert_der))
+            .map_err(XmlSecurityError::from)?;
+        w.write_end_element().map_err(XmlSecurityError::from)?;
+        w.write_end_element().map_err(XmlSecurityError::from)?;
+        w.write_end_element().map_err(XmlSecurityError::from)?;
+    }
+    w.write_end_element().map_err(XmlSecurityError::from)?; // Signature
+    w.finish().map_err(XmlSecurityError::from)
 }
 
 fn finalize_placeholder(

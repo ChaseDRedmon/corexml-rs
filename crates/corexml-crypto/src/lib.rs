@@ -10,16 +10,18 @@ pub mod error;
 pub mod keys;
 pub mod limits;
 pub mod profile;
+pub mod xpath_filter2;
 
 pub use admission::{XmlSecurityAdmissionGate, XmlSecurityAdmissionPermit};
 pub use algorithms::{
-    DigestSink, ENVELOPED_SIGNATURE_URI, XmlDigestAlgorithm, XmlSignatureAlgorithm,
-    XmlTransformAlgorithm, c14n_algorithm_from_uri, ecdsa_der_to_raw_rs,
+    DigestSink, ENVELOPED_SIGNATURE_URI, XPATH_FILTER2_URI, XmlDigestAlgorithm,
+    XmlSignatureAlgorithm, XmlTransformAlgorithm, c14n_algorithm_from_uri, ecdsa_der_to_raw_rs,
 };
 pub use dsig::{
-    VerifiedReference, VerifiedXmlSelection, sign_detached_xml, sign_enveloped_xml,
-    sign_enveloped_xml_async, sign_enveloping_xml, sign_multi_reference_enveloped_xml,
-    verify_document_signature, verify_xml_signature,
+    VerifiedReference, VerifiedXmlSelection, XPathFilter2SignClause, sign_detached_xml,
+    sign_enveloped_xml, sign_enveloped_xml_async, sign_enveloping_xml,
+    sign_multi_reference_enveloped_xml, sign_xpath_filter2_xml, verify_document_signature,
+    verify_xml_signature,
 };
 pub use error::{XmlSecurityError, XmlSecurityFailureKind};
 pub use keys::{
@@ -29,6 +31,10 @@ pub use keys::{
 };
 pub use limits::XmlSecurityLimits;
 pub use profile::XmlSignatureProfile;
+pub use xpath_filter2::{
+    XmlDsigXPathFilter, XmlDsigXPathFilterOperation, apply_xpath_filter2_to_document,
+    apply_xpath_filter2_utf8, compute_xpath_filter2_digest,
+};
 
 /// Security tier telemetry classification matching CoreXml's `XmlAlgorithmSecurityTier`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
