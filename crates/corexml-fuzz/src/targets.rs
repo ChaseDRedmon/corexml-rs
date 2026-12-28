@@ -7,6 +7,7 @@ use corexml_c14n::{
     XmlCanonicalizationAlgorithm, XmlCanonicalizationOptions, canonicalize_document,
     canonicalize_utf8, join_c14n11_uri, remove_dot_segments,
 };
+use corexml_catalogs::{XmlCatalog, XmlCatalogOptions};
 use corexml_core::{
     MIN_BACKOFF_BYTES, ScrubbedBuf, Utf8XmlReader, Utf8XmlReaderOptions, Utf8XmlWriter,
     Utf8XmlWriterOptions, Xml10Edition, XmlStreamingRetryState, XmlVersion, decode_xml_bytes,
@@ -18,6 +19,7 @@ use corexml_crypto::{
     XmlSignatureProfile, ecdsa_der_to_raw_rs, verify_xml_signature,
 };
 use corexml_dom::{XmlDocument, XmlDocumentOptions, XmlIdProcessingMode};
+use corexml_schema::{XmlCompiledSchema, XmlSchemaCompilationOptions, XmlSchemaValidationOptions};
 use corexml_xpath::{
     XmlNamespaceContext, XmlXPathContext, XmlXPathDocument, XmlXPathExpression, XmlXPathOptions,
 };
@@ -310,5 +312,57 @@ pub fn fuzz_xpath_eval(bytes: &[u8]) {
             ..XmlXPathContext::new()
         };
         let _ = compiled.evaluate(&xpath_doc, xpath_doc.root_node(), &ctx);
+    }
+}
+
+/// Fuzz target 8: offline OASIS XML Catalogs 1.1 parser and resolver with tight bounds.
+pub fn fuzz_catalog_parse(bytes: &[u8]) {
+    let bounded = bytes.get(..16 * 1024).unwrap_or(bytes);
+    let opts = XmlCatalogOptions {
+        max_catalog_bytes: 16 * 1024,
+        max_entries: 128,
+        max_delegation_depth: 4,
+        ..XmlCatalogOptions::default()
+    };
+    if let Ok(catalog) = XmlCatalog::parse(bounded, &opts, Some("urn:fuzz:catalog.xml")) {
+        let _ = catalog.resolve_uri("http://example.invalid/a.xsd");
+        let _ = catalog.resolve_system("http://example.invalid/b.dtd");
+        let _ = catalog.resolve_public("-//Test//DTD Foo//EN");
+    }
+}
+
+/// Fuzz target 9: bounded W3C XSD 1.0 compiler and streaming instance validator.
+pub fn fuzz_xsd_compile_and_validate(bytes: &[u8]) {
+    let bounded = bytes.get(..16 * 1024).unwrap_or(bytes);
+    let compile_opts = XmlSchemaCompilationOptions {
+        max_schema_bytes: Some(16 * 1024),
+        max_schema_documents: Some(4),
+        max_include_depth: Some(2),
+        max_components: Some(256),
+        max_particles: Some(256),
+        max_compilation_depth: Some(16),
+        max_pattern_length: Some(256),
+        max_quantifier_bound: Some(128),
+        enforce_upa: Some(true),
+        resolver: None,
+    };
+    let val_opts = XmlSchemaValidationOptions {
+        max_document_bytes: 16 * 1024,
+        max_depth: 24,
+        max_diagnostics: 16,
+        max_element_text_chars: 4096,
+        max_attribute_value_chars: 1024,
+        max_identity_key_count: 128,
+        validate_id_constraints: true,
+        reader_options: Utf8XmlReaderOptions {
+            max_depth: 24,
+            max_document_bytes: 16 * 1024,
+            allow_dtd: false,
+            ..Utf8XmlReaderOptions::default()
+        },
+    };
+    if let Ok(compiled) = XmlCompiledSchema::compile_bytes(bounded, &compile_opts) {
+        let _ = compiled.validate_bytes(bounded, &val_opts);
+        let _ = compiled.validate_bytes(b"<root><a>1</a></root>", &val_opts);
     }
 }

@@ -227,6 +227,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "corexml-catalogs"
+version = "0.1.0"
+dependencies = [
+ "corexml-core",
+ "corexml-dom",
+ "thiserror",
+ "zeroize",
+]
+
+[[package]]
 name = "corexml-core"
 version = "0.1.0"
 dependencies = [
@@ -265,11 +275,25 @@ name = "corexml-fuzz"
 version = "0.1.0"
 dependencies = [
  "corexml-c14n",
+ "corexml-catalogs",
  "corexml-core",
  "corexml-crypto",
  "corexml-dom",
+ "corexml-schema",
  "corexml-xpath",
  "proptest",
+]
+
+[[package]]
+name = "corexml-schema"
+version = "0.1.0"
+dependencies = [
+ "corexml-catalogs",
+ "corexml-core",
+ "corexml-dom",
+ "regex",
+ "thiserror",
+ "zeroize",
 ]
 
 [[package]]

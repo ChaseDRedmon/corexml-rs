@@ -23,6 +23,7 @@ x509-cert = { version = "0.2.5", features = ["pem", "std"] }
 rustls-webpki = { version = "0.103.17", default-features = false, features = ["aws-lc-rs", "std"] }
 rustls-pki-types = "1.16"
 proptest = "1"
+regex = "1"
 
 # Internal workspace crates
 corexml-core = { version = "0.1.0", path = "crates/corexml-core" }
@@ -30,6 +31,8 @@ corexml-dom = { version = "0.1.0", path = "crates/corexml-dom" }
 corexml-c14n = { version = "0.1.0", path = "crates/corexml-c14n" }
 corexml-crypto = { version = "0.1.0", path = "crates/corexml-crypto" }
 corexml-xpath = { version = "0.1.0", path = "crates/corexml-xpath" }
+corexml-catalogs = { version = "0.1.0", path = "crates/corexml-catalogs" }
+corexml-schema = { version = "0.1.0", path = "crates/corexml-schema" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

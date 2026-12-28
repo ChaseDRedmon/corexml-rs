@@ -1,0 +1,25 @@
+[package]
+name = "corexml-schema"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Zero-unsafe bounded W3C XSD 1.0 schema compiler and streaming validator"
+readme = "../../README.md"
+keywords = ["xml", "xsd", "schema", "validation", "security"]
+categories = ["parser-implementations", "encoding"]
+
+[package.metadata.docs.rs]
+rustdoc-args = ["--cfg", "docsrs"]
+
+[dependencies]
+corexml-catalogs = { workspace = true }
+corexml-core = { workspace = true }
+corexml-dom = { workspace = true }
+regex = { workspace = true }
+thiserror = { workspace = true }
+zeroize = { workspace = true }
+
+[lints]
+workspace = true

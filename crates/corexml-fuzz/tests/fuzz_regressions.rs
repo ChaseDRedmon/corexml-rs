@@ -1,8 +1,9 @@
 //! Permanent deterministic fuzz regression corpus & xorshift64 mutation suite (12,000+ runs).
 
 use corexml_fuzz::{
-    fuzz_c14n_idempotency, fuzz_dom_arena, fuzz_scalar_and_retry, fuzz_utf8_reader,
-    fuzz_utf8_writer, fuzz_xmldsig_xsw, fuzz_xpath_eval,
+    fuzz_c14n_idempotency, fuzz_catalog_parse, fuzz_dom_arena, fuzz_scalar_and_retry,
+    fuzz_utf8_reader, fuzz_utf8_writer, fuzz_xmldsig_xsw, fuzz_xpath_eval,
+    fuzz_xsd_compile_and_validate,
 };
 use proptest::prelude::*;
 
@@ -95,6 +96,8 @@ fn seed_corpus_and_deterministic_mutations_never_panic_or_violate_c14n() {
         fuzz_xmldsig_xsw(seed);
         fuzz_scalar_and_retry(seed);
         fuzz_xpath_eval(seed);
+        fuzz_catalog_parse(seed);
+        fuzz_xsd_compile_and_validate(seed);
     }
 
     let mut rng = 0xC0DE_FEED_5EED_2026u64;
@@ -113,6 +116,22 @@ fn seed_corpus_and_deterministic_mutations_never_panic_or_violate_c14n() {
         fuzz_xmldsig_xsw(&mutated);
         fuzz_scalar_and_retry(&mutated);
         fuzz_xpath_eval(&mutated);
+        fuzz_catalog_parse(&mutated);
+        fuzz_xsd_compile_and_validate(&mutated);
+    }
+    for cat in [
+        br#"<catalog xmlns="urn:oasis:names:tc:entity:xmlns:xml:catalog"><uri name="u" uri="a.xsd"/></catalog>"#.as_slice(),
+        br#"<catalog xmlns="urn:oasis:names:tc:entity:xmlns:xml:catalog"><rewriteURI uriStartString="http://a/" rewritePrefix="b/"/></catalog>"#.as_slice(),
+        br#"<catalog xmlns="urn:oasis:names:tc:entity:xmlns:xml:catalog"><nextCatalog catalog="../escape.xml"/></catalog>"#.as_slice(),
+    ] {
+        fuzz_catalog_parse(cat);
+    }
+    for xsd in [
+        br#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="root" type="xs:string"/></xs:schema>"#.as_slice(),
+        br#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:redefine schemaLocation="x.xsd"/></xs:schema>"#.as_slice(),
+        br#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:simpleType name="s"><xs:restriction base="xs:string"><xs:pattern value="a{99999}"/></xs:restriction></xs:simpleType></xs:schema>"#.as_slice(),
+    ] {
+        fuzz_xsd_compile_and_validate(xsd);
     }
     for expr in [
         "//*//*//*",
@@ -136,5 +155,7 @@ proptest! {
         fuzz_xmldsig_xsw(&data);
         fuzz_scalar_and_retry(&data);
         fuzz_xpath_eval(&data);
+        fuzz_catalog_parse(&data);
+        fuzz_xsd_compile_and_validate(&data);
     }
 }

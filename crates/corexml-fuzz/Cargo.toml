@@ -10,9 +10,11 @@ description = "Fuzzing and property-based verification harness for corexml-rs"
 
 [dependencies]
 corexml-c14n = { workspace = true }
+corexml-catalogs = { workspace = true }
 corexml-core = { workspace = true }
 corexml-crypto = { workspace = true }
 corexml-dom = { workspace = true }
+corexml-schema = { workspace = true }
 corexml-xpath = { workspace = true }
 
 [dev-dependencies]
