@@ -1,0 +1,529 @@
+//! Strict XML encoding detection, `EncName` validation, and zero-replacement byte decoding
+//! matching CoreXml's `XmlEncoding`.
+
+use zeroize::Zeroizing;
+
+use crate::buffer::ScrubbedString;
+use crate::chars::is_xml_whitespace;
+use crate::error::{XmlProcessingError, XmlProcessingFailureKind};
+
+/// Static diagnostic message returned when an XML declaration names a syntactically valid
+/// encoding outside `corexml-core`'s built-in strict codec set.
+pub const UNSUPPORTED_ENCODING_MESSAGE: &str = "Unsupported XML character encoding.";
+
+const MAX_ENCODING_NAME_LEN: usize = 64;
+
+/// Character encoding detected from an XML byte stream's BOM or initial markup pattern.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum XmlDetectedEncoding {
+    /// UTF-8 without a byte order mark (or ASCII-compatible default).
+    Utf8,
+    /// UTF-8 preceded by the three-byte BOM (`EF BB BF`).
+    Utf8WithBom,
+    /// UTF-16 little-endian without a BOM (`3C 00`).
+    Utf16LittleEndian,
+    /// UTF-16 little-endian preceded by the BOM (`FF FE`).
+    Utf16LittleEndianWithBom,
+    /// UTF-16 big-endian without a BOM (`00 3C`).
+    Utf16BigEndian,
+    /// UTF-16 big-endian preceded by the BOM (`FE FF`).
+    Utf16BigEndianWithBom,
+    /// UTF-32 little-endian preceded by the BOM (`FF FE 00 00`).
+    Utf32LittleEndianWithBom,
+    /// UTF-32 big-endian preceded by the BOM (`00 00 FE FF`).
+    Utf32BigEndianWithBom,
+    /// UTF-32 little-endian without a BOM (`3C 00 00 00`).
+    Utf32LittleEndian,
+    /// UTF-32 big-endian without a BOM (`00 00 00 3C`).
+    Utf32BigEndian,
+}
+
+impl XmlDetectedEncoding {
+    /// Returns `true` if this variant represents any UTF-16 encoding.
+    #[must_use]
+    pub const fn is_utf16(self) -> bool {
+        matches!(
+            self,
+            Self::Utf16LittleEndian
+                | Self::Utf16LittleEndianWithBom
+                | Self::Utf16BigEndian
+                | Self::Utf16BigEndianWithBom
+        )
+    }
+
+    /// Returns `true` if this variant represents any UTF-32 encoding.
+    #[must_use]
+    pub const fn is_utf32(self) -> bool {
+        matches!(
+            self,
+            Self::Utf32LittleEndian
+                | Self::Utf32LittleEndianWithBom
+                | Self::Utf32BigEndian
+                | Self::Utf32BigEndianWithBom
+        )
+    }
+}
+
+/// Detects the XML character encoding from a byte order mark or initial UTF-16/UTF-32 `'<'`
+/// pattern.
+///
+/// Explicitly distinguishes UTF-32 signatures rather than misclassifying them as UTF-16.
+#[must_use]
+pub fn detect_encoding(bytes: &[u8]) -> XmlDetectedEncoding {
+    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        return XmlDetectedEncoding::Utf8WithBom;
+    }
+    if bytes.starts_with(&[0xFF, 0xFE, 0x00, 0x00]) {
+        return XmlDetectedEncoding::Utf32LittleEndianWithBom;
+    }
+    if bytes.starts_with(&[0x00, 0x00, 0xFE, 0xFF]) {
+        return XmlDetectedEncoding::Utf32BigEndianWithBom;
+    }
+    if bytes.starts_with(&[0x3C, 0x00, 0x00, 0x00]) {
+        return XmlDetectedEncoding::Utf32LittleEndian;
+    }
+    if bytes.starts_with(&[0x00, 0x00, 0x00, 0x3C]) {
+        return XmlDetectedEncoding::Utf32BigEndian;
+    }
+    if bytes.starts_with(&[0xFF, 0xFE]) {
+        return XmlDetectedEncoding::Utf16LittleEndianWithBom;
+    }
+    if bytes.starts_with(&[0xFE, 0xFF]) {
+        return XmlDetectedEncoding::Utf16BigEndianWithBom;
+    }
+    if bytes.starts_with(&[0x3C, 0x00]) {
+        return XmlDetectedEncoding::Utf16LittleEndian;
+    }
+    if bytes.starts_with(&[0x00, 0x3C]) {
+        return XmlDetectedEncoding::Utf16BigEndian;
+    }
+    XmlDetectedEncoding::Utf8
+}
+
+/// Returns `true` if `name` conforms to XML 1.0 `EncName ::= [A-Za-z] ([A-Za-z0-9._] | '-')*`
+/// and does not exceed 64 bytes.
+#[must_use]
+pub fn is_valid_xml_enc_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    if bytes.is_empty() || bytes.len() > MAX_ENCODING_NAME_LEN {
+        return false;
+    }
+    let Some(first) = bytes.first() else {
+        return false;
+    };
+    if !first.is_ascii_alphabetic() {
+        return false;
+    }
+    bytes
+        .iter()
+        .skip(1)
+        .all(|b| b.is_ascii_alphanumeric() || matches!(*b, b'.' | b'_' | b'-'))
+}
+
+/// Strictly decodes an XML byte slice into a [`ScrubbedString`] with zero `U+FFFD` replacement,
+/// rejecting BOM/XML-declaration contradictions (`DIV-03`) and enforcing `max_bytes`.
+///
+/// Built-in strict codecs cover `UTF-8`, `UTF-16LE`, `UTF-16BE`, `UTF-32LE`, `UTF-32BE`,
+/// `US-ASCII`, and explicit `ISO-8859-1`. Other syntactically valid encoding names fail closed
+/// with [`XmlProcessingFailureKind::InvalidEncoding`] and [`UNSUPPORTED_ENCODING_MESSAGE`].
+pub fn decode_xml_bytes(
+    bytes: &[u8],
+    max_bytes: usize,
+) -> Result<ScrubbedString, XmlProcessingError> {
+    if bytes.len() > max_bytes {
+        return Err(XmlProcessingError::new(
+            XmlProcessingFailureKind::MaxSizeExceeded,
+        ));
+    }
+
+    let detected = detect_encoding(bytes);
+    match detected {
+        XmlDetectedEncoding::Utf8 => decode_utf8_or_declared_single_byte(bytes, false, max_bytes),
+        XmlDetectedEncoding::Utf8WithBom => {
+            let body = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).ok_or_else(|| {
+                XmlProcessingError::new(XmlProcessingFailureKind::InvalidEncoding)
+            })?;
+            if body.starts_with(&[0xEF, 0xBB, 0xBF]) {
+                return Err(XmlProcessingError::new(
+                    XmlProcessingFailureKind::InvalidEncoding,
+                ));
+            }
+            decode_utf8_or_declared_single_byte(body, true, max_bytes)
+        }
+        XmlDetectedEncoding::Utf16LittleEndian | XmlDetectedEncoding::Utf16LittleEndianWithBom => {
+            let has_bom = detected == XmlDetectedEncoding::Utf16LittleEndianWithBom;
+            let body = if has_bom {
+                bytes.strip_prefix(&[0xFF, 0xFE]).ok_or_else(|| {
+                    XmlProcessingError::new(XmlProcessingFailureKind::InvalidEncoding)
+                })?
+            } else {
+                bytes
+            };
+            let decoded = decode_utf16(body, false, max_bytes)?;
+            validate_wide_declared_encoding(decoded.as_str(), detected)?;
+            Ok(decoded)
+        }
+        XmlDetectedEncoding::Utf16BigEndian | XmlDetectedEncoding::Utf16BigEndianWithBom => {
+            let has_bom = detected == XmlDetectedEncoding::Utf16BigEndianWithBom;
+            let body = if has_bom {
+                bytes.strip_prefix(&[0xFE, 0xFF]).ok_or_else(|| {
+                    XmlProcessingError::new(XmlProcessingFailureKind::InvalidEncoding)
+                })?
+            } else {
+                bytes
+            };
+            let decoded = decode_utf16(body, true, max_bytes)?;
+            validate_wide_declared_encoding(decoded.as_str(), detected)?;
+            Ok(decoded)
+        }
+        XmlDetectedEncoding::Utf32LittleEndian | XmlDetectedEncoding::Utf32LittleEndianWithBom => {
+            let has_bom = detected == XmlDetectedEncoding::Utf32LittleEndianWithBom;
+            let body = if has_bom {
+                bytes
+                    .strip_prefix(&[0xFF, 0xFE, 0x00, 0x00])
+                    .ok_or_else(|| {
+                        XmlProcessingError::new(XmlProcessingFailureKind::InvalidEncoding)
+                    })?
+            } else {
+                bytes
+            };
+            let decoded = decode_utf32(body, false, max_bytes)?;
+            validate_wide_declared_encoding(decoded.as_str(), detected)?;
+            Ok(decoded)
+        }
+        XmlDetectedEncoding::Utf32BigEndian | XmlDetectedEncoding::Utf32BigEndianWithBom => {
+            let has_bom = detected == XmlDetectedEncoding::Utf32BigEndianWithBom;
+            let body = if has_bom {
+                bytes
+                    .strip_prefix(&[0x00, 0x00, 0xFE, 0xFF])
+                    .ok_or_else(|| {
+                        XmlProcessingError::new(XmlProcessingFailureKind::InvalidEncoding)
+                    })?
+            } else {
+                bytes
+            };
+            let decoded = decode_utf32(body, true, max_bytes)?;
+            validate_wide_declared_encoding(decoded.as_str(), detected)?;
+            Ok(decoded)
+        }
+    }
+}
+
+fn decode_utf8_or_declared_single_byte(
+    body: &[u8],
+    has_utf8_bom: bool,
+    max_bytes: usize,
+) -> Result<ScrubbedString, XmlProcessingError> {
+    if let Some(declared) = peek_declared_encoding_ascii(body) {
+        let mut lower = Zeroizing::new([0u8; MAX_ENCODING_NAME_LEN]);
+        let lower_slice = ascii_lowercase_into(declared, &mut lower)
+            .ok_or_else(|| XmlProcessingError::new(XmlProcessingFailureKind::InvalidEncoding))?;
+        let lower_str = std::str::from_utf8(lower_slice)
+            .map_err(|_| XmlProcessingError::new(XmlProcessingFailureKind::InvalidEncoding))?;
+
+        return match lower_str {
+            "utf-8" | "utf8" => decode_strict_utf8(body, max_bytes),
+            "us-ascii" | "ascii" => {
+                if has_utf8_bom || !body.is_ascii() {
+                    Err(XmlProcessingError::new(
+                        XmlProcessingFailureKind::InvalidEncoding,
+                    ))
+                } else {
+                    decode_strict_utf8(body, max_bytes)
+                }
+            }
+            "iso-8859-1" | "iso8859-1" | "iso_8859-1" | "latin1" | "l1" => {
+                if has_utf8_bom {
+                    Err(XmlProcessingError::new(
+                        XmlProcessingFailureKind::InvalidEncoding,
+                    ))
+                } else {
+                    decode_iso_8859_1(body, max_bytes)
+                }
+            }
+            "utf-16" | "utf-16le" | "utf-16be" | "utf-32" | "utf-32le" | "utf-32be" => {
+                // Byte stream looked like UTF-8/ASCII (or had a UTF-8 BOM) but declared wide encoding.
+                Err(XmlProcessingError::new(
+                    XmlProcessingFailureKind::InvalidEncoding,
+                ))
+            }
+            _ => {
+                if !is_valid_xml_enc_name(declared) {
+                    Err(XmlProcessingError::new(
+                        XmlProcessingFailureKind::InvalidEncoding,
+                    ))
+                } else {
+                    Err(XmlProcessingError::with_static_message(
+                        XmlProcessingFailureKind::InvalidEncoding,
+                        UNSUPPORTED_ENCODING_MESSAGE,
+                    ))
+                }
+            }
+        };
+    }
+
+    decode_strict_utf8(body, max_bytes)
+}
+
+fn decode_strict_utf8(body: &[u8], max_bytes: usize) -> Result<ScrubbedString, XmlProcessingError> {
+    if body.len() > max_bytes {
+        return Err(XmlProcessingError::new(
+            XmlProcessingFailureKind::MaxSizeExceeded,
+        ));
+    }
+    let text = std::str::from_utf8(body)
+        .map_err(|_| XmlProcessingError::new(XmlProcessingFailureKind::InvalidEncoding))?;
+    let mut out = ScrubbedString::with_capacity(text.len());
+    out.push_str(text);
+    Ok(out)
+}
+
+fn decode_iso_8859_1(body: &[u8], max_bytes: usize) -> Result<ScrubbedString, XmlProcessingError> {
+    let mut out = ScrubbedString::with_capacity(body.len());
+    for &b in body {
+        let ch = char::from(b);
+        if out.len().saturating_add(ch.len_utf8()) > max_bytes {
+            return Err(XmlProcessingError::new(
+                XmlProcessingFailureKind::MaxSizeExceeded,
+            ));
+        }
+        out.push(ch);
+    }
+    Ok(out)
+}
+
+fn decode_utf16(
+    body: &[u8],
+    big_endian: bool,
+    max_bytes: usize,
+) -> Result<ScrubbedString, XmlProcessingError> {
+    if !body.len().is_multiple_of(2) {
+        return Err(XmlProcessingError::new(
+            XmlProcessingFailureKind::InvalidEncoding,
+        ));
+    }
+    let (pairs, rem) = body.as_chunks::<2>();
+    if !rem.is_empty() {
+        return Err(XmlProcessingError::new(
+            XmlProcessingFailureKind::InvalidEncoding,
+        ));
+    }
+    let mut out = ScrubbedString::with_capacity(body.len());
+    let mut chunks = pairs.iter();
+    let mut first_unit = true;
+    while let Some(&pair) = chunks.next() {
+        let unit = if big_endian {
+            u16::from_be_bytes(pair)
+        } else {
+            u16::from_le_bytes(pair)
+        };
+        // Reject duplicate leading BOM (U+FEFF).
+        if first_unit && unit == 0xFEFF {
+            return Err(XmlProcessingError::new(
+                XmlProcessingFailureKind::InvalidEncoding,
+            ));
+        }
+        first_unit = false;
+
+        let ch = if (0xD800..=0xDBFF).contains(&unit) {
+            let Some(&low_pair) = chunks.next() else {
+                return Err(XmlProcessingError::new(
+                    XmlProcessingFailureKind::InvalidEncoding,
+                ));
+            };
+            let low = if big_endian {
+                u16::from_be_bytes(low_pair)
+            } else {
+                u16::from_le_bytes(low_pair)
+            };
+            if !(0xDC00..=0xDFFF).contains(&low) {
+                return Err(XmlProcessingError::new(
+                    XmlProcessingFailureKind::InvalidEncoding,
+                ));
+            }
+            let hi_val = u32::from(unit) - 0xD800;
+            let lo_val = u32::from(low) - 0xDC00;
+            let scalar = 0x10000 + (hi_val << 10) + lo_val;
+            char::from_u32(scalar)
+                .ok_or_else(|| XmlProcessingError::new(XmlProcessingFailureKind::InvalidEncoding))?
+        } else if (0xDC00..=0xDFFF).contains(&unit) {
+            return Err(XmlProcessingError::new(
+                XmlProcessingFailureKind::InvalidEncoding,
+            ));
+        } else {
+            char::from_u32(u32::from(unit))
+                .ok_or_else(|| XmlProcessingError::new(XmlProcessingFailureKind::InvalidEncoding))?
+        };
+
+        if out.len().saturating_add(ch.len_utf8()) > max_bytes {
+            return Err(XmlProcessingError::new(
+                XmlProcessingFailureKind::MaxSizeExceeded,
+            ));
+        }
+        out.push(ch);
+    }
+    Ok(out)
+}
+
+fn decode_utf32(
+    body: &[u8],
+    big_endian: bool,
+    max_bytes: usize,
+) -> Result<ScrubbedString, XmlProcessingError> {
+    if !body.len().is_multiple_of(4) {
+        return Err(XmlProcessingError::new(
+            XmlProcessingFailureKind::InvalidEncoding,
+        ));
+    }
+    let (quads, rem) = body.as_chunks::<4>();
+    if !rem.is_empty() {
+        return Err(XmlProcessingError::new(
+            XmlProcessingFailureKind::InvalidEncoding,
+        ));
+    }
+    let mut out = ScrubbedString::with_capacity(body.len() / 2);
+    let mut first_unit = true;
+    for &chunk in quads {
+        let scalar = if big_endian {
+            u32::from_be_bytes(chunk)
+        } else {
+            u32::from_le_bytes(chunk)
+        };
+        if first_unit && scalar == 0xFEFF {
+            return Err(XmlProcessingError::new(
+                XmlProcessingFailureKind::InvalidEncoding,
+            ));
+        }
+        first_unit = false;
+        let ch = char::from_u32(scalar)
+            .ok_or_else(|| XmlProcessingError::new(XmlProcessingFailureKind::InvalidEncoding))?;
+        if out.len().saturating_add(ch.len_utf8()) > max_bytes {
+            return Err(XmlProcessingError::new(
+                XmlProcessingFailureKind::MaxSizeExceeded,
+            ));
+        }
+        out.push(ch);
+    }
+    Ok(out)
+}
+
+fn validate_wide_declared_encoding(
+    decoded: &str,
+    detected: XmlDetectedEncoding,
+) -> Result<(), XmlProcessingError> {
+    let Some(declared) = peek_declared_encoding_ascii(decoded.as_bytes()) else {
+        return Ok(());
+    };
+    let mut lower = Zeroizing::new([0u8; MAX_ENCODING_NAME_LEN]);
+    let lower_slice = ascii_lowercase_into(declared, &mut lower)
+        .ok_or_else(|| XmlProcessingError::new(XmlProcessingFailureKind::InvalidEncoding))?;
+    let lower_str = std::str::from_utf8(lower_slice)
+        .map_err(|_| XmlProcessingError::new(XmlProcessingFailureKind::InvalidEncoding))?;
+
+    let matches_detected = match detected {
+        XmlDetectedEncoding::Utf16LittleEndian | XmlDetectedEncoding::Utf16LittleEndianWithBom => {
+            matches!(lower_str, "utf-16" | "utf-16le" | "utf16" | "utf16le")
+        }
+        XmlDetectedEncoding::Utf16BigEndian | XmlDetectedEncoding::Utf16BigEndianWithBom => {
+            matches!(lower_str, "utf-16" | "utf-16be" | "utf16" | "utf16be")
+        }
+        XmlDetectedEncoding::Utf32LittleEndian | XmlDetectedEncoding::Utf32LittleEndianWithBom => {
+            matches!(lower_str, "utf-32" | "utf-32le" | "utf32" | "utf32le")
+        }
+        XmlDetectedEncoding::Utf32BigEndian | XmlDetectedEncoding::Utf32BigEndianWithBom => {
+            matches!(lower_str, "utf-32" | "utf-32be" | "utf32" | "utf32be")
+        }
+        XmlDetectedEncoding::Utf8 | XmlDetectedEncoding::Utf8WithBom => true,
+    };
+    if matches_detected {
+        Ok(())
+    } else {
+        Err(XmlProcessingError::new(
+            XmlProcessingFailureKind::InvalidEncoding,
+        ))
+    }
+}
+
+fn ascii_lowercase_into<'a>(
+    input: &str,
+    out: &'a mut [u8; MAX_ENCODING_NAME_LEN],
+) -> Option<&'a [u8]> {
+    let bytes = input.as_bytes();
+    if bytes.is_empty() || bytes.len() > MAX_ENCODING_NAME_LEN {
+        return None;
+    }
+    for (dst, &src) in out.iter_mut().zip(bytes.iter()) {
+        *dst = src.to_ascii_lowercase();
+    }
+    out.get(..bytes.len())
+}
+
+/// Peeks the `encoding="..."` attribute value from an ASCII XML declaration prefix if present.
+/// Returns `None` if no XML declaration or no `encoding` pseudo-attribute exists.
+pub(crate) fn peek_declared_encoding_ascii(bytes: &[u8]) -> Option<&str> {
+    let rest = bytes.strip_prefix(b"<?xml")?;
+    let &after_xml = rest.first()?;
+    if !is_xml_whitespace(after_xml) {
+        return None;
+    }
+    let close_rel = memchr::memmem::find(rest, b"?>")?;
+    // Cap scan to a sensible XML decl size to avoid scanning megabytes before failing.
+    let decl_body = rest.get(..close_rel)?;
+    if decl_body.len() > 256 {
+        return None;
+    }
+    let mut pos = 0usize;
+    while pos < decl_body.len() {
+        while let Some(&b) = decl_body.get(pos) {
+            if is_xml_whitespace(b) {
+                pos += 1;
+            } else {
+                break;
+            }
+        }
+        let name_start = pos;
+        while let Some(&b) = decl_body.get(pos) {
+            if b.is_ascii_alphabetic() {
+                pos += 1;
+            } else {
+                break;
+            }
+        }
+        let name = decl_body.get(name_start..pos)?;
+        if name.is_empty() {
+            return None;
+        }
+        while let Some(&b) = decl_body.get(pos) {
+            if is_xml_whitespace(b) {
+                pos += 1;
+            } else {
+                break;
+            }
+        }
+        if decl_body.get(pos) != Some(&b'=') {
+            return None;
+        }
+        pos += 1;
+        while let Some(&b) = decl_body.get(pos) {
+            if is_xml_whitespace(b) {
+                pos += 1;
+            } else {
+                break;
+            }
+        }
+        let &quote = decl_body.get(pos)?;
+        if quote != b'"' && quote != b'\'' {
+            return None;
+        }
+        pos += 1;
+        let val_start = pos;
+        let end_rel = memchr::memchr(quote, decl_body.get(val_start..)?)?;
+        let val_end = val_start.checked_add(end_rel)?;
+        let val_bytes = decl_body.get(val_start..val_end)?;
+        pos = val_end.checked_add(1)?;
+        if name == b"encoding" {
+            return std::str::from_utf8(val_bytes).ok();
+        }
+    }
+    None
+}

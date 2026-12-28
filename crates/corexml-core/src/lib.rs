@@ -4,13 +4,24 @@
 
 pub mod buffer;
 pub mod chars;
+pub mod encoding;
 pub mod error;
 pub mod options;
+pub mod reader;
+pub mod retry;
+pub mod scalar;
+pub mod writer;
 
 pub use buffer::{ScrubbedBuf, ScrubbedString};
 pub use chars::{
-    is_name_char_5e, is_name_start_char_5e, is_ncname_5e, is_valid_xml_10_char,
+    is_name_char, is_name_char_4e, is_name_char_5e, is_name_start_char, is_name_start_char_4e,
+    is_name_start_char_5e, is_ncname, is_ncname_4e, is_ncname_5e, is_valid_xml_10_char,
+    is_valid_xml_11_char_ref, is_valid_xml_11_raw_char, is_xml_whitespace, split_qname,
     validate_strict_utf8_no_bom_conflict,
+};
+pub use encoding::{
+    UNSUPPORTED_ENCODING_MESSAGE, XmlDetectedEncoding, decode_xml_bytes, detect_encoding,
+    is_valid_xml_enc_name,
 };
 pub use error::{XmlProcessingError, XmlProcessingFailureKind};
 pub use options::{
@@ -18,6 +29,13 @@ pub use options::{
     DEFAULT_MAX_NAME_LENGTH, DEFAULT_MAX_NAMESPACE_DECLARATIONS, Utf8XmlReaderOptions,
     Utf8XmlWriterOptions, Xml10Edition, XmlVersion,
 };
+pub use reader::{Utf8XmlReader, XmlAttribute, XmlDecl, XmlEvent, XmlNamespaceDecl};
+pub use retry::{MIN_BACKOFF_BYTES, XmlIncompleteWaitKind, XmlStreamingRetryState};
+pub use scalar::{
+    XsdDateTime, XsdDuration, decode_xsd_base64, encode_xsd_base64, parse_xsd_bool,
+    parse_xsd_datetime, parse_xsd_duration, parse_xsi_nil,
+};
+pub use writer::Utf8XmlWriter;
 
 #[cfg(test)]
 mod tests {
@@ -54,6 +72,8 @@ mod tests {
         assert!(reader.zero_buffers_on_drop);
 
         let writer = Utf8XmlWriterOptions::default();
+        assert_eq!(writer.edition, Xml10Edition::Fifth);
+        assert_eq!(writer.version, XmlVersion::Xml10);
         assert!(writer.zero_buffers_on_drop);
         assert!(writer.validate_names);
         assert!(writer.prevent_breakouts);

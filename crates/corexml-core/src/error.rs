@@ -91,6 +91,36 @@ impl XmlProcessingError {
         }
     }
 
+    /// Creates an [`XmlProcessingError`] with a constant, privacy-safe static diagnostic message.
+    #[must_use]
+    pub const fn with_static_message(
+        kind: XmlProcessingFailureKind,
+        message: &'static str,
+    ) -> Self {
+        Self {
+            kind,
+            line: 0,
+            column: 0,
+            message,
+        }
+    }
+
+    /// Creates an [`XmlProcessingError`] with 1-indexed coordinates and a constant static message.
+    #[must_use]
+    pub const fn at_with_static_message(
+        kind: XmlProcessingFailureKind,
+        line: u32,
+        column: u32,
+        message: &'static str,
+    ) -> Self {
+        Self {
+            kind,
+            line,
+            column,
+            message,
+        }
+    }
+
     fn format_display(&self) -> String {
         if self.line > 0 && self.column > 0 {
             format!(

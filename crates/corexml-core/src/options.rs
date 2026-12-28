@@ -73,6 +73,18 @@ impl Default for Utf8XmlReaderOptions {
 /// Fail-closed options for breakout-safe UTF-8 XML writing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Utf8XmlWriterOptions {
+    /// XML 1.0 edition governing name validation (default [`Xml10Edition::Fifth`]).
+    pub edition: Xml10Edition,
+    /// XML version governing character and namespace validation (default [`XmlVersion::Xml10`]).
+    pub version: XmlVersion,
+    /// Maximum element nesting depth (default `64`).
+    pub max_depth: usize,
+    /// Maximum attributes permitted on a single element (default `64`).
+    pub max_attributes_per_element: usize,
+    /// Maximum active namespace declarations (default `64`).
+    pub max_namespace_declarations: usize,
+    /// Maximum XML name length in bytes (default `4096`).
+    pub max_name_length: usize,
     /// Whether internal scratch buffers are zeroed on reuse and drop (default `true`).
     pub zero_buffers_on_drop: bool,
     /// Whether programmatic element/attribute names and prefixes are validated (default `true`).
@@ -85,6 +97,12 @@ pub struct Utf8XmlWriterOptions {
 impl Default for Utf8XmlWriterOptions {
     fn default() -> Self {
         Self {
+            edition: Xml10Edition::Fifth,
+            version: XmlVersion::Xml10,
+            max_depth: DEFAULT_MAX_DEPTH,
+            max_attributes_per_element: DEFAULT_MAX_ATTRIBUTES_PER_ELEMENT,
+            max_namespace_declarations: DEFAULT_MAX_NAMESPACE_DECLARATIONS,
+            max_name_length: DEFAULT_MAX_NAME_LENGTH,
             zero_buffers_on_drop: true,
             validate_names: true,
             prevent_breakouts: true,

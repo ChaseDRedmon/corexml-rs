@@ -1,0 +1,458 @@
+//! Strict XML Schema scalar codecs (`xs:boolean`, `xsi:nil`, `xs:dateTime`, `xs:duration`,
+//! and canonical `xs:base64Binary`).
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+
+use crate::buffer::ScrubbedBuf;
+use crate::chars::is_xml_whitespace;
+use crate::error::{XmlProcessingError, XmlProcessingFailureKind};
+
+/// Parses an XML Schema `xs:boolean` lexical value (`"true"`, `"false"`, `"1"`, `"0"`).
+pub fn parse_xsd_bool(value: &str) -> Result<bool, XmlProcessingError> {
+    match value {
+        "true" | "1" => Ok(true),
+        "false" | "0" => Ok(false),
+        _ => Err(XmlProcessingError::with_static_message(
+            XmlProcessingFailureKind::MalformedXml,
+            "Invalid xs:boolean lexical value.",
+        )),
+    }
+}
+
+/// Parses an XML Schema `xsi:nil` attribute value (`DIV-08`).
+///
+/// Permits only `"true"`, `"false"`, `"1"`, and `"0"` (with optional surrounding XML whitespace).
+pub fn parse_xsi_nil(value: &str) -> Result<bool, XmlProcessingError> {
+    let trimmed = trim_xml_whitespace(value);
+    parse_xsd_bool(trimmed)
+}
+
+/// Parsed XML Schema `xs:dateTime` value with exact `24:00:00(.0+)?` midnight rollover resolved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct XsdDateTime {
+    /// Year in `1..=9999` (proleptic Gregorian; year `0000` rejected per XSD 1.0).
+    pub year: u16,
+    /// Month in `1..=12`.
+    pub month: u8,
+    /// Day in `1..=31` (leap-year validated).
+    pub day: u8,
+    /// Hour in `0..=23`.
+    pub hour: u8,
+    /// Minute in `0..=59`.
+    pub minute: u8,
+    /// Second in `0..=59`.
+    pub second: u8,
+    /// Fractional seconds scaled to nanoseconds (`0..=999_999_999`).
+    pub nanoseconds: u32,
+    /// Optional timezone offset in minutes (`-840..=840`, i.e. `±14:00`).
+    pub offset_minutes: Option<i16>,
+}
+
+/// Parses a strict XML Schema `xs:dateTime` value (`0001..=9999`, uppercase `'T'`/`'Z'`,
+/// `±14:00` timezone cap, exact `24:00:00(.0+)?` rollover, rejects trailing `'.'`).
+pub fn parse_xsd_datetime(value: &str) -> Result<XsdDateTime, XmlProcessingError> {
+    let bad = || {
+        XmlProcessingError::with_static_message(
+            XmlProcessingFailureKind::MalformedXml,
+            "Invalid xs:dateTime lexical value.",
+        )
+    };
+    let s = value.as_bytes();
+    if s.len() < 19 {
+        return Err(bad());
+    }
+    let year = parse_fixed_digits(s.get(0..4).ok_or_else(bad)?)?;
+    if s.get(4) != Some(&b'-') {
+        return Err(bad());
+    }
+    let month = parse_fixed_digits(s.get(5..7).ok_or_else(bad)?)?;
+    if s.get(7) != Some(&b'-') {
+        return Err(bad());
+    }
+    let day = parse_fixed_digits(s.get(8..10).ok_or_else(bad)?)?;
+    // Strictly require uppercase 'T'.
+    if s.get(10) != Some(&b'T') {
+        return Err(bad());
+    }
+    let hour = parse_fixed_digits(s.get(11..13).ok_or_else(bad)?)?;
+    if s.get(13) != Some(&b':') {
+        return Err(bad());
+    }
+    let minute = parse_fixed_digits(s.get(14..16).ok_or_else(bad)?)?;
+    if s.get(16) != Some(&b':') {
+        return Err(bad());
+    }
+    let second = parse_fixed_digits(s.get(17..19).ok_or_else(bad)?)?;
+
+    let year_u16 = u16::try_from(year).map_err(|_| bad())?;
+    let month_u8 = u8::try_from(month).map_err(|_| bad())?;
+    let day_u8 = u8::try_from(day).map_err(|_| bad())?;
+    let hour_u8 = u8::try_from(hour).map_err(|_| bad())?;
+    let minute_u8 = u8::try_from(minute).map_err(|_| bad())?;
+    let second_u8 = u8::try_from(second).map_err(|_| bad())?;
+
+    if !(1..=9999).contains(&year_u16) || !(1..=12).contains(&month_u8) {
+        return Err(bad());
+    }
+    let max_day = days_in_month(year_u16, month_u8);
+    if !(1..=max_day).contains(&day_u8) {
+        return Err(bad());
+    }
+
+    let mut pos = 19usize;
+    let mut nanoseconds = 0u32;
+    if s.get(pos) == Some(&b'.') {
+        pos += 1;
+        let frac_start = pos;
+        let mut scale = 100_000_000u32;
+        while let Some(&b) = s.get(pos) {
+            if b.is_ascii_digit() {
+                if scale > 0 {
+                    let digit = u32::from(b - b'0');
+                    nanoseconds = nanoseconds.saturating_add(digit.saturating_mul(scale));
+                    scale /= 10;
+                }
+                pos += 1;
+            } else {
+                break;
+            }
+        }
+        // Reject trailing dot with zero fractional digits.
+        if pos == frac_start {
+            return Err(bad());
+        }
+    }
+
+    let mut final_year = year_u16;
+    let mut final_month = month_u8;
+    let mut final_day = day_u8;
+    let mut final_hour = hour_u8;
+
+    if hour_u8 == 24 {
+        if minute_u8 != 0 || second_u8 != 0 || nanoseconds != 0 {
+            return Err(bad());
+        }
+        final_hour = 0;
+        final_day = final_day.saturating_add(1);
+        if final_day > max_day {
+            final_day = 1;
+            final_month = final_month.saturating_add(1);
+            if final_month > 12 {
+                final_month = 1;
+                final_year = final_year.checked_add(1).ok_or_else(bad)?;
+                if final_year > 9999 {
+                    return Err(bad());
+                }
+            }
+        }
+    } else if hour_u8 > 23 || minute_u8 > 59 || second_u8 > 59 {
+        return Err(bad());
+    }
+
+    let offset_minutes = match s.get(pos..) {
+        Some(&[]) | None => None,
+        Some(&[b'Z']) => Some(0),
+        Some(tz) => {
+            if tz.len() != 6 {
+                return Err(bad());
+            }
+            let sign = match tz.first() {
+                Some(&b'+') => 1i16,
+                Some(&b'-') => -1i16,
+                _ => return Err(bad()),
+            };
+            let tz_h = i16::try_from(parse_fixed_digits(tz.get(1..3).ok_or_else(bad)?)?)
+                .map_err(|_| bad())?;
+            if tz.get(3) != Some(&b':') {
+                return Err(bad());
+            }
+            let tz_m = i16::try_from(parse_fixed_digits(tz.get(4..6).ok_or_else(bad)?)?)
+                .map_err(|_| bad())?;
+            if tz_m > 59 || tz_h > 14 || (tz_h == 14 && tz_m != 0) {
+                return Err(bad());
+            }
+            Some(sign.saturating_mul(tz_h.saturating_mul(60).saturating_add(tz_m)))
+        }
+    };
+
+    Ok(XsdDateTime {
+        year: final_year,
+        month: final_month,
+        day: final_day,
+        hour: final_hour,
+        minute: minute_u8,
+        second: second_u8,
+        nanoseconds,
+        offset_minutes,
+    })
+}
+
+/// Parsed XML Schema `xs:duration` value (`[-]?P[nY][nM][nD][T[nH][nM][n(.n)?S]]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct XsdDuration {
+    /// Whether the duration is negative.
+    pub negative: bool,
+    /// Years component.
+    pub years: u64,
+    /// Months component.
+    pub months: u64,
+    /// Days component.
+    pub days: u64,
+    /// Hours component.
+    pub hours: u64,
+    /// Minutes component.
+    pub minutes: u64,
+    /// Whole seconds component.
+    pub seconds: u64,
+    /// Fractional seconds scaled to nanoseconds (`0..=999_999_999`).
+    pub nanoseconds: u32,
+}
+
+/// Parses a strict XML Schema `xs:duration` value.
+pub fn parse_xsd_duration(value: &str) -> Result<XsdDuration, XmlProcessingError> {
+    let bad = || {
+        XmlProcessingError::with_static_message(
+            XmlProcessingFailureKind::MalformedXml,
+            "Invalid xs:duration lexical value.",
+        )
+    };
+    let s = value.as_bytes();
+    let mut pos = 0usize;
+    let negative = if s.get(pos) == Some(&b'-') {
+        pos += 1;
+        true
+    } else {
+        false
+    };
+    if s.get(pos) != Some(&b'P') {
+        return Err(bad());
+    }
+    pos += 1;
+
+    let mut dur = XsdDuration {
+        negative,
+        ..XsdDuration::default()
+    };
+    let mut in_time = false;
+    let mut saw_any = false;
+    let mut date_stage = 0u8;
+    let mut time_stage = 0u8;
+
+    while pos < s.len() {
+        if s.get(pos) == Some(&b'T') {
+            if in_time {
+                return Err(bad());
+            }
+            in_time = true;
+            pos += 1;
+            // Trailing 'T' with no time components is invalid.
+            if pos >= s.len() {
+                return Err(bad());
+            }
+            continue;
+        }
+
+        let num_start = pos;
+        let mut num = 0u64;
+        while let Some(&b) = s.get(pos) {
+            if b.is_ascii_digit() {
+                num = num
+                    .checked_mul(10)
+                    .and_then(|v| v.checked_add(u64::from(b - b'0')))
+                    .ok_or_else(bad)?;
+                pos += 1;
+            } else {
+                break;
+            }
+        }
+        if pos == num_start {
+            return Err(bad());
+        }
+
+        let mut frac_ns = 0u32;
+        let mut has_frac = false;
+        if s.get(pos) == Some(&b'.') {
+            has_frac = true;
+            pos += 1;
+            let frac_start = pos;
+            let mut scale = 100_000_000u32;
+            while let Some(&b) = s.get(pos) {
+                if b.is_ascii_digit() {
+                    if scale > 0 {
+                        frac_ns = frac_ns.saturating_add(u32::from(b - b'0').saturating_mul(scale));
+                        scale /= 10;
+                    }
+                    pos += 1;
+                } else {
+                    break;
+                }
+            }
+            if pos == frac_start {
+                return Err(bad());
+            }
+        }
+
+        let &designator = s.get(pos).ok_or_else(bad)?;
+        pos += 1;
+        saw_any = true;
+
+        if !in_time {
+            if has_frac {
+                return Err(bad());
+            }
+            match designator {
+                b'Y' if date_stage < 1 => {
+                    dur.years = num;
+                    date_stage = 1;
+                }
+                b'M' if date_stage < 2 => {
+                    dur.months = num;
+                    date_stage = 2;
+                }
+                b'D' if date_stage < 3 => {
+                    dur.days = num;
+                    date_stage = 3;
+                }
+                _ => return Err(bad()),
+            }
+        } else {
+            match designator {
+                b'H' if !has_frac && time_stage < 1 => {
+                    dur.hours = num;
+                    time_stage = 1;
+                }
+                b'M' if !has_frac && time_stage < 2 => {
+                    dur.minutes = num;
+                    time_stage = 2;
+                }
+                b'S' if time_stage < 3 => {
+                    dur.seconds = num;
+                    dur.nanoseconds = frac_ns;
+                    time_stage = 3;
+                }
+                _ => return Err(bad()),
+            }
+        }
+    }
+
+    if !saw_any {
+        return Err(bad());
+    }
+    Ok(dur)
+}
+
+/// Strictly decodes an XML Schema `xs:base64Binary` string into a [`ScrubbedBuf`].
+///
+/// Strips XML whitespace, enforces `max_decoded_bytes` prior to allocation, and rejects
+/// non-canonical trailing padding bits (RFC 4648 §3.5).
+pub fn decode_xsd_base64(
+    value: &str,
+    max_decoded_bytes: usize,
+) -> Result<ScrubbedBuf, XmlProcessingError> {
+    let mut compact = ScrubbedBuf::with_capacity(value.len());
+    for &b in value.as_bytes() {
+        if !is_xml_whitespace(b) {
+            compact.extend_from_slice(&[b]);
+        }
+    }
+    if compact.is_empty() {
+        return Ok(ScrubbedBuf::new());
+    }
+    if !compact.len().is_multiple_of(4) {
+        return Err(XmlProcessingError::with_static_message(
+            XmlProcessingFailureKind::MalformedXml,
+            "Invalid xs:base64Binary length.",
+        ));
+    }
+    let pad = if compact.ends_with(b"==") {
+        2usize
+    } else if compact.ends_with(b"=") {
+        1usize
+    } else {
+        0usize
+    };
+    let expected_len = (compact.len() / 4)
+        .checked_mul(3)
+        .and_then(|v| v.checked_sub(pad))
+        .ok_or_else(|| XmlProcessingError::new(XmlProcessingFailureKind::MalformedXml))?;
+    if expected_len > max_decoded_bytes {
+        return Err(XmlProcessingError::new(
+            XmlProcessingFailureKind::MaxSizeExceeded,
+        ));
+    }
+
+    // `base64::engine::general_purpose::STANDARD` enforces strict canonical trailing bits.
+    let decoded = STANDARD.decode(compact.as_slice()).map_err(|_| {
+        XmlProcessingError::with_static_message(
+            XmlProcessingFailureKind::MalformedXml,
+            "Invalid xs:base64Binary encoding.",
+        )
+    })?;
+    if decoded.len() > max_decoded_bytes {
+        return Err(XmlProcessingError::new(
+            XmlProcessingFailureKind::MaxSizeExceeded,
+        ));
+    }
+    Ok(ScrubbedBuf::from_vec(decoded))
+}
+
+/// Encodes binary bytes as canonical RFC 4648 `xs:base64Binary`.
+#[must_use]
+pub fn encode_xsd_base64(bytes: &[u8]) -> String {
+    STANDARD.encode(bytes)
+}
+
+fn trim_xml_whitespace(value: &str) -> &str {
+    let bytes = value.as_bytes();
+    let mut start = 0usize;
+    while let Some(&b) = bytes.get(start) {
+        if is_xml_whitespace(b) {
+            start += 1;
+        } else {
+            break;
+        }
+    }
+    let mut end = bytes.len();
+    while end > start {
+        if let Some(&b) = bytes.get(end - 1)
+            && is_xml_whitespace(b)
+        {
+            end -= 1;
+            continue;
+        }
+        break;
+    }
+    value.get(start..end).unwrap_or("")
+}
+
+fn parse_fixed_digits(bytes: &[u8]) -> Result<u32, XmlProcessingError> {
+    let mut acc = 0u32;
+    for &b in bytes {
+        if !b.is_ascii_digit() {
+            return Err(XmlProcessingError::with_static_message(
+                XmlProcessingFailureKind::MalformedXml,
+                "Invalid numeric component in XML scalar value.",
+            ));
+        }
+        acc = acc
+            .checked_mul(10)
+            .and_then(|v| v.checked_add(u32::from(b - b'0')))
+            .ok_or_else(|| XmlProcessingError::new(XmlProcessingFailureKind::MalformedXml))?;
+    }
+    Ok(acc)
+}
+
+const fn is_leap_year(year: u16) -> bool {
+    (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400)
+}
+
+const fn days_in_month(year: u16, month: u8) -> u8 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if is_leap_year(year) => 29,
+        2 => 28,
+        _ => 0,
+    }
+}
