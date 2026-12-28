@@ -1,0 +1,30 @@
+[package]
+name = "corexml-einvoicing"
+description = "Zero-unsafe EN 16931, Peppol BIS Billing 3.0, XRechnung 3.0/3.0.2, Factur-X CII D22B, and FatturaPA v1.2.2 e-invoicing validator over schema, schematron, xpath2, xades, and asic"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = []
+fips = ["corexml-crypto/fips", "corexml-xades/fips", "corexml-asic/fips"]
+post-quantum = ["corexml-crypto/post-quantum", "corexml-asic/post-quantum"]
+
+[dependencies]
+corexml-asic.workspace = true
+corexml-core.workspace = true
+corexml-crypto.workspace = true
+corexml-dom.workspace = true
+corexml-schematron.workspace = true
+corexml-xades.workspace = true
+corexml-xpath2.workspace = true
+corexml-zip.workspace = true
+
+[dev-dependencies]
+aws-lc-rs.workspace = true
+der.workspace = true
+
+[lints]
+workspace = true

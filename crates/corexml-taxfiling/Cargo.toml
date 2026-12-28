@@ -1,0 +1,16 @@
+[package]
+name = "corexml-taxfiling"
+description = "Zero-unsafe streaming validators for OECD CRS v3.0, IRS FATCA v2.0.1, OECD CbC v2.0, SAF-T 2.0, and IRS MeF envelopes and ZIP packages"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+corexml-core.workspace = true
+corexml-zip.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

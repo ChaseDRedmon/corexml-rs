@@ -439,6 +439,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "corexml-einvoicing"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "corexml-asic",
+ "corexml-core",
+ "corexml-crypto",
+ "corexml-dom",
+ "corexml-schematron",
+ "corexml-xades",
+ "corexml-xpath2",
+ "corexml-zip",
+ "der",
+]
+
+[[package]]
 name = "corexml-fpml"
 version = "0.1.0"
 dependencies = [
@@ -660,6 +676,15 @@ version = "0.1.0"
 dependencies = [
  "corexml-core",
  "corexml-dom",
+ "thiserror",
+]
+
+[[package]]
+name = "corexml-taxfiling"
+version = "0.1.0"
+dependencies = [
+ "corexml-core",
+ "corexml-zip",
  "thiserror",
 ]
 
