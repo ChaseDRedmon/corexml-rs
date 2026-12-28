@@ -15,8 +15,10 @@ use corexml_core::{
     parse_xsi_nil, validate_strict_utf8_no_bom_conflict,
 };
 use corexml_crypto::{
-    AwsLcEcdsaSigner, StaticPublicKeyTrustPolicy, XmlSecurityAdmissionGate, XmlSignatureAlgorithm,
-    XmlSignatureProfile, ecdsa_der_to_raw_rs, verify_xml_signature,
+    AwsLcEcdsaSigner, EcCurve, StaticDecryptionKeyResolver, StaticPublicKeyTrustPolicy,
+    XmlDecryptionOptions, XmlEncryptionProfile, XmlSecurityAdmissionGate, XmlSecurityLimits,
+    XmlSignatureAlgorithm, XmlSignatureProfile, decrypt_detached_binary, decrypt_xml_document,
+    ecdsa_der_to_raw_rs, verify_xml_signature,
 };
 use corexml_dom::{XmlDocument, XmlDocumentOptions, XmlIdProcessingMode};
 use corexml_dtd_infoset::{DtdInfosetOptions, DtdInfosetReader, DtdNamedEntityTable};
@@ -564,4 +566,54 @@ pub fn fuzz_dtd_infoset(bytes: &[u8]) {
         ..DtdInfosetOptions::default()
     };
     let _ = DtdInfosetReader::parse_bytes(bounded, &opts);
+}
+
+/// Fuzz target 16: bounded XML Encryption 1.1 decryption (inline & detached AEAD) under tight limits.
+pub fn fuzz_xmlenc_decrypt(bytes: &[u8]) {
+    static RESOLVER: OnceLock<StaticDecryptionKeyResolver> = OnceLock::new();
+    let resolver = RESOLVER.get_or_init(|| {
+        let mut r = StaticDecryptionKeyResolver::new(true);
+        if let Ok(rsa_key) =
+            aws_lc_rs::rsa::PrivateDecryptingKey::generate(aws_lc_rs::rsa::KeySize::Rsa2048)
+        {
+            r.add_rsa("fuzz-rsa", std::sync::Arc::new(rsa_key), None);
+        }
+        if let Ok(ec_key) =
+            aws_lc_rs::agreement::PrivateKey::generate(&aws_lc_rs::agreement::ECDH_P256)
+        {
+            r.add_ecdh("fuzz-ec", EcCurve::P256, std::sync::Arc::new(ec_key), None);
+        }
+        r
+    });
+    let bounded = bytes.get(..16 * 1024).unwrap_or(bytes);
+    let limits = XmlSecurityLimits {
+        max_input_bytes: 16 * 1024,
+        max_decoded_characters: 16 * 1024,
+        max_depth: 16,
+        max_attributes_per_element: 16,
+        max_namespace_bindings: 16,
+        max_encrypted_nodes: 4,
+        max_decoded_base64_bytes: 16 * 1024,
+        ..XmlSecurityLimits::default()
+    };
+    let inline_opts = XmlDecryptionOptions {
+        profile: XmlEncryptionProfile::aes256_gcm_rsa_oaep_sha256_v1(),
+        limits,
+        admission_gate: None,
+    };
+    let _ = decrypt_xml_document(bounded, resolver, &inline_opts);
+
+    let ecdh_opts = XmlDecryptionOptions {
+        profile: XmlEncryptionProfile::aes256_gcm_ecdh_es_hkdf_v1(),
+        limits,
+        admission_gate: None,
+    };
+    let _ = decrypt_xml_document(bounded, resolver, &ecdh_opts);
+
+    let det_opts = XmlDecryptionOptions {
+        profile: XmlEncryptionProfile::detached_aes256_gcm_rsa_oaep_sha256_v1(),
+        limits,
+        admission_gate: None,
+    };
+    let _ = decrypt_detached_binary(bounded, bounded, resolver, &det_opts);
 }

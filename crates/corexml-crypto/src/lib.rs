@@ -10,6 +10,8 @@ pub mod error;
 pub mod keys;
 pub mod limits;
 pub mod profile;
+pub mod xmlenc;
+pub mod xmlenc_profile;
 pub mod xpath_filter2;
 
 pub use admission::{XmlSecurityAdmissionGate, XmlSecurityAdmissionPermit};
@@ -31,6 +33,19 @@ pub use keys::{
 };
 pub use limits::XmlSecurityLimits;
 pub use profile::XmlSignatureProfile;
+pub use xmlenc::{
+    decrypt_detached_binary, decrypt_xml_document, encrypt_detached_binary, encrypt_xml_document,
+    encrypt_xml_element_by_id,
+};
+pub use xmlenc_profile::{
+    AES_128_GCM_URI, AES_128_KW_URI, AES_256_GCM_URI, AES_256_KW_URI, DecryptedXmlResult,
+    DetachedDecryptedBinaryResult, DetachedEncryptedBinaryResult, ECDH_ES_URI, HKDF_URI,
+    MGF1_SHA256_URI, MGF1_SHA384_URI, MGF1_SHA512_URI, RSA_OAEP_11_URI,
+    StaticDecryptionKeyResolver, XMLDSIG11_NS_URI, XMLENC_CONTENT_TYPE, XMLENC_ELEMENT_TYPE,
+    XMLENC_NS_URI, XMLENC11_NS_URI, XmlContentEncryptionAlgorithm, XmlDecryptionKeyResolver,
+    XmlDecryptionOptions, XmlEncryptedKeyHint, XmlEncryptionMode, XmlEncryptionOptions,
+    XmlEncryptionProfile, XmlEncryptionRecipient, XmlKeyManagementAlgorithm,
+};
 pub use xpath_filter2::{
     XmlDsigXPathFilter, XmlDsigXPathFilterOperation, apply_xpath_filter2_to_document,
     apply_xpath_filter2_utf8, compute_xpath_filter2_digest,
