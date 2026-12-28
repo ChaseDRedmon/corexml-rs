@@ -1,0 +1,19 @@
+[package]
+name = "corexml-xpath2"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Bounded, zero-unsafe W3C XPath 2.0 (opt-in 3.1 subset) engine and ISO Schematron query binding"
+
+[dependencies]
+corexml-core = { workspace = true }
+corexml-dom = { workspace = true }
+corexml-schematron = { workspace = true }
+corexml-xpath = { workspace = true }
+regex = { workspace = true }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true

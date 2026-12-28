@@ -33,6 +33,7 @@ use corexml_serde::{
 use corexml_xpath::{
     XmlNamespaceContext, XmlXPathContext, XmlXPathDocument, XmlXPathExpression, XmlXPathOptions,
 };
+use corexml_xpath2::{XmlXPath2Context, XmlXPath2Expression, XmlXPath2Options};
 
 const MAX_FUZZ_BYTES: usize = 64 * 1024;
 const MAX_FUZZ_CANON_BYTES: usize = 128 * 1024;
@@ -458,5 +459,38 @@ pub fn fuzz_schematron_compile_and_validate(bytes: &[u8]) {
     if let Ok(schema) = SchematronSchema::compile(bounded, &comp_opts) {
         let _ = schema.validate_bytes(bounded, &val_opts);
         let _ = schema.validate_bytes(b"<root><a/></root>", &val_opts);
+    }
+}
+
+/// Fuzz target 13: bounded W3C XPath 2.0 / 3.1 compiler and evaluator.
+pub fn fuzz_xpath2_eval(bytes: &[u8]) {
+    let bounded = bytes.get(..1024).unwrap_or(bytes);
+    let Ok(expr_str) = std::str::from_utf8(bounded) else {
+        return;
+    };
+    let doc_xml = r#"<r xmlns:p="urn:p"><a id="x1">1</a><p:b>2</p:b></r>"#;
+    let Ok(dom) = XmlDocument::parse_str(doc_xml, XmlDocumentOptions::default()) else {
+        return;
+    };
+    let mut ns = XmlNamespaceContext::new();
+    let _ = ns.add_namespace("p", "urn:p");
+    let opts = XmlXPath2Options {
+        max_expression_length: 1024,
+        max_ast_depth: 20,
+        max_evaluation_depth: 20,
+        max_evaluation_steps: 1_000,
+        max_sequence_length: 128,
+        max_string_length: 2048,
+        max_total_string_chars: 16 * 1024,
+        max_regex_pattern_length: 128,
+        max_regex_quantifier: 64,
+        enable_xpath3_subset: true,
+    };
+    if let Ok(compiled) = XmlXPath2Expression::compile(expr_str, Some(&ns), Some(&opts)) {
+        let ctx = XmlXPath2Context {
+            options: opts,
+            ..XmlXPath2Context::new()
+        };
+        let _ = compiled.evaluate_document(&dom, &ctx);
     }
 }

@@ -19,6 +19,7 @@ corexml-schema = { workspace = true }
 corexml-schematron = { workspace = true }
 corexml-serde = { workspace = true }
 corexml-xpath = { workspace = true }
+corexml-xpath2 = { workspace = true }
 serde = { workspace = true }
 
 [dev-dependencies]
