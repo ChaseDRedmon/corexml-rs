@@ -1,0 +1,18 @@
+[package]
+name = "corexml-codelists"
+description = "Zero-unsafe OASIS genericode 1.0 (.gc) reader and CVA 1.0 compiler/validator over XPath 1.0 and XPath 2.0"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+corexml-core.workspace = true
+corexml-dom.workspace = true
+corexml-xpath.workspace = true
+corexml-xpath2.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

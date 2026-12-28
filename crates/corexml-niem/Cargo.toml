@@ -1,0 +1,19 @@
+[package]
+name = "corexml-niem"
+description = "Zero-unsafe offline NIEM 5.2 / 6.0 CTAS validator and IEPD ZIP/directory package loader over corexml-zip, corexml-catalogs, and corexml-schema"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+corexml-catalogs.workspace = true
+corexml-core.workspace = true
+corexml-dom.workspace = true
+corexml-schema.workspace = true
+corexml-zip.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

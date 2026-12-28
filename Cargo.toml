@@ -46,6 +46,7 @@ corexml-asic = { version = "0.1.0", path = "crates/corexml-asic" }
 corexml-axum = { version = "0.1.0", path = "crates/corexml-axum" }
 corexml-c14n = { version = "0.1.0", path = "crates/corexml-c14n" }
 corexml-catalogs = { version = "0.1.0", path = "crates/corexml-catalogs" }
+corexml-codelists = { version = "0.1.0", path = "crates/corexml-codelists" }
 corexml-compression = { version = "0.1.0", path = "crates/corexml-compression" }
 corexml-core = { version = "0.1.0", path = "crates/corexml-core" }
 corexml-crypto = { version = "0.1.0", path = "crates/corexml-crypto" }
@@ -53,11 +54,14 @@ corexml-crypto-legacy = { version = "0.1.0", path = "crates/corexml-crypto-legac
 corexml-derive = { version = "0.1.0", path = "crates/corexml-derive" }
 corexml-dom = { version = "0.1.0", path = "crates/corexml-dom" }
 corexml-dtd-infoset = { version = "0.1.0", path = "crates/corexml-dtd-infoset" }
+corexml-einvoicing = { version = "0.1.0", path = "crates/corexml-einvoicing" }
 corexml-fpml = { version = "0.1.0", path = "crates/corexml-fpml" }
 corexml-http = { version = "0.1.0", path = "crates/corexml-http" }
 corexml-iso20022 = { version = "0.1.0", path = "crates/corexml-iso20022" }
 corexml-json = { version = "0.1.0", path = "crates/corexml-json" }
+corexml-legaldocml = { version = "0.1.0", path = "crates/corexml-legaldocml" }
 corexml-linking = { version = "0.1.0", path = "crates/corexml-linking" }
+corexml-niem = { version = "0.1.0", path = "crates/corexml-niem" }
 corexml-relaxng = { version = "0.1.0", path = "crates/corexml-relaxng" }
 corexml-rm = { version = "0.1.0", path = "crates/corexml-rm" }
 corexml-saml2 = { version = "0.1.0", path = "crates/corexml-saml2" }
@@ -66,6 +70,7 @@ corexml-schematron = { version = "0.1.0", path = "crates/corexml-schematron" }
 corexml-serde = { version = "0.1.0", path = "crates/corexml-serde" }
 corexml-soap = { version = "0.1.0", path = "crates/corexml-soap" }
 corexml-svg-sanitizer = { version = "0.1.0", path = "crates/corexml-svg-sanitizer" }
+corexml-taxfiling = { version = "0.1.0", path = "crates/corexml-taxfiling" }
 corexml-trivia = { version = "0.1.0", path = "crates/corexml-trivia" }
 corexml-wsdl = { version = "0.1.0", path = "crates/corexml-wsdl" }
 corexml-xades = { version = "0.1.0", path = "crates/corexml-xades" }

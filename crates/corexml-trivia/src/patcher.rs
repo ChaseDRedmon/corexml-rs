@@ -147,6 +147,23 @@ impl<'a> XmlSpanPatcher<'a> {
         Ok(self)
     }
 
+    /// Inserts a validated DTD-free XML fragment immediately after `elem_idx`'s closing tag.
+    pub fn insert_after_element(
+        &mut self,
+        elem_idx: usize,
+        fragment_xml: &str,
+    ) -> Result<&mut Self, TriviaError> {
+        validate_fragment(fragment_xml)?;
+        let el = self.doc.element(elem_idx).ok_or_else(|| {
+            TriviaError::new(TriviaFailureKind::OutOfBoundsSpan, "CXML_TRIVIA_BAD_ELEM")
+        })?;
+        self.edits.push(SpanEdit {
+            span: TextSpan::new(el.full_span.end(), 0),
+            replacement: fragment_xml.as_bytes().to_vec(),
+        });
+        Ok(self)
+    }
+
     /// Applies all queued non-overlapping edits, copying untouched byte ranges verbatim.
     pub fn apply(&self) -> Result<ScrubbedBuf, TriviaError> {
         let raw = self.doc.raw_bytes();

@@ -96,3 +96,10 @@ path = "fuzz_targets/fuzz_finance_xbrl.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "fuzz_gov_tax_codelists"
+path = "fuzz_targets/fuzz_gov_tax_codelists.rs"
+test = false
+doc = false
+bench = false

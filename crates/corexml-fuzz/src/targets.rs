@@ -985,3 +985,86 @@ pub fn fuzz_finance_xbrl(bytes: &[u8]) {
     let _ = corexml_xbrl::OimConverter::from_json(bounded, &xbrl_limits);
     let _ = corexml_xbrl::XbrlTaxonomyPackageReader::from_bytes(bounded, &xbrl_limits);
 }
+
+/// Fuzz target 24: EN 16931 e-invoicing, tax-filing streams/ZIPs, Akoma Ntoso / FRBR URIs,
+/// NIEM CTAS/IEPD ZIPs, and OASIS genericode/CVA compilation.
+pub fn fuzz_gov_tax_codelists(bytes: &[u8]) {
+    let bounded = bytes.get(..16 * 1024).unwrap_or(bytes);
+
+    let einv_opts = corexml_einvoicing::EInvoicingValidationOptions {
+        max_input_bytes: 16 * 1024,
+        max_depth: 16,
+        max_lines: 64,
+        max_tax_subtotals: 16,
+        max_findings: 8,
+        max_xpath_steps: 50_000,
+        ..corexml_einvoicing::EInvoicingValidationOptions::default()
+    };
+    let _ = corexml_einvoicing::En16931Validator::validate(bounded, &einv_opts);
+
+    let tax_opts = corexml_taxfiling::TaxFilingValidationOptions {
+        max_document_bytes: 16 * 1024,
+        max_depth: 16,
+        max_attributes: 32,
+        max_name_length: 1_024,
+        max_text_bytes: 8 * 1024,
+        max_diagnostics: 8,
+        max_zip_entries: 16,
+        max_zip_entry_bytes: 16 * 1024,
+        max_zip_total_bytes: 32 * 1024,
+        max_zip_compression_ratio: 20.0,
+    };
+    let _ = corexml_taxfiling::CrsV3Validator::validate(bounded, &tax_opts);
+    let _ = corexml_taxfiling::SaftV2Validator::validate(bounded, &tax_opts);
+    let _ = corexml_taxfiling::IrsMefValidator::validate_zip_submission(bounded, &tax_opts);
+
+    if let Ok(s) = std::str::from_utf8(bounded) {
+        let _ = corexml_legaldocml::FrbrUri::parse(s);
+    }
+    let akn_opts = corexml_legaldocml::AkomaNtosoOptions {
+        max_input_bytes: 16 * 1024,
+        max_depth: 16,
+        max_provisions: 64,
+        max_amendments: 64,
+        ..corexml_legaldocml::AkomaNtosoOptions::default()
+    };
+    let _ = corexml_legaldocml::AkomaNtosoDocument::parse(bounded, &akn_opts);
+
+    let _ = corexml_niem::NiemConformanceTargetValidator::validate_schema(
+        bounded,
+        corexml_niem::NiemVersion::Unknown,
+        16,
+        "fuzz.xsd",
+    );
+    let niem_opts = corexml_niem::NiemIepdOptions {
+        max_catalog_bytes: 16 * 1024,
+        max_schema_bytes: 16 * 1024,
+        max_total_bytes: 32 * 1024,
+        max_entries: 16,
+        max_compression_ratio: 20.0,
+        max_depth: 16,
+        catalog_relative_path: None,
+    };
+    let _ = corexml_niem::NiemIepdReader::read_from_zip(bounded, &niem_opts);
+
+    let gc_opts = corexml_codelists::CodeListOptions {
+        max_bytes: 16 * 1024,
+        max_depth: 16,
+        max_columns: 32,
+        max_rows: 128,
+        max_values_per_row: 32,
+        max_string_length: 1_024,
+        privacy_safe_diagnostics: true,
+    };
+    let _ = corexml_codelists::GenericodeReader::parse_utf8(bounded, &gc_opts);
+
+    let cva_opts = corexml_codelists::CvaOptions {
+        max_bytes: 16 * 1024,
+        max_depth: 16,
+        max_value_lists: 16,
+        max_contexts: 32,
+        max_include_depth: 2,
+        ..corexml_codelists::CvaOptions::standard()
+    };
+    let _ = corexml_codelists::CvaCompiler::compile(bounded, |_| None, &cva_opts);
+}

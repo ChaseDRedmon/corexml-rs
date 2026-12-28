@@ -357,6 +357,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "corexml-codelists"
+version = "0.1.0"
+dependencies = [
+ "corexml-core",
+ "corexml-dom",
+ "corexml-xpath",
+ "corexml-xpath2",
+ "thiserror",
+]
+
+[[package]]
 name = "corexml-compression"
 version = "0.1.0"
 dependencies = [
@@ -478,17 +489,21 @@ dependencies = [
  "corexml-axum",
  "corexml-c14n",
  "corexml-catalogs",
+ "corexml-codelists",
  "corexml-compression",
  "corexml-core",
  "corexml-crypto",
  "corexml-crypto-legacy",
  "corexml-dom",
  "corexml-dtd-infoset",
+ "corexml-einvoicing",
  "corexml-fpml",
  "corexml-http",
  "corexml-iso20022",
  "corexml-json",
+ "corexml-legaldocml",
  "corexml-linking",
+ "corexml-niem",
  "corexml-relaxng",
  "corexml-rm",
  "corexml-saml2",
@@ -497,6 +512,7 @@ dependencies = [
  "corexml-serde",
  "corexml-soap",
  "corexml-svg-sanitizer",
+ "corexml-taxfiling",
  "corexml-trivia",
  "corexml-wsdl",
  "corexml-xades",
@@ -554,6 +570,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "corexml-legaldocml"
+version = "0.1.0"
+dependencies = [
+ "corexml-core",
+ "corexml-dom",
+ "corexml-trivia",
+ "thiserror",
+]
+
+[[package]]
 name = "corexml-linking"
 version = "0.1.0"
 dependencies = [
@@ -568,6 +594,18 @@ version = "0.1.0"
 dependencies = [
  "proc-macro2",
  "syn 2.0.119",
+ "thiserror",
+]
+
+[[package]]
+name = "corexml-niem"
+version = "0.1.0"
+dependencies = [
+ "corexml-catalogs",
+ "corexml-core",
+ "corexml-dom",
+ "corexml-schema",
+ "corexml-zip",
  "thiserror",
 ]
 
