@@ -1,8 +1,8 @@
 //! Permanent deterministic fuzz regression corpus & xorshift64 mutation suite (12,000+ runs).
 
 use corexml_fuzz::{
-    fuzz_c14n_idempotency, fuzz_catalog_parse, fuzz_crypto_legacy_and_xades, fuzz_dom_arena,
-    fuzz_dtd_infoset, fuzz_relaxng_and_nvdl, fuzz_saml2_protocol_redirect_metadata,
+    fuzz_as4_rm_wsdl, fuzz_c14n_idempotency, fuzz_catalog_parse, fuzz_crypto_legacy_and_xades,
+    fuzz_dom_arena, fuzz_dtd_infoset, fuzz_relaxng_and_nvdl, fuzz_saml2_protocol_redirect_metadata,
     fuzz_scalar_and_retry, fuzz_schematron_compile_and_validate, fuzz_serde_bridge,
     fuzz_utf8_reader, fuzz_utf8_writer, fuzz_xml_json_transcode, fuzz_xmldsig_xsw,
     fuzz_xmlenc_decrypt, fuzz_xpath_eval, fuzz_xpath2_eval, fuzz_xsd_compile_and_validate,
@@ -180,5 +180,6 @@ proptest! {
         fuzz_xmlenc_decrypt(&data);
         fuzz_crypto_legacy_and_xades(&data);
         fuzz_saml2_protocol_redirect_metadata(&data);
+        fuzz_as4_rm_wsdl(&data);
     }
 }

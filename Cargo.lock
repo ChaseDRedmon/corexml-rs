@@ -223,6 +223,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48"
 
 [[package]]
+name = "corexml-as4"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "base64",
+ "corexml-c14n",
+ "corexml-core",
+ "corexml-crypto",
+ "corexml-dom",
+ "flate2",
+ "thiserror",
+ "zeroize",
+]
+
+[[package]]
 name = "corexml-c14n"
 version = "0.1.0"
 dependencies = [
@@ -315,6 +330,7 @@ name = "corexml-fuzz"
 version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
+ "corexml-as4",
  "corexml-c14n",
  "corexml-catalogs",
  "corexml-core",
@@ -324,10 +340,12 @@ dependencies = [
  "corexml-dtd-infoset",
  "corexml-json",
  "corexml-relaxng",
+ "corexml-rm",
  "corexml-saml2",
  "corexml-schema",
  "corexml-schematron",
  "corexml-serde",
+ "corexml-wsdl",
  "corexml-xades",
  "corexml-xpath",
  "corexml-xpath2",
@@ -354,6 +372,15 @@ dependencies = [
  "corexml-schema",
  "corexml-schematron",
  "regex",
+ "thiserror",
+]
+
+[[package]]
+name = "corexml-rm"
+version = "0.1.0"
+dependencies = [
+ "corexml-core",
+ "corexml-dom",
  "thiserror",
 ]
 
@@ -406,6 +433,17 @@ dependencies = [
  "serde",
  "thiserror",
  "zeroize",
+]
+
+[[package]]
+name = "corexml-wsdl"
+version = "0.1.0"
+dependencies = [
+ "corexml-catalogs",
+ "corexml-core",
+ "corexml-dom",
+ "corexml-schema",
+ "thiserror",
 ]
 
 [[package]]

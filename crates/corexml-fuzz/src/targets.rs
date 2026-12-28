@@ -3,6 +3,7 @@
 
 use std::sync::OnceLock;
 
+use corexml_as4::{As4Limits, gzip_decompress, parse_ebms3_soap_envelope, parse_mime_package};
 use corexml_c14n::{
     XmlCanonicalizationAlgorithm, XmlCanonicalizationOptions, canonicalize_document,
     canonicalize_utf8, join_c14n11_uri, remove_dot_segments,
@@ -33,6 +34,7 @@ use corexml_relaxng::{
     NvdlCompilationOptions, NvdlSchema, NvdlValidationOptions, RelaxNgCompilationOptions,
     RelaxNgSchema, RelaxNgSyntax, RelaxNgValidationOptions,
 };
+use corexml_rm::{WsRmLimits, parse_wsrm_headers};
 use corexml_saml2::{
     Saml2Limits, Saml2VerificationOptions, decode_and_verify_redirect, decode_http_post_payload,
     deflate_decompress, parse_assertion, parse_authn_request, parse_response,
@@ -46,6 +48,7 @@ use corexml_serde::{
     XmlDeserialize, XmlSerdeOptions, XmlSerialize, from_xml_bytes, serde_from_xml_bytes,
     serde_to_xml_bytes, to_xml_bytes,
 };
+use corexml_wsdl::{WsdlParseOptions, parse_wsdl11, parse_wsdl20};
 use corexml_xades::{
     XadesLimits, XadesVerificationOptions, inspect_detached_binary_signature,
     parse_timestamp_token, validate_crl_der, validate_ocsp_response_der, verify_xades,
@@ -745,4 +748,47 @@ pub fn fuzz_saml2_protocol_redirect_metadata(bytes: &[u8]) {
             &limits,
         );
     }
+}
+
+/// Fuzz target 19: AS4 ebMS3/MIME/GZip, WS-RM 1.1/1.2 headers, and offline WSDL 1.1/2.0 parsers.
+pub fn fuzz_as4_rm_wsdl(bytes: &[u8]) {
+    let bounded = bytes.get(..16 * 1024).unwrap_or(bytes);
+    let as4_limits = As4Limits {
+        max_soap_bytes: 16 * 1024,
+        max_payload_bytes: 16 * 1024,
+        max_decompressed_bytes: 8 * 1024,
+        max_compression_ratio: 20,
+        max_parts: 8,
+        max_properties: 16,
+        max_depth: 16,
+        max_attributes: 16,
+    };
+    let _ = parse_ebms3_soap_envelope(bounded, &as4_limits);
+    let _ = parse_mime_package(bounded, "as4", &as4_limits);
+    let _ = gzip_decompress(bounded, &as4_limits);
+
+    let rm_limits = WsRmLimits {
+        max_header_bytes: 16 * 1024,
+        max_xml_depth: 16,
+        max_xml_attributes: 16,
+        max_identifier_length: 256,
+        max_active_sequences: 8,
+        max_window_size: 16,
+        max_message_number: 1_000,
+        max_acknowledgement_ranges: 16,
+        max_nacks: 16,
+    };
+    let _ = parse_wsrm_headers(bounded, &rm_limits);
+
+    let wsdl_opts = WsdlParseOptions {
+        max_document_bytes: 16 * 1024,
+        max_total_bytes: 32 * 1024,
+        max_depth: 16,
+        max_import_depth: 4,
+        max_documents: 4,
+        max_operations: 32,
+        ..WsdlParseOptions::default()
+    };
+    let _ = parse_wsdl11(bounded, &wsdl_opts, None);
+    let _ = parse_wsdl20(bounded, &wsdl_opts, None);
 }

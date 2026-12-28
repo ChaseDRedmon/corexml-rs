@@ -1,0 +1,22 @@
+[package]
+name = "corexml-rm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Bounded, zero-unsafe OASIS WS-ReliableMessaging 1.1/1.2 header codec and coalescing sequence state machine"
+readme = "../../README.md"
+keywords = ["xml", "ws-rm", "reliable-messaging", "soap", "oasis"]
+categories = ["network-programming", "encoding"]
+
+[package.metadata.docs.rs]
+rustdoc-args = ["--cfg", "docsrs"]
+
+[dependencies]
+corexml-core = { workspace = true }
+corexml-dom = { workspace = true }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true

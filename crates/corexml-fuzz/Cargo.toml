@@ -10,6 +10,7 @@ description = "Fuzzing and property-based verification harness for corexml-rs"
 
 [dependencies]
 aws-lc-rs = { workspace = true, features = ["aws-lc-sys"] }
+corexml-as4 = { workspace = true }
 corexml-c14n = { workspace = true }
 corexml-catalogs = { workspace = true }
 corexml-core = { workspace = true }
@@ -19,10 +20,12 @@ corexml-dom = { workspace = true }
 corexml-dtd-infoset = { workspace = true }
 corexml-json = { workspace = true }
 corexml-relaxng = { workspace = true }
+corexml-rm = { workspace = true }
 corexml-saml2 = { workspace = true }
 corexml-schema = { workspace = true }
 corexml-schematron = { workspace = true }
 corexml-serde = { workspace = true }
+corexml-wsdl = { workspace = true }
 corexml-xades = { workspace = true }
 corexml-xpath = { workspace = true }
 corexml-xpath2 = { workspace = true }

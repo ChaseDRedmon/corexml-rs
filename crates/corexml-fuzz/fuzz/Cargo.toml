@@ -61,3 +61,10 @@ path = "fuzz_targets/fuzz_saml2_protocol_redirect_metadata.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "fuzz_as4_rm_wsdl"
+path = "fuzz_targets/fuzz_as4_rm_wsdl.rs"
+test = false
+doc = false
+bench = false
