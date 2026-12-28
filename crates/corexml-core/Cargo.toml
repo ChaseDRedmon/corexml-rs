@@ -9,6 +9,7 @@ description = "Zero-unsafe, zero-on-reuse XML 1.0/1.1 core primitives, scrubbed 
 readme = "../../README.md"
 keywords = ["xml", "security", "zeroize", "utf8", "hipaa"]
 categories = ["encoding", "parser-implementations"]
+exclude = ["tests/w3c_20130923_corpus.rs", "corpus/**"]
 
 [package.metadata.docs.rs]
 rustdoc-args = ["--cfg", "docsrs"]

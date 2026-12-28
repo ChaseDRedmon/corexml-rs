@@ -133,6 +133,7 @@ struct RawAttr {
 pub struct Utf8XmlReader<'a> {
     input: &'a str,
     pos: usize,
+    last_event_start: usize,
     line: u32,
     column: u32,
     options: Utf8XmlReaderOptions,
@@ -226,6 +227,7 @@ impl<'a> Utf8XmlReader<'a> {
         Ok(Self {
             input,
             pos: 0,
+            last_event_start: 0,
             line: 1,
             column: 1,
             options,
@@ -255,6 +257,26 @@ impl<'a> Utf8XmlReader<'a> {
         self.stack.len()
     }
 
+    /// Returns the current byte offset inside the BOM-stripped UTF-8 input slice immediately
+    /// after the most recently emitted event.
+    #[must_use]
+    pub const fn byte_offset(&self) -> usize {
+        self.pos
+    }
+
+    /// Returns the starting byte offset inside the BOM-stripped UTF-8 input slice of the most
+    /// recently emitted event (for [`XmlEvent::StartElement`], the exact offset of `'<'`).
+    #[must_use]
+    pub const fn last_event_start_offset(&self) -> usize {
+        self.last_event_start
+    }
+
+    /// Returns the underlying BOM-stripped validated UTF-8 input slice.
+    #[must_use]
+    pub const fn input_str(&self) -> &'a str {
+        self.input
+    }
+
     /// Reads the next XML event, returning `Ok(None)` at well-formed end-of-document.
     pub fn read_event(&mut self) -> Result<Option<XmlEvent>, XmlProcessingError> {
         if let Some((prefix, local_name, namespace_uri)) = self.pending_empty_end.take() {
@@ -270,6 +292,7 @@ impl<'a> Utf8XmlReader<'a> {
             match self.state {
                 ReaderState::Finished => return Ok(None),
                 ReaderState::PrologStart => {
+                    self.last_event_start = self.pos;
                     if self.remaining().is_empty() {
                         return Err(self.err(XmlProcessingFailureKind::MalformedXml));
                     }
@@ -288,6 +311,7 @@ impl<'a> Utf8XmlReader<'a> {
                 }
                 ReaderState::Prolog => {
                     self.skip_misc_whitespace()?;
+                    self.last_event_start = self.pos;
                     if self.remaining().is_empty() {
                         return Err(self.err(XmlProcessingFailureKind::MalformedXml));
                     }
@@ -319,6 +343,7 @@ impl<'a> Utf8XmlReader<'a> {
                     return Err(self.err(XmlProcessingFailureKind::MalformedXml));
                 }
                 ReaderState::InRoot => {
+                    self.last_event_start = self.pos;
                     if self.remaining().is_empty() {
                         return Err(self.err(XmlProcessingFailureKind::MalformedXml));
                     }
@@ -351,6 +376,7 @@ impl<'a> Utf8XmlReader<'a> {
                 }
                 ReaderState::Epilog => {
                     self.skip_misc_whitespace()?;
+                    self.last_event_start = self.pos;
                     if self.remaining().is_empty() {
                         self.state = ReaderState::Finished;
                         return Ok(None);

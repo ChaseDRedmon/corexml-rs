@@ -7,6 +7,7 @@
 
 # Conformance corpus scratch data (not vendored)
 /corpus
+**/corpus/
 
 # Environment and secrets
 .env

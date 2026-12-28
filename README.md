@@ -28,6 +28,14 @@ See [`docs/ROADMAP.md`](docs/ROADMAP.md) for the full milestone and C#-to-Rust p
 
 Every crate inherits workspace lints denying `unsafe_code`, `unwrap_used`, `expect_used`, `panic`, `indexing_slicing`, `todo`, `dbg_macro`, `disallowed_methods`, and `disallowed_types` backed by `clippy.toml`.
 
+## Conformance Corpus Policy
+
+External conformance test suites (including the W3C 20130923 XML Conformance Test Suite, OASIS, and IHE corpora) are **never** redistributed, committed to git, embedded via `include_bytes!`/`include_str!`, or packaged into published crates.
+
+- Local runs supply a path via `COREXML_W3C_CORPUS_ROOT` (e.g., pointing to a local `w3c-20130923/xmlconf` checkout); tests skip cleanly when unset or absent.
+- CI/CD pipelines fetch external corpora ephemerally into a gitignored `corpus/` directory for verification and discard them afterward.
+- `corexml-core` explicitly excludes `tests/w3c_20130923_corpus.rs` and `corpus/**` from crates.io tarballs.
+
 ## Documentation
 
 - [Roadmap (`docs/ROADMAP.md`)](docs/ROADMAP.md)

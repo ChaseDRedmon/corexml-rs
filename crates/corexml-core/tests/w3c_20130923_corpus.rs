@@ -8,9 +8,8 @@ use corexml_core::{
     XmlProcessingFailureKind, XmlVersion, decode_xml_bytes,
 };
 
-const DEFAULT_CORPUS_ROOT: &str =
-    "/home/chase/Coding/CSharp/Personal/Libraries/CoreXml/corpus/w3c-20130923/xmlconf";
 const MAX_INPUT_BYTES: usize = 16 * 1024 * 1024;
+const LOCAL_CORPUS_FALLBACK: &str = "corpus/w3c-20130923/xmlconf";
 
 #[derive(Debug)]
 struct CorpusCase {
@@ -252,8 +251,8 @@ fn load_catalog(root: &Path) -> Result<Vec<CorpusCase>, String> {
         .map_err(|e| format!("failed to read {}: {e}", manifest_path.display()))?;
     let entities = parse_entities(&manifest);
 
-    // Locate the end of the internal DOCTYPE subset so entity expansion only runs in body markup.
-    let body_start = manifest.find("]>").map(|i| i + 2).unwrap_or(0);
+    // Locate the root <TESTSUITE element so entity expansion only runs in body markup.
+    let body_start = manifest.find("<TESTSUITE").unwrap_or(0);
     let body = manifest.get(body_start..).unwrap_or("");
 
     let mut cases = Vec::new();
@@ -379,11 +378,16 @@ fn load_catalog(root: &Path) -> Result<Vec<CorpusCase>, String> {
 
 #[test]
 fn w3c_20130923_xml10_5e_namespace_conformance() {
-    let root_str =
-        std::env::var("COREXML_W3C_CORPUS_ROOT").unwrap_or_else(|_| DEFAULT_CORPUS_ROOT.to_owned());
-    let root = Path::new(&root_str);
+    let root_path = match std::env::var_os("COREXML_W3C_CORPUS_ROOT") {
+        Some(val) if !val.is_empty() => PathBuf::from(val),
+        _ => PathBuf::from(LOCAL_CORPUS_FALLBACK),
+    };
+    let root = root_path.as_path();
     if !root.join("xmlconf.xml").is_file() {
-        eprintln!("Skipping W3C corpus test: {} not present", root.display());
+        eprintln!(
+            "Skipping W3C corpus test: set COREXML_W3C_CORPUS_ROOT to a local w3c-20130923/xmlconf directory ({} not present)",
+            root.display()
+        );
         return;
     }
 
