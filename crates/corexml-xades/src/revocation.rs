@@ -1,0 +1,634 @@
+//! Offline-only ASN.1 DER validator and synthetic test encoder for X.509 CRLs and RFC 6960
+//! OCSP responses (zero network calls).
+
+use corexml_crypto::{
+    XmlDigestAlgorithm, XmlDigestSigner, XmlKeyInfo, XmlSecurityError, XmlSecurityFailureKind,
+    XmlTrustPolicy,
+};
+
+use crate::constants::{BASIC_OCSP_RESPONSE_OID, OCSP_SIGNING_EKU_OID, digest_for_signature};
+use crate::der_codec::{
+    TAG_CTX0_CONSTRUCTED, TAG_CTX0_PRIMITIVE, TAG_CTX1_CONSTRUCTED, TAG_CTX1_PRIMITIVE,
+    TAG_CTX2_CONSTRUCTED, TAG_CTX2_PRIMITIVE, TAG_ENUMERATED, TAG_GENERALIZED_TIME, TAG_NULL,
+    TAG_SEQUENCE, TAG_UTC_TIME, bad_der, cert_has_eku, cert_issuer_der, cert_spki_der,
+    cert_subject_der, cert_validity_unix, ct_eq, decode_bit_string_aligned, decode_bool,
+    decode_int_be, decode_octets, decode_oid_tlv, decode_time_unix, der_alg_id_digest,
+    der_alg_id_sig, der_bit_string, der_ctx_constructed, der_enum, der_generalized_time_unix,
+    der_int_u64, der_int_unsigned_be, der_octets, der_oid_str, der_seq, der_tlv, load_cert_bounded,
+    parse_digest_alg_id, parse_sig_alg_id, read_seq_children, read_single_tlv, serial_bytes_eq,
+    sign_cms_der, verify_cms_or_x509_sig,
+};
+use crate::models::XadesLimits;
+
+/// Validation outcome returned by [`validate_crl_der`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CrlValidationOutcome {
+    /// `true` when the CRL issuer matched the signer certificate issuer.
+    pub covers_signer: bool,
+    /// `true` when the CRL cryptographic signature was verified against the trust policy.
+    pub signature_verified: bool,
+}
+
+/// Certificate revocation status parsed from an RFC 6960 OCSP `SingleResponse`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OcspCertStatus {
+    /// Certificate is not revoked (`good [0] IMPLICIT NULL`).
+    Good,
+    /// Certificate is revoked (`revoked [1] IMPLICIT RevokedInfo`).
+    Revoked,
+    /// Certificate status is unknown (`unknown [2] IMPLICIT UnknownInfo`).
+    Unknown,
+}
+
+/// Validation outcome returned by [`validate_ocsp_response_der`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OcspValidationOutcome {
+    /// `true` when a `SingleResponse` matched the signer certificate.
+    pub covers_signer: bool,
+    /// `true` when the OCSP response signature was verified against the trust policy.
+    pub signature_verified: bool,
+}
+
+/// Strictly validates an embedded DER-encoded X.509 CRL offline (no network).
+#[allow(clippy::too_many_arguments)]
+pub fn validate_crl_der(
+    crl_der: &[u8],
+    signer_cert_der: &[u8],
+    issuer_certs_der: &[Vec<u8>],
+    allowed_digests: &[XmlDigestAlgorithm],
+    limits: &XadesLimits,
+    rev_trust_policy: Option<&dyn XmlTrustPolicy>,
+    require_signature: bool,
+    min_rsa_bits: usize,
+    eval_time_unix: i64,
+) -> Result<CrlValidationOutcome, XmlSecurityError> {
+    if crl_der.is_empty() || crl_der.len() > limits.max_crl_der_bytes {
+        return Err(XmlSecurityError::new(
+            XmlSecurityFailureKind::LimitExceeded,
+            "CXML_XADES_CRL_SIZE_INVALID",
+        ));
+    }
+    if require_signature && rev_trust_policy.is_none() {
+        return Err(XmlSecurityError::new(
+            XmlSecurityFailureKind::UntrustedSigner,
+            "CXML_XADES_REVOCATION_TRUST_REQUIRED",
+        ));
+    }
+
+    let signer_cert = load_cert_bounded(signer_cert_der, limits.max_certificate_der_bytes)?;
+    let signer_issuer = cert_issuer_der(&signer_cert)?;
+    let signer_serial = signer_cert.tbs_certificate.serial_number.as_bytes();
+
+    let cert_list = read_single_tlv(crl_der, TAG_SEQUENCE)?;
+    let cl_ch = read_seq_children(cert_list.value)?;
+    if cl_ch.len() != 3 {
+        return Err(bad_der("CXML_XADES_CRL_MALFORMED_DER"));
+    }
+    let (Some(&tbs_tlv), Some(&outer_alg_tlv), Some(&sig_bits_tlv)) =
+        (cl_ch.first(), cl_ch.get(1), cl_ch.get(2))
+    else {
+        return Err(bad_der("CXML_XADES_CRL_MALFORMED_DER"));
+    };
+    if tbs_tlv.tag != TAG_SEQUENCE {
+        return Err(bad_der("CXML_XADES_CRL_MALFORMED_DER"));
+    }
+    let tbs_ch = read_seq_children(tbs_tlv.value)?;
+    let mut idx = 0usize;
+    if let Some(&first) = tbs_ch.first()
+        && first.tag == crate::der_codec::TAG_INTEGER
+    {
+        let ver = decode_int_be(first)?;
+        if !serial_bytes_eq(&ver, &[0]) && !serial_bytes_eq(&ver, &[1]) {
+            return Err(bad_der("CXML_XADES_CRL_BAD_VERSION"));
+        }
+        idx += 1;
+    }
+    let Some(&inner_alg_tlv) = tbs_ch.get(idx) else {
+        return Err(bad_der("CXML_XADES_CRL_MALFORMED_DER"));
+    };
+    idx += 1;
+    let inner_sig_alg = parse_sig_alg_id(inner_alg_tlv, None)?;
+    let inner_digest = digest_for_signature(inner_sig_alg)?;
+    if !allowed_digests.contains(&inner_digest) {
+        return Err(XmlSecurityError::new(
+            XmlSecurityFailureKind::UnsupportedAlgorithm,
+            "CXML_XADES_CRL_DISALLOWED_ALG",
+        ));
+    }
+
+    let Some(&issuer_tlv) = tbs_ch.get(idx) else {
+        return Err(bad_der("CXML_XADES_CRL_MALFORMED_DER"));
+    };
+    idx += 1;
+    if issuer_tlv.tag != TAG_SEQUENCE {
+        return Err(bad_der("CXML_XADES_CRL_MALFORMED_DER"));
+    }
+    let Some(&this_upd_tlv) = tbs_ch.get(idx) else {
+        return Err(bad_der("CXML_XADES_CRL_MALFORMED_DER"));
+    };
+    idx += 1;
+    let this_update = decode_time_unix(this_upd_tlv)?;
+    let next_update = if let Some(&nu_tlv) = tbs_ch.get(idx)
+        && (nu_tlv.tag == TAG_UTC_TIME || nu_tlv.tag == TAG_GENERALIZED_TIME)
+    {
+        idx += 1;
+        Some(decode_time_unix(nu_tlv)?)
+    } else {
+        None
+    };
+
+    if let Some(nu) = next_update
+        && nu < this_update
+    {
+        return Err(bad_der("CXML_XADES_CRL_INVALID_WINDOW"));
+    }
+    if eval_time_unix < this_update {
+        return Err(XmlSecurityError::new(
+            XmlSecurityFailureKind::UntrustedSigner,
+            "CXML_XADES_CRL_NOT_YET_VALID",
+        ));
+    }
+    if let Some(nu) = next_update
+        && eval_time_unix > nu
+    {
+        return Err(XmlSecurityError::new(
+            XmlSecurityFailureKind::UntrustedSigner,
+            "CXML_XADES_CRL_EXPIRED",
+        ));
+    }
+
+    let covers_signer = ct_eq(issuer_tlv.raw, &signer_issuer);
+
+    if let Some(&rev_tlv) = tbs_ch.get(idx)
+        && rev_tlv.tag == TAG_SEQUENCE
+    {
+        idx += 1;
+        for entry in read_seq_children(rev_tlv.value)? {
+            let e_ch = read_seq_children(entry.value)?;
+            let Some(&ser_tlv) = e_ch.first() else {
+                return Err(bad_der("CXML_XADES_CRL_MALFORMED_DER"));
+            };
+            let revoked_ser = decode_int_be(ser_tlv)?;
+            if covers_signer && serial_bytes_eq(&revoked_ser, signer_serial) {
+                return Err(XmlSecurityError::new(
+                    XmlSecurityFailureKind::UntrustedSigner,
+                    "CXML_XADES_SIGNER_CERT_REVOKED",
+                ));
+            }
+        }
+    }
+
+    if let Some(&ext_ctx) = tbs_ch.get(idx)
+        && ext_ctx.tag == TAG_CTX0_CONSTRUCTED
+    {
+        let ext_seq = read_single_tlv(ext_ctx.value, TAG_SEQUENCE)?;
+        for ext in read_seq_children(ext_seq.value)? {
+            let e_ch = read_seq_children(ext.value)?;
+            if let Some(&maybe_crit) = e_ch.get(1)
+                && maybe_crit.tag == crate::der_codec::TAG_BOOLEAN
+                && decode_bool(maybe_crit)?
+            {
+                return Err(XmlSecurityError::new(
+                    XmlSecurityFailureKind::ProfileMismatch,
+                    "CXML_XADES_CRL_UNHANDLED_CRITICAL_EXT",
+                ));
+            }
+        }
+    }
+
+    let outer_sig_alg = parse_sig_alg_id(outer_alg_tlv, None)?;
+    if outer_sig_alg != inner_sig_alg {
+        return Err(XmlSecurityError::new(
+            XmlSecurityFailureKind::ProfileMismatch,
+            "CXML_XADES_CRL_ALG_MISMATCH",
+        ));
+    }
+    let sig_bytes = decode_bit_string_aligned(sig_bits_tlv)?;
+
+    let mut signature_verified = false;
+    if let Some(trust) = rev_trust_policy {
+        let ki = XmlKeyInfo {
+            x509_certificates_der: issuer_certs_der.to_vec(),
+            key_name: None,
+        };
+        let candidates = trust.resolve_verification_keys(&ki)?;
+        let mut ok = false;
+        for key in &candidates {
+            if verify_raw_pubkey_sig(key, outer_sig_alg, min_rsa_bits, tbs_tlv.raw, sig_bytes)
+                .is_ok()
+            {
+                ok = true;
+                break;
+            }
+        }
+        if !ok {
+            return Err(XmlSecurityError::new(
+                XmlSecurityFailureKind::AuthenticationFailed,
+                "CXML_XADES_CRL_SIGNATURE_INVALID",
+            ));
+        }
+        signature_verified = true;
+    }
+
+    Ok(CrlValidationOutcome {
+        covers_signer,
+        signature_verified,
+    })
+}
+
+/// Strictly validates an embedded DER-encoded RFC 6960 OCSP response offline (no network).
+#[allow(clippy::too_many_arguments)]
+pub fn validate_ocsp_response_der(
+    ocsp_der: &[u8],
+    signer_cert_der: &[u8],
+    issuer_certs_der: &[Vec<u8>],
+    allowed_digests: &[XmlDigestAlgorithm],
+    limits: &XadesLimits,
+    rev_trust_policy: Option<&dyn XmlTrustPolicy>,
+    require_signature: bool,
+    min_rsa_bits: usize,
+    eval_time_unix: i64,
+) -> Result<OcspValidationOutcome, XmlSecurityError> {
+    if ocsp_der.is_empty() || ocsp_der.len() > limits.max_ocsp_der_bytes {
+        return Err(XmlSecurityError::new(
+            XmlSecurityFailureKind::LimitExceeded,
+            "CXML_XADES_OCSP_SIZE_INVALID",
+        ));
+    }
+    if require_signature && rev_trust_policy.is_none() {
+        return Err(XmlSecurityError::new(
+            XmlSecurityFailureKind::UntrustedSigner,
+            "CXML_XADES_REVOCATION_TRUST_REQUIRED",
+        ));
+    }
+
+    let signer_cert = load_cert_bounded(signer_cert_der, limits.max_certificate_der_bytes)?;
+    let signer_issuer_der = cert_issuer_der(&signer_cert)?;
+    let signer_serial = signer_cert.tbs_certificate.serial_number.as_bytes();
+
+    let resp_seq = read_single_tlv(ocsp_der, TAG_SEQUENCE)?;
+    let resp_ch = read_seq_children(resp_seq.value)?;
+    if resp_ch.len() != 2 {
+        return Err(bad_der("CXML_XADES_OCSP_MALFORMED_DER"));
+    }
+    let (Some(&status_tlv), Some(&rb_ctx)) = (resp_ch.first(), resp_ch.get(1)) else {
+        return Err(bad_der("CXML_XADES_OCSP_MALFORMED_DER"));
+    };
+    if status_tlv.tag != TAG_ENUMERATED || status_tlv.value != [0] {
+        return Err(bad_der("CXML_XADES_OCSP_UNSUCCESSFUL"));
+    }
+    if rb_ctx.tag != TAG_CTX0_CONSTRUCTED {
+        return Err(bad_der("CXML_XADES_OCSP_MALFORMED_DER"));
+    }
+    let rb_seq = read_single_tlv(rb_ctx.value, TAG_SEQUENCE)?;
+    let rb_ch = read_seq_children(rb_seq.value)?;
+    if rb_ch.len() != 2 {
+        return Err(bad_der("CXML_XADES_OCSP_MALFORMED_DER"));
+    }
+    let (Some(&type_oid_tlv), Some(&basic_octets_tlv)) = (rb_ch.first(), rb_ch.get(1)) else {
+        return Err(bad_der("CXML_XADES_OCSP_MALFORMED_DER"));
+    };
+    if decode_oid_tlv(type_oid_tlv)?.to_string() != BASIC_OCSP_RESPONSE_OID {
+        return Err(bad_der("CXML_XADES_OCSP_UNSUPPORTED_TYPE"));
+    }
+    let basic_der = decode_octets(basic_octets_tlv)?;
+    let basic_seq = read_single_tlv(basic_der, TAG_SEQUENCE)?;
+    let basic_ch = read_seq_children(basic_seq.value)?;
+    if basic_ch.len() < 3 {
+        return Err(bad_der("CXML_XADES_OCSP_MALFORMED_DER"));
+    }
+    let (Some(&tbs_tlv), Some(&sig_alg_tlv), Some(&sig_bits_tlv)) =
+        (basic_ch.first(), basic_ch.get(1), basic_ch.get(2))
+    else {
+        return Err(bad_der("CXML_XADES_OCSP_MALFORMED_DER"));
+    };
+    let sig_alg = parse_sig_alg_id(sig_alg_tlv, None)?;
+    let sig_digest = digest_for_signature(sig_alg)?;
+    if !allowed_digests.contains(&sig_digest) {
+        return Err(XmlSecurityError::new(
+            XmlSecurityFailureKind::UnsupportedAlgorithm,
+            "CXML_XADES_OCSP_DISALLOWED_ALG",
+        ));
+    }
+    let sig_bytes = decode_bit_string_aligned(sig_bits_tlv)?;
+
+    let tbs_ch = read_seq_children(tbs_tlv.value)?;
+    let mut idx = 0usize;
+    if let Some(&first) = tbs_ch.first()
+        && first.tag == TAG_CTX0_CONSTRUCTED
+    {
+        idx += 1;
+    }
+    let Some(&responder_id_tlv) = tbs_ch.get(idx) else {
+        return Err(bad_der("CXML_XADES_OCSP_MALFORMED_DER"));
+    };
+    idx += 1;
+    if responder_id_tlv.tag != TAG_CTX1_CONSTRUCTED && responder_id_tlv.tag != TAG_CTX2_CONSTRUCTED
+    {
+        return Err(bad_der("CXML_XADES_OCSP_MALFORMED_DER"));
+    }
+    let Some(&produced_tlv) = tbs_ch.get(idx) else {
+        return Err(bad_der("CXML_XADES_OCSP_MALFORMED_DER"));
+    };
+    idx += 1;
+    let produced_at = decode_time_unix(produced_tlv)?;
+    if eval_time_unix < produced_at {
+        return Err(XmlSecurityError::new(
+            XmlSecurityFailureKind::UntrustedSigner,
+            "CXML_XADES_OCSP_NOT_YET_VALID",
+        ));
+    }
+    let Some(&responses_tlv) = tbs_ch.get(idx) else {
+        return Err(bad_der("CXML_XADES_OCSP_MALFORMED_DER"));
+    };
+    if responses_tlv.tag != TAG_SEQUENCE {
+        return Err(bad_der("CXML_XADES_OCSP_MALFORMED_DER"));
+    }
+    let singles = read_seq_children(responses_tlv.value)?;
+    if singles.is_empty() {
+        return Err(bad_der("CXML_XADES_OCSP_EMPTY_RESPONSES"));
+    }
+
+    let mut covers_signer = false;
+    for single in singles {
+        let s_ch = read_seq_children(single.value)?;
+        if s_ch.len() < 3 {
+            return Err(bad_der("CXML_XADES_OCSP_MALFORMED_DER"));
+        }
+        let (Some(&cert_id_tlv), Some(&status_tlv), Some(&this_upd_tlv)) =
+            (s_ch.first(), s_ch.get(1), s_ch.get(2))
+        else {
+            return Err(bad_der("CXML_XADES_OCSP_MALFORMED_DER"));
+        };
+        let cid_ch = read_seq_children(cert_id_tlv.value)?;
+        if cid_ch.len() != 4 {
+            return Err(bad_der("CXML_XADES_OCSP_MALFORMED_DER"));
+        }
+        let (Some(&cid_hash_alg), Some(&cid_name_hash), Some(&cid_key_hash), Some(&cid_serial)) =
+            (cid_ch.first(), cid_ch.get(1), cid_ch.get(2), cid_ch.get(3))
+        else {
+            return Err(bad_der("CXML_XADES_OCSP_MALFORMED_DER"));
+        };
+        let hash_alg = parse_digest_alg_id(cid_hash_alg)?;
+        if !allowed_digests.contains(&hash_alg) {
+            return Err(XmlSecurityError::new(
+                XmlSecurityFailureKind::UnsupportedAlgorithm,
+                "CXML_XADES_OCSP_DISALLOWED_ALG",
+            ));
+        }
+        let name_hash = decode_octets(cid_name_hash)?;
+        let key_hash = decode_octets(cid_key_hash)?;
+        let cid_ser = decode_int_be(cid_serial)?;
+
+        let expected_name_hash = hash_alg.digest_bytes(&signer_issuer_der);
+        let issuer_key_match = issuer_certs_der.iter().any(|ic_der| {
+            let Ok(ic) = load_cert_bounded(ic_der, limits.max_certificate_der_bytes) else {
+                return false;
+            };
+            let Ok(spki) = ic
+                .tbs_certificate
+                .subject_public_key_info
+                .subject_public_key
+                .as_bytes()
+                .ok_or(())
+            else {
+                return false;
+            };
+            let kh = hash_alg.digest_bytes(spki);
+            ct_eq(kh.as_ref(), key_hash)
+        });
+
+        let matched = ct_eq(expected_name_hash.as_ref(), name_hash)
+            && serial_bytes_eq(&cid_ser, signer_serial)
+            && (issuer_certs_der.is_empty() || issuer_key_match);
+        if !matched {
+            continue;
+        }
+        covers_signer = true;
+
+        let this_upd = decode_time_unix(this_upd_tlv)?;
+        if eval_time_unix < this_upd {
+            return Err(XmlSecurityError::new(
+                XmlSecurityFailureKind::UntrustedSigner,
+                "CXML_XADES_OCSP_NOT_YET_VALID",
+            ));
+        }
+        if let Some(&nu_ctx) = s_ch.get(3)
+            && nu_ctx.tag == TAG_CTX0_CONSTRUCTED
+        {
+            let nu_tlv = read_single_tlv(nu_ctx.value, TAG_GENERALIZED_TIME)?;
+            let next_upd = decode_time_unix(nu_tlv)?;
+            if eval_time_unix > next_upd {
+                return Err(XmlSecurityError::new(
+                    XmlSecurityFailureKind::UntrustedSigner,
+                    "CXML_XADES_OCSP_EXPIRED",
+                ));
+            }
+        }
+        match status_tlv.tag {
+            TAG_CTX0_PRIMITIVE => {} // good
+            TAG_CTX1_CONSTRUCTED | TAG_CTX1_PRIMITIVE => {
+                return Err(XmlSecurityError::new(
+                    XmlSecurityFailureKind::UntrustedSigner,
+                    "CXML_XADES_SIGNER_CERT_REVOKED",
+                ));
+            }
+            TAG_CTX2_PRIMITIVE | TAG_CTX2_CONSTRUCTED => {
+                return Err(XmlSecurityError::new(
+                    XmlSecurityFailureKind::UntrustedSigner,
+                    "CXML_XADES_OCSP_STATUS_UNKNOWN",
+                ));
+            }
+            _ => return Err(bad_der("CXML_XADES_OCSP_MALFORMED_DER")),
+        }
+    }
+
+    // Verify optional embedded responder cert EKU + BasicOCSPResponse signature.
+    let mut embedded_responder_der: Option<Vec<u8>> = None;
+    if let Some(&certs_ctx) = basic_ch.get(3)
+        && certs_ctx.tag == TAG_CTX0_CONSTRUCTED
+    {
+        let seq = read_single_tlv(certs_ctx.value, TAG_SEQUENCE)?;
+        if let Some(&c_tlv) = read_seq_children(seq.value)?.first() {
+            embedded_responder_der = Some(c_tlv.raw.to_vec());
+        }
+    }
+
+    let mut signature_verified = false;
+    if let Some(trust) = rev_trust_policy {
+        let mut verified = false;
+        if let Some(ref resp_der) = embedded_responder_der {
+            let resp_cert = load_cert_bounded(resp_der, limits.max_certificate_der_bytes)?;
+            let is_ca_self = issuer_certs_der
+                .iter()
+                .any(|ic| ct_eq(ic.as_slice(), resp_der.as_slice()));
+            if !is_ca_self && !cert_has_eku(&resp_cert, OCSP_SIGNING_EKU_OID, false) {
+                return Err(XmlSecurityError::new(
+                    XmlSecurityFailureKind::UntrustedSigner,
+                    "CXML_XADES_OCSP_MISSING_EKU",
+                ));
+            }
+            let (nb, na) = cert_validity_unix(&resp_cert)?;
+            if eval_time_unix < nb || eval_time_unix > na {
+                return Err(XmlSecurityError::new(
+                    XmlSecurityFailureKind::UntrustedSigner,
+                    "CXML_XADES_OCSP_CERT_EXPIRED",
+                ));
+            }
+            let ki = XmlKeyInfo {
+                x509_certificates_der: vec![resp_der.clone()],
+                key_name: None,
+            };
+            let trusted = trust.resolve_verification_keys(&ki)?;
+            if !trusted.is_empty()
+                && verify_cms_or_x509_sig(tbs_tlv.raw, sig_bytes, sig_alg, &resp_cert, min_rsa_bits)
+                    .is_ok()
+            {
+                verified = true;
+            }
+        } else {
+            let keys = trust.resolve_verification_keys(&XmlKeyInfo::default())?;
+            for k in &keys {
+                if verify_raw_pubkey_sig(k, sig_alg, min_rsa_bits, tbs_tlv.raw, sig_bytes).is_ok() {
+                    verified = true;
+                    break;
+                }
+            }
+        }
+        if !verified {
+            return Err(XmlSecurityError::new(
+                XmlSecurityFailureKind::AuthenticationFailed,
+                "CXML_XADES_OCSP_SIGNATURE_INVALID",
+            ));
+        }
+        signature_verified = true;
+    }
+
+    Ok(OcspValidationOutcome {
+        covers_signer,
+        signature_verified,
+    })
+}
+
+/// Builds a synthetic DER-encoded X.509 v2 CRL for deterministic offline testing.
+pub fn create_synthetic_crl_der(
+    issuer_cert_der: &[u8],
+    issuer_signer: &dyn XmlDigestSigner,
+    this_update_unix: i64,
+    next_update_unix: i64,
+    revoked_serials: &[&[u8]],
+    revocation_time_unix: i64,
+) -> Result<Vec<u8>, XmlSecurityError> {
+    let issuer_cert = load_cert_bounded(issuer_cert_der, 1024 * 1024)?;
+    let issuer_name = cert_subject_der(&issuer_cert)?;
+    let sig_alg_id = der_alg_id_sig(issuer_signer.algorithm())?;
+
+    let mut tbs_parts = vec![
+        der_int_u64(1), // v2
+        sig_alg_id.clone(),
+        issuer_name,
+        der_generalized_time_unix(this_update_unix)?,
+        der_generalized_time_unix(next_update_unix)?,
+    ];
+    if !revoked_serials.is_empty() {
+        let mut entries = Vec::with_capacity(revoked_serials.len());
+        for ser in revoked_serials {
+            entries.push(der_seq(&[
+                der_int_unsigned_be(ser),
+                der_generalized_time_unix(revocation_time_unix)?,
+            ]));
+        }
+        tbs_parts.push(der_seq(&entries));
+    }
+    let tbs_der = der_seq(&tbs_parts);
+    let (_, sig_bytes) = sign_cms_der(&tbs_der, issuer_signer)?;
+    Ok(der_seq(&[tbs_der, sig_alg_id, der_bit_string(&sig_bytes)]))
+}
+
+/// Builds a synthetic DER-encoded RFC 6960 `OCSPResponse` for deterministic offline testing.
+#[allow(clippy::too_many_arguments)]
+pub fn create_synthetic_ocsp_response_der(
+    issuer_cert_der: &[u8],
+    signer_cert_der: &[u8],
+    responder_cert_der: &[u8],
+    responder_signer: &dyn XmlDigestSigner,
+    hash_alg: XmlDigestAlgorithm,
+    status: OcspCertStatus,
+    this_update_unix: i64,
+    next_update_unix: i64,
+) -> Result<Vec<u8>, XmlSecurityError> {
+    let issuer_cert = load_cert_bounded(issuer_cert_der, 1024 * 1024)?;
+    let signer_cert = load_cert_bounded(signer_cert_der, 1024 * 1024)?;
+    let responder_cert = load_cert_bounded(responder_cert_der, 1024 * 1024)?;
+
+    let signer_issuer = cert_issuer_der(&signer_cert)?;
+    let issuer_key_bytes = issuer_cert
+        .tbs_certificate
+        .subject_public_key_info
+        .subject_public_key
+        .as_bytes()
+        .ok_or_else(|| bad_der("CXML_XADES_INVALID_CERT"))?;
+    let name_hash = hash_alg.digest_bytes(&signer_issuer);
+    let key_hash = hash_alg.digest_bytes(issuer_key_bytes);
+
+    let cert_id = der_seq(&[
+        der_alg_id_digest(hash_alg)?,
+        der_octets(name_hash.as_ref()),
+        der_octets(key_hash.as_ref()),
+        der_int_unsigned_be(signer_cert.tbs_certificate.serial_number.as_bytes()),
+    ]);
+    let status_tlv = match status {
+        OcspCertStatus::Good => vec![TAG_CTX0_PRIMITIVE, 0x00],
+        OcspCertStatus::Revoked => {
+            der_ctx_constructed(1, &der_generalized_time_unix(this_update_unix)?)
+        }
+        OcspCertStatus::Unknown => vec![TAG_CTX2_PRIMITIVE, 0x00],
+    };
+    let single = der_seq(&[
+        cert_id,
+        status_tlv,
+        der_generalized_time_unix(this_update_unix)?,
+        der_ctx_constructed(0, &der_generalized_time_unix(next_update_unix)?),
+    ]);
+    let resp_name = cert_subject_der(&responder_cert)?;
+    let tbs = der_seq(&[
+        der_ctx_constructed(1, &resp_name),
+        der_generalized_time_unix(this_update_unix)?,
+        der_seq(&[single]),
+    ]);
+    let sig_alg_id = der_alg_id_sig(responder_signer.algorithm())?;
+    let (_, sig_bytes) = sign_cms_der(&tbs, responder_signer)?;
+    let basic_der = der_seq(&[
+        tbs,
+        sig_alg_id,
+        der_bit_string(&sig_bytes),
+        der_ctx_constructed(0, &der_seq(&[responder_cert_der.to_vec()])),
+    ]);
+    let resp_bytes = der_seq(&[
+        der_oid_str(BASIC_OCSP_RESPONSE_OID)?,
+        der_octets(&basic_der),
+    ]);
+    let _ = (TAG_NULL, cert_spki_der(&responder_cert)?);
+    Ok(der_seq(&[der_enum(0), der_ctx_constructed(0, &resp_bytes)]))
+}
+
+fn verify_raw_pubkey_sig(
+    key: &corexml_crypto::XmlPublicKey,
+    sig_alg: corexml_crypto::XmlSignatureAlgorithm,
+    min_rsa_bits: usize,
+    tbs: &[u8],
+    sig_bytes: &[u8],
+) -> Result<(), XmlSecurityError> {
+    match key {
+        corexml_crypto::XmlPublicKey::Ecdsa { curve, .. } => {
+            let raw = corexml_crypto::ecdsa_der_to_raw_rs(sig_bytes, curve.coord_len())?;
+            key.verify_signature(sig_alg, min_rsa_bits, tbs, &raw)
+        }
+        _ => key.verify_signature(sig_alg, min_rsa_bits, tbs, sig_bytes),
+    }
+}
+
+#[allow(dead_code)]
+fn _keep_tlv_check() -> u8 {
+    der_tlv(TAG_NULL, &[]).len() as u8
+}

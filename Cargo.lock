@@ -263,6 +263,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "corexml-crypto-legacy"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "base64",
+ "corexml-c14n",
+ "corexml-core",
+ "corexml-crypto",
+ "corexml-dom",
+ "der",
+ "x509-cert",
+ "zeroize",
+]
+
+[[package]]
 name = "corexml-derive"
 version = "0.1.0"
 dependencies = [
@@ -298,6 +313,7 @@ dependencies = [
  "corexml-catalogs",
  "corexml-core",
  "corexml-crypto",
+ "corexml-crypto-legacy",
  "corexml-dom",
  "corexml-dtd-infoset",
  "corexml-json",
@@ -305,6 +321,7 @@ dependencies = [
  "corexml-schema",
  "corexml-schematron",
  "corexml-serde",
+ "corexml-xades",
  "corexml-xpath",
  "corexml-xpath2",
  "proptest",
@@ -364,6 +381,22 @@ dependencies = [
  "corexml-derive",
  "serde",
  "thiserror",
+ "zeroize",
+]
+
+[[package]]
+name = "corexml-xades"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "base64",
+ "corexml-c14n",
+ "corexml-core",
+ "corexml-crypto",
+ "corexml-dom",
+ "der",
+ "thiserror",
+ "x509-cert",
  "zeroize",
 ]
 

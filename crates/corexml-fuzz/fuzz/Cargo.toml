@@ -47,3 +47,10 @@ path = "fuzz_targets/fuzz_xmldsig_xsw.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "fuzz_crypto_legacy_and_xades"
+path = "fuzz_targets/fuzz_crypto_legacy_and_xades.rs"
+test = false
+doc = false
+bench = false

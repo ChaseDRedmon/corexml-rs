@@ -1,0 +1,33 @@
+[package]
+name = "corexml-xades"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Offline-first ETSI EN 319 132-1 V1.3.1 XAdES Baseline (B-B, B-T, B-LT, B-LTA) signing and verification backed by aws-lc-rs"
+readme = "../../README.md"
+keywords = ["xml", "xades", "xmldsig", "etsi", "cryptography"]
+categories = ["cryptography"]
+
+[package.metadata.docs.rs]
+rustdoc-args = ["--cfg", "docsrs"]
+
+[features]
+default = []
+fips = ["corexml-crypto/fips", "aws-lc-rs/fips"]
+
+[dependencies]
+aws-lc-rs = { workspace = true, features = ["aws-lc-sys"] }
+base64 = { workspace = true }
+corexml-c14n = { workspace = true }
+corexml-core = { workspace = true }
+corexml-crypto = { workspace = true }
+corexml-dom = { workspace = true }
+der = { workspace = true }
+thiserror = { workspace = true }
+x509-cert = { workspace = true }
+zeroize = { workspace = true }
+
+[lints]
+workspace = true

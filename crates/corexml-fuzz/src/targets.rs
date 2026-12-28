@@ -16,9 +16,13 @@ use corexml_core::{
 };
 use corexml_crypto::{
     AwsLcEcdsaSigner, EcCurve, StaticDecryptionKeyResolver, StaticPublicKeyTrustPolicy,
-    XmlDecryptionOptions, XmlEncryptionProfile, XmlSecurityAdmissionGate, XmlSecurityLimits,
-    XmlSignatureAlgorithm, XmlSignatureProfile, decrypt_detached_binary, decrypt_xml_document,
-    ecdsa_der_to_raw_rs, verify_xml_signature,
+    XmlDecryptionOptions, XmlDigestAlgorithm, XmlEncryptionProfile, XmlSecurityAdmissionGate,
+    XmlSecurityLimits, XmlSignatureAlgorithm, XmlSignatureProfile, decrypt_detached_binary,
+    decrypt_xml_document, ecdsa_der_to_raw_rs, verify_xml_signature,
+};
+use corexml_crypto_legacy::{
+    LegacyCbcAlgorithm, LegacySignatureProfile, LegacyXmlEncryptionProfile,
+    decrypt_aes_cbc_iso10126, decrypt_legacy_xml_document, verify_legacy_xml_signature,
 };
 use corexml_dom::{XmlDocument, XmlDocumentOptions, XmlIdProcessingMode};
 use corexml_dtd_infoset::{DtdInfosetOptions, DtdInfosetReader, DtdNamedEntityTable};
@@ -36,6 +40,10 @@ use corexml_schematron::{
 use corexml_serde::{
     XmlDeserialize, XmlSerdeOptions, XmlSerialize, from_xml_bytes, serde_from_xml_bytes,
     serde_to_xml_bytes, to_xml_bytes,
+};
+use corexml_xades::{
+    XadesLimits, XadesVerificationOptions, inspect_detached_binary_signature,
+    parse_timestamp_token, validate_crl_der, validate_ocsp_response_der, verify_xades,
 };
 use corexml_xpath::{
     XmlNamespaceContext, XmlXPathContext, XmlXPathDocument, XmlXPathExpression, XmlXPathOptions,
@@ -616,4 +624,77 @@ pub fn fuzz_xmlenc_decrypt(bytes: &[u8]) {
         admission_gate: None,
     };
     let _ = decrypt_detached_binary(bounded, bounded, resolver, &det_opts);
+}
+
+/// Fuzz target 17: quarantined legacy XML crypto (`AES-CBC` ISO 10126, `RSA-SHA1`, legacy
+/// `XMLEnc`) and offline ETSI XAdES verification + RFC 3161/CRL/OCSP DER parsers.
+pub fn fuzz_crypto_legacy_and_xades(bytes: &[u8]) {
+    let bounded = bytes.get(..16 * 1024).unwrap_or(bytes);
+    let key32 = [0x5Au8; 32];
+    let _ = decrypt_aes_cbc_iso10126(bounded, &key32, LegacyCbcAlgorithm::Aes256Cbc);
+    let _ = decrypt_aes_cbc_iso10126(
+        bounded,
+        key32.get(..16).unwrap_or(&[]),
+        LegacyCbcAlgorithm::Aes128Cbc,
+    );
+
+    let trust = StaticPublicKeyTrustPolicy::new(Vec::new());
+    let mut legacy_sig = LegacySignatureProfile::carequality_rsa_sha1_fallback();
+    legacy_sig.limits = XmlSecurityLimits {
+        max_input_bytes: 16 * 1024,
+        max_decoded_characters: 16 * 1024,
+        max_depth: 16,
+        max_attributes_per_element: 16,
+        max_namespace_bindings: 16,
+        max_decoded_base64_bytes: 16 * 1024,
+        ..XmlSecurityLimits::default()
+    };
+    let _ = verify_legacy_xml_signature(bounded, &legacy_sig, &trust);
+
+    let mut legacy_enc = LegacyXmlEncryptionProfile::legacy_interop_v1();
+    legacy_enc.limits = legacy_sig.limits;
+    let _ = decrypt_legacy_xml_document(bounded, &[], &legacy_enc);
+
+    let xades_limits = XadesLimits {
+        max_input_bytes: 16 * 1024,
+        max_decoded_characters: 16 * 1024,
+        max_depth: 16,
+        max_attributes_per_element: 16,
+        max_namespace_bindings: 16,
+        max_decoded_base64_bytes: 16 * 1024,
+        max_timestamp_der_bytes: 16 * 1024,
+        max_crl_der_bytes: 16 * 1024,
+        max_ocsp_der_bytes: 16 * 1024,
+        ..XadesLimits::default()
+    };
+    let xades_opts = XadesVerificationOptions {
+        limits: xades_limits.clone(),
+        ..XadesVerificationOptions::default()
+    };
+    let _ = verify_xades(bounded, &trust, &xades_opts);
+    let _ = inspect_detached_binary_signature(bounded, &xades_limits);
+    let _ = parse_timestamp_token(bounded, &xades_limits);
+    let allowed = [XmlDigestAlgorithm::Sha256, XmlDigestAlgorithm::Sha384];
+    let _ = validate_crl_der(
+        bounded,
+        &[],
+        &[],
+        &allowed,
+        &xades_limits,
+        None,
+        false,
+        2048,
+        0,
+    );
+    let _ = validate_ocsp_response_der(
+        bounded,
+        &[],
+        &[],
+        &allowed,
+        &xades_limits,
+        None,
+        false,
+        2048,
+        0,
+    );
 }
