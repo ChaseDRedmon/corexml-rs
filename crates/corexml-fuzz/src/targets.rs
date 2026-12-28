@@ -19,6 +19,9 @@ use corexml_crypto::{
     XmlSignatureProfile, ecdsa_der_to_raw_rs, verify_xml_signature,
 };
 use corexml_dom::{XmlDocument, XmlDocumentOptions, XmlIdProcessingMode};
+use corexml_json::{
+    XmlJsonTranscodeOptions, fhir_json_to_xml, fhir_xml_to_json, json_to_xml, xml_to_json,
+};
 use corexml_schema::{XmlCompiledSchema, XmlSchemaCompilationOptions, XmlSchemaValidationOptions};
 use corexml_serde::{
     XmlDeserialize, XmlSerdeOptions, XmlSerialize, from_xml_bytes, serde_from_xml_bytes,
@@ -402,4 +405,26 @@ pub fn fuzz_serde_bridge(bytes: &[u8]) {
     if let Ok(doc) = serde_from_xml_bytes::<FuzzDoc>(bounded, &opts) {
         let _ = serde_to_xml_bytes(&doc, &opts);
     }
+}
+
+/// Fuzz target 11: bounded convention and FHIR R4 Directory XML↔JSON transcoding.
+pub fn fuzz_xml_json_transcode(bytes: &[u8]) {
+    let bounded = bytes.get(..16 * 1024).unwrap_or(bytes);
+    let opts = XmlJsonTranscodeOptions {
+        max_depth: 16,
+        max_elements: 256,
+        max_attributes: 32,
+        max_token_bytes: 4096,
+        max_buffered_bytes: 4096,
+        max_document_bytes: 16 * 1024,
+        ..XmlJsonTranscodeOptions::default()
+    };
+    if let Ok(json) = xml_to_json(bounded, &opts) {
+        let _ = json_to_xml(json.as_slice(), &opts);
+    }
+    let _ = json_to_xml(bounded, &opts);
+    if let Ok(fjson) = fhir_xml_to_json(bounded, &opts) {
+        let _ = fhir_json_to_xml(fjson.as_slice(), &opts);
+    }
+    let _ = fhir_json_to_xml(bounded, &opts);
 }

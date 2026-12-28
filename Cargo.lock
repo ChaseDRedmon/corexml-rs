@@ -288,11 +288,21 @@ dependencies = [
  "corexml-core",
  "corexml-crypto",
  "corexml-dom",
+ "corexml-json",
  "corexml-schema",
  "corexml-serde",
  "corexml-xpath",
  "proptest",
  "serde",
+]
+
+[[package]]
+name = "corexml-json"
+version = "0.1.0"
+dependencies = [
+ "corexml-core",
+ "thiserror",
+ "zeroize",
 ]
 
 [[package]]
