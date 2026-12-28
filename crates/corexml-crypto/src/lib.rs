@@ -1,13 +1,34 @@
-//! Fail-closed XMLDSig 1.1 limits, errors, and algorithm tiers ported from
-//! `CoreXml.Cryptography`.
+//! Fail-closed XMLDSig 1.1 verification and signing, 14-limit resource guards, admission gate,
+//! and anti-XSW `VerifiedXmlSelection` ported from `CoreXml.Cryptography`.
 
 #![forbid(unsafe_code)]
 
+pub mod admission;
+pub mod algorithms;
+pub mod dsig;
 pub mod error;
+pub mod keys;
 pub mod limits;
+pub mod profile;
 
+pub use admission::{XmlSecurityAdmissionGate, XmlSecurityAdmissionPermit};
+pub use algorithms::{
+    DigestSink, ENVELOPED_SIGNATURE_URI, XmlDigestAlgorithm, XmlSignatureAlgorithm,
+    XmlTransformAlgorithm, c14n_algorithm_from_uri, ecdsa_der_to_raw_rs,
+};
+pub use dsig::{
+    VerifiedReference, VerifiedXmlSelection, sign_detached_xml, sign_enveloped_xml,
+    sign_enveloped_xml_async, sign_enveloping_xml, sign_multi_reference_enveloped_xml,
+    verify_document_signature, verify_xml_signature,
+};
 pub use error::{XmlSecurityError, XmlSecurityFailureKind};
+pub use keys::{
+    AsyncXmlDigestSigner, AwsLcEcdsaSigner, AwsLcRsaSigner, CryptoBoxFuture, EcCurve,
+    PinnedCertificateTrustPolicy, StaticPublicKeyTrustPolicy, XmlDigestSigner, XmlKeyInfo,
+    XmlPublicKey, XmlSigningInput, XmlTrustPolicy,
+};
 pub use limits::XmlSecurityLimits;
+pub use profile::XmlSignatureProfile;
 
 /// Security tier telemetry classification matching CoreXml's `XmlAlgorithmSecurityTier`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
