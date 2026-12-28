@@ -439,6 +439,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "corexml-fpml"
+version = "0.1.0"
+dependencies = [
+ "corexml-catalogs",
+ "corexml-core",
+ "corexml-dom",
+ "corexml-linking",
+ "corexml-schema",
+ "corexml-xpath",
+ "corexml-xpath2",
+ "thiserror",
+]
+
+[[package]]
 name = "corexml-fuzz"
 version = "0.1.0"
 dependencies = [
@@ -492,6 +506,22 @@ dependencies = [
  "serde",
  "thiserror",
  "tokio",
+ "zeroize",
+]
+
+[[package]]
+name = "corexml-iso20022"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "base64 0.22.1",
+ "corexml-c14n",
+ "corexml-catalogs",
+ "corexml-core",
+ "corexml-crypto",
+ "corexml-dom",
+ "corexml-schema",
+ "thiserror",
  "zeroize",
 ]
 
