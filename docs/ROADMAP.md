@@ -12,7 +12,7 @@ Reference implementation: `/home/chase/Coding/CSharp/Personal/Libraries/CoreXml`
   - `CoreXml.Analyzers` (26,935 LoC) + `CoreXml.CodeFixes` (7,684 LoC) → `clippy.toml` banned APIs + `corexml-lint` (`cargo-corexml-audit`)
   - `CoreXml.Http` (2,542 LoC) + `System.Net.Http.Xml` → `corexml-http` (`http`/`http-body`/`reqwest`)
   - `CoreXml.AspNetCore` (911 LoC) + `CoreXml.Json.AspNetCore` (212 LoC) → `corexml-axum` (`axum`/`tower`)
-  - `CoreXml.CoreWCF` (4,331 LoC) + `CoreXml.CoreWCF.Security` (12,700 LoC) → `corexml-soap` + `tefca-rs` Tower SOAP pipeline
+  - `CoreXml.CoreWCF` (4,331 LoC) + `CoreXml.CoreWCF.Security` (12,700 LoC) → `corexml-soap` + `corehie-rs` Tower SOAP pipeline
 
 ---
 
@@ -25,9 +25,9 @@ Reference implementation: `/home/chase/Coding/CSharp/Personal/Libraries/CoreXml`
 
 ---
 
-## Phase 1 (M1–M5) — Core XML Engine, Row DOM, Exc-C14N, XMLDSig 1.1 & `tefca-rs` Cutover #1 *(Complete)*
+## Phase 1 (M1–M5) — Core XML Engine, Row DOM, Exc-C14N, XMLDSig 1.1 & `corehie-rs` Cutover #1 *(Complete)*
 
-*Eliminated `bergshamra`, `uppsala` DOM, and SOAP/SAML/HL7v3/ebXML/XDS/C-CDA-header/ATNA `quick-xml` usage in `tefca-rs`.*
+*Eliminated `bergshamra`, `uppsala` DOM, and SOAP/SAML/HL7v3/ebXML/XDS/C-CDA-header/ATNA `quick-xml` usage in `corehie-rs`.*
 
 | Milestone | Rust Crate(s) | Status | Verified Highlights |
 | --- | --- | --- | --- |
@@ -35,13 +35,13 @@ Reference implementation: `/home/chase/Coding/CSharp/Personal/Libraries/CoreXml`
 | **M2** | `corexml-dom` | Complete | Flat 28-byte preorder `Row` arena `XmlDocument` (`DEFAULT_MAX_ROWS = 1_048_576`), zeroized backing bytes, strict `xml:id` & duplicate-ID enforcement. |
 | **M3** | `corexml-c14n` | Complete | Streaming UTF-8 Exc-C14N 1.0 (`PrefixList`, with/without comments) + Inclusive C14N 1.0/1.1 with `max_expanded_canonical_bytes` and `C14N(C14N(x)) == C14N(x)` checks. |
 | **M4** | `corexml-crypto` | Complete | XMLDSig 1.1 (`RSA-SHA256/384/512`, `RSA-PSS`, `ECDSA P-256/384/521` via `aws-lc-rs` + `fips`), all 14 `XmlSecurityLimits`, `XmlSecurityAdmissionGate`, anti-XSW `VerifiedXmlSelection`, permanent ban on SHA-1/MD5/XPath1/XSLT/external URIs/`ds:RetrievalMethod`/DTDs. |
-| **M5** | `corexml-fuzz` + `tefca-rs` Cutover #1 | Complete | 28 libFuzzer targets + 6 Kani proofs; `tefca-rs` cut over from `bergshamra`/`uppsala` DOM/`quick-xml`. |
+| **M5** | `corexml-fuzz` + `corehie-rs` Cutover #1 | Complete | 28 libFuzzer targets + 6 Kani proofs; `corehie-rs` cut over from `bergshamra`/`uppsala` DOM/`quick-xml`. |
 
 ---
 
 ## Phase 2 (M6–M8) — XPath 1.0, XSD 1.0, Catalogs, Serde/Derive & FHIR XML/JSON *(Complete)*
 
-*100% removal of `uppsala` and `quick-xml` (and `helios-serde` XML) from `tefca-rs`.*
+*100% removal of `uppsala` and `quick-xml` (and `helios-serde` XML) from `corehie-rs`.*
 
 | Milestone | Rust Crate(s) | Status | Verified Highlights |
 | --- | --- | --- | --- |

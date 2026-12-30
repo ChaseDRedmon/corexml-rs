@@ -1,6 +1,6 @@
 [package]
 name = "corexml-dtd-infoset"
-description = "Opt-in, catalog-jailed DTD Infoset adapter with MathML/JATS named entities and default attributes"
+description = "[Preview Companion] Opt-in, catalog-jailed DTD Infoset adapter with MathML/JATS named entities and default attributes"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,7 +10,7 @@ exclude = [
     "tests/w3c_20130923_dtd_corpus.rs",
     "corpus/**",
 ]
-readme = "../../README.md"
+readme = "README.md"
 keywords = ["xml", "dtd", "entities", "mathml", "jats"]
 categories = ["parser-implementations", "encoding"]
 

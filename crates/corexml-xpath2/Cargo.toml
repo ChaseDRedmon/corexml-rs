@@ -5,8 +5,8 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Bounded, zero-unsafe W3C XPath 2.0 (opt-in 3.1 subset) engine and ISO Schematron query binding"
-readme = "../../README.md"
+description = "[Core Tier] Bounded, zero-unsafe W3C XPath 2.0 (opt-in 3.1 subset) engine and ISO Schematron query binding"
+readme = "README.md"
 keywords = ["xml", "xpath", "xpath2", "schematron", "query"]
 categories = ["parser-implementations", "encoding"]
 

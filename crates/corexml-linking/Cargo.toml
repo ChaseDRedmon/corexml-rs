@@ -5,8 +5,8 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Bounded, zero-unsafe W3C XLink 1.0/1.1 graph traversal, XPointer element() fragment resolver, and SSRF-safe external link policy"
-readme = "../../README.md"
+description = "[Preview Companion] Bounded, zero-unsafe W3C XLink 1.0/1.1 graph traversal, XPointer element() fragment resolver, and SSRF-safe external link policy"
+readme = "README.md"
 keywords = ["xml", "xlink", "xpointer", "ssrf", "linking"]
 categories = ["parser-implementations", "network-programming"]
 

@@ -1,12 +1,12 @@
 [package]
 name = "corexml-legaldocml"
-description = "Zero-unsafe Akoma Ntoso 3.0 / LegalDocML FRBR URI parser, temporal provision model, and minimal-diff redliner over corexml-trivia"
+description = "[Domain Companion] Zero-unsafe Akoma Ntoso 3.0 / LegalDocML FRBR URI parser, temporal provision model, and minimal-diff redliner over corexml-trivia"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-readme = "../../README.md"
+readme = "README.md"
 keywords = ["xml", "akoma-ntoso", "legaldocml", "frbr", "legal"]
 categories = ["text-processing", "parser-implementations"]
 

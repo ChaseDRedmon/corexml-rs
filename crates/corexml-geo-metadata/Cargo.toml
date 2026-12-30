@@ -1,12 +1,12 @@
 [package]
 name = "corexml-geo-metadata"
-description = "Zero-unsafe ISO 19115-3 (2023 and legacy mdb/1.0, mdb/2.0) and ISO 19139 (gmd) metadata reader and INSPIRE-aligned XPath 2.0 Schematron / offline catalog XSD validator"
+description = "[Domain Companion] Zero-unsafe ISO 19115-3 (2023 and legacy mdb/1.0, mdb/2.0) and ISO 19139 (gmd) metadata reader and INSPIRE-aligned XPath 2.0 Schematron / offline catalog XSD validator"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-readme = "../../README.md"
+readme = "README.md"
 keywords = ["xml", "iso19115", "iso19139", "inspire", "geospatial"]
 categories = ["science::geo", "parser-implementations"]
 

@@ -1,0 +1,36 @@
+[workspace]
+
+[package]
+name = "corexml-benchmarks"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Reproducible performance, PubMed, cryptography (classical & post-quantum), and companion benchmarks for corexml-rs"
+
+[dependencies]
+aws-lc-rs = { version = "1.20", default-features = false, features = ["alloc", "prebuilt-nasm"] }
+corexml-c14n = { path = "../crates/corexml-c14n" }
+corexml-compression = { path = "../crates/corexml-compression" }
+corexml-core = { path = "../crates/corexml-core" }
+corexml-crypto = { path = "../crates/corexml-crypto", features = ["post-quantum"] }
+corexml-dom = { path = "../crates/corexml-dom" }
+corexml-gml = { path = "../crates/corexml-gml" }
+corexml-iso20022 = { path = "../crates/corexml-iso20022" }
+corexml-json = { path = "../crates/corexml-json" }
+corexml-relaxng = { path = "../crates/corexml-relaxng" }
+corexml-schema = { path = "../crates/corexml-schema" }
+corexml-schematron = { path = "../crates/corexml-schematron" }
+corexml-serde = { path = "../crates/corexml-serde", features = ["derive"] }
+corexml-svg-sanitizer = { path = "../crates/corexml-svg-sanitizer" }
+corexml-trivia = { path = "../crates/corexml-trivia" }
+corexml-xpath = { path = "../crates/corexml-xpath" }
+corexml-xpath2 = { path = "../crates/corexml-xpath2" }
+corexml-zip = { path = "../crates/corexml-zip" }
+memchr = "2.8"
+rayon = "1"
+serde = { version = "1", features = ["derive"] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1

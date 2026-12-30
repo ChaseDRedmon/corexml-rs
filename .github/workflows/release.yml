@@ -1,4 +1,4 @@
-name: Release (crates.io Trusted Publishing)
+name: Release (crates.io Trusted Publishing & Provenance)
 
 # Manual trigger only while the repository is private.
 # Keep dry_run = true until ready to publish 0.1.0 to crates.io.
@@ -15,20 +15,34 @@ on:
         required: false
         default: "25"
         type: string
+      create_github_release:
+        description: "Create a draft GitHub Release with Tier-0 .crate tarballs and SHA256SUMS.txt (only when dry_run = false)"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
-  id-token: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
   pre-release-verify:
-    name: Pre-Release Quality, Lint & Corpus-Exclusion Gates
+    name: Pre-Release Quality, Lint, Provenance & Corpus-Exclusion Gates
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -42,28 +56,40 @@ jobs:
           cargo run -p corexml-lint -- --deny-warnings crates/
           cargo doc --workspace --no-deps
           cargo test --workspace
-      - name: Verify zero W3C corpus leakage across all 52 publishable crates
+      - name: Verify repository hygiene, crate READMEs & zero corpus/asset leakage
+        run: python3 -I -B tools/verify-repo.py --check-packages
+      - name: Package Tier 0 tarballs & compute SHA256SUMS.txt
         shell: bash
         run: |
           set -euo pipefail
-          for dir in crates/*; do
-            name="$(basename "$dir")"
-            if [ "$name" = "corexml-fuzz" ]; then
-              continue
-            fi
-            files="$(cargo package --list -p "$name")"
-            if echo "$files" | grep -Eq 'w3c_20130923|(^|/)corpus/'; then
-              echo "ERROR: $name tarball leaks conformance corpus files"
-              exit 1
-            fi
-          done
+          cargo package -p corexml-core -p corexml-derive -p corexml-lint
+          mkdir -p artifacts/release
+          cp target/package/*.crate artifacts/release/
+          (cd artifacts/release && sha256sum *.crate > SHA256SUMS.txt)
+          cat artifacts/release/SHA256SUMS.txt
+      - name: Generate SLSA build provenance attestations (when live)
+        if: ${{ inputs.dry_run == false }}
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: "artifacts/release/*.crate"
+      - name: Upload release verification artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: corexml-rs-tier0-crates
+          path: artifacts/release/
+          retention-days: 14
 
   publish-crates-io:
     name: Publish 52 Crates in Topological Order (Tier 0–6)
     needs: pre-release-verify
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Authenticate with crates.io Trusted Publishing (OIDC)
@@ -114,3 +140,29 @@ jobs:
             fi
           done
           echo "LIVE_RELEASE_ALL_52_CRATES_OK"
+
+  draft-github-release:
+    name: Create Draft GitHub Release (Optional)
+    needs: [pre-release-verify, publish-crates-io]
+    if: ${{ inputs.dry_run == false && inputs.create_github_release == true }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: corexml-rs-tier0-crates
+          path: artifacts/release
+      - name: Create draft GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          ver="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')"
+          gh release create "v${ver}" artifacts/release/* \
+            --draft \
+            --title "corexml-rs v${ver}" \
+            --notes "See CHANGELOG.md for release notes. All 52 crates published to crates.io via OIDC Trusted Publishing."

@@ -1,12 +1,12 @@
 [package]
 name = "corexml-einvoicing"
-description = "Zero-unsafe EN 16931, Peppol BIS Billing 3.0, XRechnung 3.0/3.0.2, Factur-X CII D22B, and FatturaPA v1.2.2 e-invoicing validator over schema, schematron, xpath2, xades, and asic"
+description = "[Domain Companion] Zero-unsafe EN 16931, Peppol BIS Billing 3.0, XRechnung 3.0/3.0.2, Factur-X CII D22B, and FatturaPA v1.2.2 e-invoicing validator over schema, schematron, xpath2, xades, and asic"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-readme = "../../README.md"
+readme = "README.md"
 keywords = ["xml", "einvoicing", "en16931", "peppol", "xrechnung"]
 categories = ["finance", "parser-implementations"]
 

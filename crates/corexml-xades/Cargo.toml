@@ -5,8 +5,8 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Offline-first ETSI EN 319 132-1 V1.3.1 XAdES Baseline (B-B, B-T, B-LT, B-LTA) signing and verification backed by aws-lc-rs"
-readme = "../../README.md"
+description = "[Preview Companion] Offline-first ETSI EN 319 132-1 V1.3.1 XAdES Baseline (B-B, B-T, B-LT, B-LTA) signing and verification backed by aws-lc-rs"
+readme = "README.md"
 keywords = ["xml", "xades", "xmldsig", "etsi", "cryptography"]
 categories = ["cryptography"]
 

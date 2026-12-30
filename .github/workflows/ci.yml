@@ -15,19 +15,29 @@ on:
   # pull_request:
   #   branches: [main]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: "-D warnings"
 
 jobs:
   workspace-sanity:
-    name: Workspace Sanity, Format & Zero-Unsafe
+    name: Workspace Sanity, Format, Lint, Rustdoc & Zero-Unsafe
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
       - name: Check formatting
         run: cargo fmt --all --check
       - name: Run clippy
@@ -58,6 +68,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Run workspace tests
@@ -76,29 +88,70 @@ jobs:
             -p corexml-soap \
             --features post-quantum
 
+  samples-and-benchmarks:
+    name: Runnable Samples & Benchmark Verification
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Lint and run all 6 samples
+        working-directory: samples
+        run: |
+          cargo fmt --all --check
+          cargo clippy --workspace --all-targets -- -D warnings
+          for bin in \
+            corexml-basic-derive \
+            corexml-streaming \
+            corexml-axum-http \
+            corexml-soap-ws-security \
+            corexml-crypto-and-verticals \
+            corexml-validation; do
+            cargo run --release -p "$bin"
+          done
+      - name: Lint and verify benchmark harness correctness
+        working-directory: benchmarks
+        run: |
+          cargo clippy --all-targets -- -D warnings
+          cargo run --release -- verify
+
+  cross-platform-sanity:
+    name: Cross-Platform Core Sanity (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run core crate tests on ${{ matrix.os }}
+        run: |
+          cargo test \
+            -p corexml-core \
+            -p corexml-dom \
+            -p corexml-c14n \
+            -p corexml-serde \
+            -p corexml-crypto
+
   package-hygiene:
     name: Package Hygiene & Corpus Exclusion
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Verify all 52 publishable crate manifests exclude W3C corpus files
-        shell: bash
-        run: |
-          set -euo pipefail
-          for dir in crates/*; do
-            name="$(basename "$dir")"
-            if [ "$name" = "corexml-fuzz" ]; then
-              continue
-            fi
-            files="$(cargo package --list --allow-dirty -p "$name")"
-            if echo "$files" | grep -Eq 'w3c_20130923|(^|/)corpus/'; then
-              echo "ERROR: $name tarball leaks conformance corpus files:"
-              echo "$files" | grep -E 'w3c_20130923|(^|/)corpus/'
-              exit 1
-            fi
-          done
+      - name: Run repository hygiene, links, README & package exclusion checks
+        run: python3 -I -B tools/verify-repo.py --check-packages
       - name: Full package verification on leaf crates
         run: |
           cargo package --allow-dirty -p corexml-core
@@ -110,6 +163,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - uses: EmbarkStudios/cargo-deny-action@v2
       - uses: rustsec/audit-check@v2.0.0
@@ -128,6 +183,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Install FIPS build prerequisites (cmake, go)
@@ -141,6 +198,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Fetch W3C 20130923 archive ephemerally

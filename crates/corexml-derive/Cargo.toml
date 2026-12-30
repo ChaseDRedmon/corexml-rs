@@ -5,8 +5,8 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Zero-reflection proc-macro derives for CoreXml Rust serialization and deserialization"
-readme = "../../README.md"
+description = "[Core Tier] Zero-reflection proc-macro derives for CoreXml Rust serialization and deserialization"
+readme = "README.md"
 keywords = ["xml", "derive", "proc-macro", "serialization", "corexml"]
 categories = ["development-tools::procedural-macro-helpers", "encoding"]
 

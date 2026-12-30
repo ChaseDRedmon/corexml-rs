@@ -5,8 +5,8 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Streaming UTF-8 Exclusive C14N 1.0 and Inclusive C14N 1.0/1.1 canonicalization options and engine"
-readme = "../../README.md"
+description = "[Core Tier] Streaming UTF-8 Exclusive C14N 1.0 and Inclusive C14N 1.0/1.1 canonicalization options and engine"
+readme = "README.md"
 keywords = ["xml", "c14n", "canonicalization", "xmldsig", "security"]
 categories = ["encoding", "cryptography"]
 

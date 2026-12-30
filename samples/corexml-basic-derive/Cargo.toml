@@ -1,0 +1,10 @@
+[package]
+name = "corexml-basic-derive"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+corexml-core = { path = "../../crates/corexml-core" }
+corexml-dom = { path = "../../crates/corexml-dom" }
+corexml-serde = { path = "../../crates/corexml-serde", features = ["derive"] }

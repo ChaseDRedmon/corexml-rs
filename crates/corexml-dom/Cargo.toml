@@ -5,8 +5,8 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Read-only flat preorder row-arena XML document model with strict xml:id and duplicate-ID enforcement"
-readme = "../../README.md"
+description = "[Core Tier] Read-only flat preorder row-arena XML document model with strict xml:id and duplicate-ID enforcement"
+readme = "README.md"
 keywords = ["xml", "dom", "security", "zeroize", "hipaa"]
 categories = ["data-structures", "parser-implementations"]
 

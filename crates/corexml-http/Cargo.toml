@@ -5,8 +5,8 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Bounded, zero-unsafe streaming HTTP/http-body/reqwest XML & MTOM/XOP adapters with RFC 7303 encoding checks, encrypted disk spooling, and ScrubbedBuf"
-readme = "../../README.md"
+description = "[Core Tier] Bounded, zero-unsafe streaming HTTP/http-body/reqwest XML & MTOM/XOP adapters with RFC 7303 encoding checks, encrypted disk spooling, and ScrubbedBuf"
+readme = "README.md"
 keywords = ["xml", "http", "mtom", "xop", "reqwest"]
 categories = ["network-programming", "web-programming::http-client"]
 

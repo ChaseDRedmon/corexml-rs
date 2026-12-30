@@ -1,12 +1,12 @@
 [package]
 name = "corexml-gml"
-description = "Zero-unsafe streaming GML 3.1/3.2/3.3 coordinate parser, bounded gml:id/xlink:href reference resolver, and CityGML/OWS bindings"
+description = "[Domain Companion] Zero-unsafe streaming GML 3.1/3.2/3.3 coordinate parser, bounded gml:id/xlink:href reference resolver, and CityGML/OWS bindings"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-readme = "../../README.md"
+readme = "README.md"
 keywords = ["xml", "gml", "citygml", "ows", "geospatial"]
 categories = ["science::geo", "parser-implementations"]
 

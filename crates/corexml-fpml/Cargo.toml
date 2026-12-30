@@ -1,12 +1,12 @@
 [package]
 name = "corexml-fpml"
-description = "Zero-unsafe FpML 5.13/5.14 derivatives XML messaging reader, bounded id/href reference graph validator, XPath 2.0 rule packs, and offline catalog XSD validation"
+description = "[Domain Companion] Zero-unsafe FpML 5.13/5.14 derivatives XML messaging reader, bounded id/href reference graph validator, XPath 2.0 rule packs, and offline catalog XSD validation"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-readme = "../../README.md"
+readme = "README.md"
 keywords = ["xml", "fpml", "derivatives", "finance", "validation"]
 categories = ["finance", "parser-implementations"]
 

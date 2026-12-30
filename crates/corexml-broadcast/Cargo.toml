@@ -1,12 +1,12 @@
 [package]
 name = "corexml-broadcast"
-description = "Zero-unsafe streaming UTF-8 codecs for EBUCore v1.10, SMPTE ST 2021-4 BXF, and SCTE 224 (ESNI)"
+description = "[Domain Companion] Zero-unsafe streaming UTF-8 codecs for EBUCore v1.10, SMPTE ST 2021-4 BXF, and SCTE 224 (ESNI)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-readme = "../../README.md"
+readme = "README.md"
 keywords = ["xml", "broadcast", "ebucore", "bxf", "scte224"]
 categories = ["multimedia", "encoding"]
 

@@ -1,12 +1,12 @@
 [package]
 name = "corexml-s1000d"
-description = "Air-gapped zero-unsafe S1000D (Issues 4.1-6.0) DMC/PMC/ICN parser, applicability evaluator, layered BREX validator, and CSDB ZIP/directory reader"
+description = "[Domain Companion] Air-gapped zero-unsafe S1000D (Issues 4.1-6.0) DMC/PMC/ICN parser, applicability evaluator, layered BREX validator, and CSDB ZIP/directory reader"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-readme = "../../README.md"
+readme = "README.md"
 keywords = ["xml", "s1000d", "brex", "csdb", "aerospace"]
 categories = ["aerospace", "parser-implementations"]
 

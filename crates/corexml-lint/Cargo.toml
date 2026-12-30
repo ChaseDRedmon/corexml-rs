@@ -5,8 +5,8 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Consumer security policy AST linter (cargo-corexml-audit) with 34 CXML1001-CXML9009 rules, safe --fix autofixes, and SARIF 2.1.0 output"
-readme = "../../README.md"
+description = "[Core Tier] Consumer security policy AST linter (cargo-corexml-audit) with 34 CXML1001-CXML9009 rules, safe --fix autofixes, and SARIF 2.1.0 output"
+readme = "README.md"
 keywords = ["xml", "lint", "security", "audit", "corexml"]
 categories = ["development-tools", "command-line-utilities"]
 

@@ -1,0 +1,10 @@
+[workspace]
+resolver = "3"
+members = [
+    "corexml-basic-derive",
+    "corexml-streaming",
+    "corexml-axum-http",
+    "corexml-soap-ws-security",
+    "corexml-crypto-and-verticals",
+    "corexml-validation",
+]

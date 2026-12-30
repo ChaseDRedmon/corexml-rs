@@ -1,12 +1,12 @@
 [package]
 name = "corexml-iso20022"
-description = "Zero-unsafe, offline ISO 20022 Business Message envelope validator, dual-reference XMLDSig signer/verifier, HMAC LAU authenticator, and catalog-backed XSD compiler"
+description = "[Domain Companion] Zero-unsafe, offline ISO 20022 Business Message envelope validator, dual-reference XMLDSig signer/verifier, HMAC LAU authenticator, and catalog-backed XSD compiler"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-readme = "../../README.md"
+readme = "README.md"
 keywords = ["xml", "iso20022", "payments", "xmldsig", "finance"]
 categories = ["finance", "cryptography"]
 

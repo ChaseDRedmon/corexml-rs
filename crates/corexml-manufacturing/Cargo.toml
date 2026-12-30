@@ -1,12 +1,12 @@
 [package]
 name = "corexml-manufacturing"
-description = "Zero-unsafe streaming STEP-XML AP242 (.stpx/.stpxz spill-backed graph), IPC-2581 Rev B/C, and QIF 3.0 readers with exact 28-digit decimal precision"
+description = "[Domain Companion] Zero-unsafe streaming STEP-XML AP242 (.stpx/.stpxz spill-backed graph), IPC-2581 Rev B/C, and QIF 3.0 readers with exact 28-digit decimal precision"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-readme = "../../README.md"
+readme = "README.md"
 keywords = ["xml", "step", "ap242", "ipc2581", "qif"]
 categories = ["parser-implementations", "encoding"]
 

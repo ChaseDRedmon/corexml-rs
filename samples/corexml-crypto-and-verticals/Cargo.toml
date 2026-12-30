@@ -1,0 +1,13 @@
+[package]
+name = "corexml-crypto-and-verticals"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+aws-lc-rs = { version = "1.20", default-features = false, features = ["alloc", "prebuilt-nasm"] }
+corexml-c14n = { path = "../../crates/corexml-c14n" }
+corexml-crypto = { path = "../../crates/corexml-crypto" }
+corexml-iso20022 = { path = "../../crates/corexml-iso20022" }
+corexml-json = { path = "../../crates/corexml-json" }
+corexml-saml2 = { path = "../../crates/corexml-saml2" }

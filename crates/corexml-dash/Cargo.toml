@@ -1,12 +1,12 @@
 [package]
 name = "corexml-dash"
-description = "Zero-unsafe UTF-8 MPEG-DASH MPD reader/writer, exact rational i128 ISO 8601 duration, bounded SegmentTimeline expander, MPD patcher, and SSRF-safe XLink policy"
+description = "[Domain Companion] Zero-unsafe UTF-8 MPEG-DASH MPD reader/writer, exact rational i128 ISO 8601 duration, bounded SegmentTimeline expander, MPD patcher, and SSRF-safe XLink policy"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-readme = "../../README.md"
+readme = "README.md"
 keywords = ["xml", "mpeg-dash", "mpd", "streaming", "media"]
 categories = ["multimedia", "parser-implementations"]
 

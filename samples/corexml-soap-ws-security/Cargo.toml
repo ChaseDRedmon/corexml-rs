@@ -1,0 +1,9 @@
+[package]
+name = "corexml-soap-ws-security"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+corexml-crypto = { path = "../../crates/corexml-crypto" }
+corexml-soap = { path = "../../crates/corexml-soap" }

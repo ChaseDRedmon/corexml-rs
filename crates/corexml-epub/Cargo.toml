@@ -1,12 +1,12 @@
 [package]
 name = "corexml-epub"
-description = "Zero-unsafe EPUB 3.3 OCF container reader, validator, Accessibility 1.1/EAA reporter, and non-cryptographic font de-obfuscation helper"
+description = "[Domain Companion] Zero-unsafe EPUB 3.3 OCF container reader, validator, Accessibility 1.1/EAA reporter, and non-cryptographic font de-obfuscation helper"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-readme = "../../README.md"
+readme = "README.md"
 keywords = ["xml", "epub", "ocf", "ebook", "accessibility"]
 categories = ["text-processing", "parser-implementations"]
 

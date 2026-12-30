@@ -5,8 +5,8 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Bounded, zero-unsafe typed XML serialization, derive traits, and serde bridge backed by corexml-core"
-readme = "../../README.md"
+description = "[Core Tier] Bounded, zero-unsafe typed XML serialization, derive traits, and serde bridge backed by corexml-core"
+readme = "README.md"
 keywords = ["xml", "serde", "serialization", "deserialization", "security"]
 categories = ["encoding", "parser-implementations"]
 

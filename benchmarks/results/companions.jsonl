@@ -1,0 +1,14 @@
+{"lang":"rust","engine":"corexml-rs","crate":"corexml-xpath","workload":"xpath1_sum_500","payload_bytes":28301,"min_us":37.88,"median_us":38.02,"p95_us":42.55,"ops_per_s":26299.2}
+{"lang":"rust","engine":"corexml-rs","crate":"corexml-xpath2","workload":"xpath2_count_500","payload_bytes":28301,"min_us":143.55,"median_us":146.27,"p95_us":152.65,"ops_per_s":6836.4}
+{"lang":"rust","engine":"corexml-rs","crate":"corexml-schema","workload":"xsd10_validate_500","payload_bytes":28301,"min_us":789.78,"median_us":798.38,"p95_us":839.67,"ops_per_s":1252.5}
+{"lang":"rust","engine":"corexml-rs","crate":"corexml-schematron","workload":"schematron_500","payload_bytes":28301,"min_us":419.40,"median_us":423.50,"p95_us":428.24,"ops_per_s":2361.3}
+{"lang":"rust","engine":"corexml-rs","crate":"corexml-relaxng","workload":"rnc_validate_500","payload_bytes":28301,"min_us":594.68,"median_us":603.52,"p95_us":613.87,"ops_per_s":1657.0}
+{"lang":"rust","engine":"corexml-rs","crate":"corexml-json","workload":"fhir_r4_xml_to_json","payload_bytes":327,"min_us":4.91,"median_us":5.07,"p95_us":5.25,"ops_per_s":197238.7}
+{"lang":"rust","engine":"corexml-rs","crate":"corexml-json","workload":"fhir_r4_json_to_xml","payload_bytes":244,"min_us":3.98,"median_us":4.11,"p95_us":4.25,"ops_per_s":243309.0}
+{"lang":"rust","engine":"corexml-rs","crate":"corexml-svg-sanitizer","workload":"svg_sanitize","payload_bytes":210,"min_us":3.79,"median_us":3.91,"p95_us":4.02,"ops_per_s":255754.5}
+{"lang":"rust","engine":"corexml-rs","crate":"corexml-trivia","workload":"minimal_diff_patch","payload_bytes":204,"min_us":1.58,"median_us":1.68,"p95_us":1.73,"ops_per_s":595238.1}
+{"lang":"rust","engine":"corexml-rs","crate":"corexml-compression","workload":"zstd_compress_orders","payload_bytes":28301,"min_us":31.36,"median_us":33.21,"p95_us":36.32,"ops_per_s":30107.8}
+{"lang":"rust","engine":"corexml-rs","crate":"corexml-compression","workload":"zstd_decompress_orders","payload_bytes":962,"min_us":14.76,"median_us":14.85,"p95_us":14.95,"ops_per_s":67319.7}
+{"lang":"rust","engine":"corexml-rs","crate":"corexml-zip","workload":"zip_write_read_orders","payload_bytes":28301,"min_us":407.15,"median_us":410.58,"p95_us":417.88,"ops_per_s":2435.6}
+{"lang":"rust","engine":"corexml-rs","crate":"corexml-gml","workload":"gml_stream_10k_points","payload_bytes":170119,"min_us":598.36,"median_us":608.45,"p95_us":633.70,"ops_per_s":1643.5}
+{"lang":"rust","engine":"corexml-rs","crate":"corexml-iso20022","workload":"envelope_validate_and_lau","payload_bytes":790,"min_us":12.38,"median_us":12.75,"p95_us":15.68,"ops_per_s":78462.1}

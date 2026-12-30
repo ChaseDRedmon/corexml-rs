@@ -1,12 +1,12 @@
 [package]
 name = "corexml-gpx"
-description = "Zero-unsafe streaming GPX 1.1 reader and writer with strict coordinate bounds and extension namespace preservation"
+description = "[Domain Companion] Zero-unsafe streaming GPX 1.1 reader and writer with strict coordinate bounds and extension namespace preservation"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-readme = "../../README.md"
+readme = "README.md"
 keywords = ["xml", "gpx", "gps", "geospatial", "gis"]
 categories = ["science::geo", "encoding"]
 

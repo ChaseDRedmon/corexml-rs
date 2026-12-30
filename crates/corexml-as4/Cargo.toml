@@ -5,8 +5,8 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Bounded OASIS ebMS 3.0 / eDelivery AS4 (1.15 & 2.0) messaging, GZip framing, detached AEAD payloads, and NRR receipt builder/validator"
-readme = "../../README.md"
+description = "[Preview Companion] Bounded OASIS ebMS 3.0 / eDelivery AS4 (1.15 & 2.0) messaging, GZip framing, detached AEAD payloads, and NRR receipt builder/validator"
+readme = "README.md"
 keywords = ["xml", "as4", "ebms3", "soap", "edelivery"]
 categories = ["network-programming", "cryptography"]
 

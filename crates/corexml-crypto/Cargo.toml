@@ -5,8 +5,8 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Fail-closed XMLDSig 1.1 limits, privacy-safe security errors, algorithm tiers, and aws-lc-rs FIPS support"
-readme = "../../README.md"
+description = "[Core Tier] Fail-closed XMLDSig 1.1 limits, privacy-safe security errors, algorithm tiers, and aws-lc-rs FIPS support"
+readme = "README.md"
 keywords = ["xml", "xmldsig", "cryptography", "fips", "security"]
 categories = ["cryptography"]
 

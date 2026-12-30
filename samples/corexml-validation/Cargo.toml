@@ -1,0 +1,15 @@
+[package]
+name = "corexml-validation"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+corexml-dom = { path = "../../crates/corexml-dom" }
+corexml-relaxng = { path = "../../crates/corexml-relaxng" }
+corexml-schema = { path = "../../crates/corexml-schema" }
+corexml-schematron = { path = "../../crates/corexml-schematron" }
+corexml-svg-sanitizer = { path = "../../crates/corexml-svg-sanitizer" }
+corexml-trivia = { path = "../../crates/corexml-trivia" }
+corexml-xpath = { path = "../../crates/corexml-xpath" }
+corexml-xpath2 = { path = "../../crates/corexml-xpath2" }

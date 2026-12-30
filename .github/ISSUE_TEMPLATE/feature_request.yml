@@ -1,0 +1,33 @@
+name: Feature Request
+description: Propose a new feature, API, or performance improvement
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / Use Case
+      description: What scenario are you trying to solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed API or Behavior
+      description: Sketch the desired Rust API shape, XML wire format, or behavior.
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Core Reader / Writer / DOM
+        - Derive / Serde Serialization
+        - C14N / XMLDSig / XMLEnc / Post-Quantum
+        - Query / Schema / Schematron / RELAX NG / DTD
+        - HTTP / Axum / SOAP / SAML / AS4 / WSDL
+        - Containers / Compression / SVG / Trivia / Linking
+        - Industry Verticals
+        - Linter / Benchmarks / Fuzzing / Tooling
+    validations:
+      required: true

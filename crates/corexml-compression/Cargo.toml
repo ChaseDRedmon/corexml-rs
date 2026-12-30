@@ -5,8 +5,8 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Bounded, zero-unsafe streaming Zstandard XML framing, RFC 9842 HTTP dcz dictionaries, and precompressed XML directory store"
-readme = "../../README.md"
+description = "[Preview Companion] Bounded, zero-unsafe streaming Zstandard XML framing, RFC 9842 HTTP dcz dictionaries, and precompressed XML directory store"
+readme = "README.md"
 keywords = ["xml", "zstd", "compression", "rfc8878", "rfc9842"]
 categories = ["compression", "encoding"]
 

@@ -5,8 +5,8 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Bounded, zero-unsafe offline WSDL 1.1 and WSDL 2.0 parser with catalog-jailed imports, XSD compilation, and Rust stub codegen"
-readme = "../../README.md"
+description = "[Preview Companion] Bounded, zero-unsafe offline WSDL 1.1 and WSDL 2.0 parser with catalog-jailed imports, XSD compilation, and Rust stub codegen"
+readme = "README.md"
 keywords = ["xml", "wsdl", "soap", "xsd", "codegen"]
 categories = ["network-programming", "parser-implementations"]
 

@@ -1,12 +1,12 @@
 [package]
 name = "corexml-imf"
-description = "Zero-unsafe SMPTE IMF package reader (VOLINDEX, ASSETMAP, PKL, CPL, OPL), canonical root/symlink confinement, O(1)-heap streaming MXF fixity verifier, and ST 430-2 RSA-SHA256+ trust policy"
+description = "[Domain Companion] Zero-unsafe SMPTE IMF package reader (VOLINDEX, ASSETMAP, PKL, CPL, OPL), canonical root/symlink confinement, O(1)-heap streaming MXF fixity verifier, and ST 430-2 RSA-SHA256+ trust policy"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-readme = "../../README.md"
+readme = "README.md"
 keywords = ["xml", "smpte", "imf", "mxf", "media"]
 categories = ["multimedia", "cryptography"]
 

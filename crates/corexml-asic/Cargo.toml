@@ -5,8 +5,8 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Offline-first, zero-unsafe ETSI EN 319 162-1 ASiC-S and ASiC-E signed container writer and verifier over corexml-zip and corexml-xades"
-readme = "../../README.md"
+description = "[Preview Companion] Offline-first, zero-unsafe ETSI EN 319 162-1 ASiC-S and ASiC-E signed container writer and verifier over corexml-zip and corexml-xades"
+readme = "README.md"
 keywords = ["xml", "asic", "xades", "etsi", "signature"]
 categories = ["cryptography", "compression"]
 

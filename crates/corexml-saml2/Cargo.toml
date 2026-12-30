@@ -5,8 +5,8 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Standalone zero-unsafe OASIS SAML 2.0 WebSSO, HTTP-Redirect/POST bindings, metadata, and EncryptedAssertion built on corexml-crypto"
-readme = "../../README.md"
+description = "[Preview Companion] Standalone zero-unsafe OASIS SAML 2.0 WebSSO, HTTP-Redirect/POST bindings, metadata, and EncryptedAssertion built on corexml-crypto"
+readme = "README.md"
 keywords = ["xml", "saml2", "sso", "security", "cryptography"]
 categories = ["authentication", "cryptography"]
 

@@ -5,8 +5,8 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Bounded, zero-unsafe pure-Rust ZIP and ECMA-376 OPC/OOXML/OCF/KMZ reader and writer with span-disjointness and bomb defenses"
-readme = "../../README.md"
+description = "[Preview Companion] Bounded, zero-unsafe pure-Rust ZIP and ECMA-376 OPC/OOXML/OCF/KMZ reader and writer with span-disjointness and bomb defenses"
+readme = "README.md"
 keywords = ["xml", "zip", "opc", "ooxml", "security"]
 categories = ["compression", "parser-implementations"]
 

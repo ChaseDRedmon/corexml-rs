@@ -5,8 +5,8 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Zero-unsafe Axum/Tower streaming XML extractors, RFC 9457 ProblemXml responses, and FHIR R4 Directory XML<->JSON bridge"
-readme = "../../README.md"
+description = "[Core Tier] Zero-unsafe Axum/Tower streaming XML extractors, RFC 9457 ProblemXml responses, and FHIR R4 Directory XML<->JSON bridge"
+readme = "README.md"
 keywords = ["xml", "axum", "tower", "fhir", "rfc9457"]
 categories = ["web-programming::http-server", "encoding"]
 

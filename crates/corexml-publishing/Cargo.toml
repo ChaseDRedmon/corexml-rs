@@ -1,12 +1,12 @@
 [package]
 name = "corexml-publishing"
-description = "Zero-unsafe streaming ONIX 3.0/3.1, DITA 1.3/2.0 map/conref/DITAVAL, DocBook 5.1/5.2 assembly/RELAX NG, and JATS/BITS/Crossref/DataCite profile helpers"
+description = "[Domain Companion] Zero-unsafe streaming ONIX 3.0/3.1, DITA 1.3/2.0 map/conref/DITAVAL, DocBook 5.1/5.2 assembly/RELAX NG, and JATS/BITS/Crossref/DataCite profile helpers"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-readme = "../../README.md"
+readme = "README.md"
 keywords = ["xml", "onix", "dita", "docbook", "jats"]
 categories = ["text-processing", "parser-implementations"]
 

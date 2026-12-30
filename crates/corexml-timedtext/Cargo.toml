@@ -1,12 +1,12 @@
 [package]
 name = "corexml-timedtext"
-description = "Zero-unsafe streaming TTML parser, exact rational i128 timecode arithmetic, IMSC 1.1/1.2 and EBU-TT-D validators, and bounded SMPTE-TT image reader"
+description = "[Domain Companion] Zero-unsafe streaming TTML parser, exact rational i128 timecode arithmetic, IMSC 1.1/1.2 and EBU-TT-D validators, and bounded SMPTE-TT image reader"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-readme = "../../README.md"
+readme = "README.md"
 keywords = ["xml", "ttml", "imsc", "captions", "subtitles"]
 categories = ["multimedia", "parser-implementations"]
 

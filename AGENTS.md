@@ -1,0 +1,28 @@
+# corexml-rs Engineering Instructions
+
+- Read [docs/FEATURES.md](docs/FEATURES.md), [docs/CONFORMANCE.md](docs/CONFORMANCE.md), [docs/BENCHMARKS.md](docs/BENCHMARKS.md), [docs/ENGINEERING.md](docs/ENGINEERING.md), and [CONTRIBUTING.md](CONTRIBUTING.md). GitHub issues and milestones are the authoritative task tracker.
+- **Core architecture & memory-safety invariants:**
+  - Every crate in `crates/` MUST declare `#![forbid(unsafe_code)]` and inherit `[lints] workspace = true` (`unsafe_code = "forbid"`, `unwrap_used`, `expect_used`, `panic`, `indexing_slicing`, `todo`, `dbg_macro`, `disallowed_methods`, `disallowed_types = "deny"`).
+  - Never bypass `clippy.toml` (`Vec::clear`, `String::clear`, `String::from_utf8_lossy`, `from_utf8_unchecked`, `mem::transmute`) — scrub reusable scratch, payload, and cryptographic buffers via `ScrubbedBuf`, `ScrubbedString`, or `zeroize::Zeroizing` (NIST SP 800-53 SC-4).
+  - Preserve zero third-party XML or OpenSSL dependencies across the normal dependency graph (`deny.toml` bans `openssl`, `openssl-sys`, `native-tls`, `quick-xml`, `uppsala`, `bergshamra`). All cryptography delegates exclusively to `aws-lc-rs` (with optional `fips` and `post-quantum` features) and `rustls`.
+  - Keep `benchmarks/` and `samples/` excluded from the root `[workspace]` so benchmark/example dependencies never pollute published crates or root `Cargo.lock`.
+  - Preserve fail-closed defaults everywhere (`allow_dtd = false`, bounded depth/size/attribute/namespace/entity quotas, strict UTF-8/BOM validation, constant privacy-safe error messages with zero PHI/key leakage).
+- **Package & README hygiene:**
+  - All 52 publishable crates under `crates/` (everything except `corexml-fuzz`, which is `publish = false`) carry their own `crates/<crate>/README.md` with a Package Tier header and **zero relative Markdown links** (use full `https://github.com/ChaseDRedmon/corexml-rs/blob/main/...` URLs so crates.io renders every link cleanly).
+  - Root `TRIBUTES.md`, `assets/icon.png`, `benchmarks/`, `samples/`, `tools/`, and `docs/` are repository-only assets and must never leak into published `.crate` tarballs.
+- **W3C conformance & benchmark corpora (never redistributed):**
+  - Never commit, embed (`include_bytes!`/`include_str!`), or package W3C 20130923 XML Conformance Test Suite files, NIH PubMed XML baselines, or restricted industry schemas.
+  - Local W3C runs point `COREXML_W3C_CORPUS_ROOT` at a gitignored `corpus/w3c-20130923/xmlconf` checkout; CI fetches ephemerally on `workflow_dispatch` and discards in `if: always()`.
+  - Verify `cargo package --list --allow-dirty` across all 52 publishable crates shows zero `w3c_20130923` or `corpus/` entries.
+- **Verification matrix (before claiming done):**
+  - `cargo fmt --all --check`
+  - `cargo clippy --workspace --all-targets -- -D warnings`
+  - `cargo run -p corexml-lint -- --deny-warnings crates/`
+  - `RUSTDOCFLAGS="--cfg docsrs -D warnings" cargo doc --workspace --no-deps`
+  - `cargo test --workspace`
+  - `samples/` clippy + execute all 6 samples; `benchmarks/` clippy + `verify`
+  - `./tools/diff-oracle/run-diff.sh` (when C# `CoreXml` assemblies are present locally)
+  - `python3 -I -B tools/verify-repo.py`
+- **Hygiene & safety:**
+  - Never inspect secrets, credentials, or unrelated host paths; never commit, push, publish crates, cut releases, or modify GitHub issues/milestones without explicit user approval.
+  - Avoid claiming formal HIPAA/HITRUST/FIPS certification or blanket compatibility beyond documented tested profiles.

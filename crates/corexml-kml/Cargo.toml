@@ -1,12 +1,12 @@
 [package]
 name = "corexml-kml"
-description = "Zero-unsafe KML 2.2/2.3 (gx: extensions) and KMZ reader/writer with deny-by-default NetworkLink SSRF policy"
+description = "[Domain Companion] Zero-unsafe KML 2.2/2.3 (gx: extensions) and KMZ reader/writer with deny-by-default NetworkLink SSRF policy"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-readme = "../../README.md"
+readme = "README.md"
 keywords = ["xml", "kml", "kmz", "geospatial", "gis"]
 categories = ["science::geo", "encoding"]
 

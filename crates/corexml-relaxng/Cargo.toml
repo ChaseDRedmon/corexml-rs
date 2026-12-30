@@ -1,12 +1,12 @@
 [package]
 name = "corexml-relaxng"
-description = "Zero-unsafe, streaming ISO/IEC 19757-2 RELAX NG (XML & Compact) validator and Part 4 NVDL dispatcher"
+description = "[Preview Companion] Zero-unsafe, streaming ISO/IEC 19757-2 RELAX NG (XML & Compact) validator and Part 4 NVDL dispatcher"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-readme = "../../README.md"
+readme = "README.md"
 keywords = ["xml", "relaxng", "nvdl", "schema", "validation"]
 categories = ["parser-implementations", "encoding"]
 

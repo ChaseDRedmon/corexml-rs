@@ -5,8 +5,8 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Bounded, zero-unsafe XML<->JSON transcoder with convention, schema, and FHIR R4 Directory profiles"
-readme = "../../README.md"
+description = "[Core Tier] Bounded, zero-unsafe XML<->JSON transcoder with convention, schema, and FHIR R4 Directory profiles"
+readme = "README.md"
 keywords = ["xml", "json", "fhir", "transcoder", "encoding"]
 categories = ["encoding", "parser-implementations"]
 

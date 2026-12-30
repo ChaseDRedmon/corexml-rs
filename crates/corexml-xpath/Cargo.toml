@@ -5,8 +5,8 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Zero-unsafe bounded W3C XPath 1.0 compiler and evaluator over corexml-dom"
-readme = "../../README.md"
+description = "[Preview Companion] Zero-unsafe bounded W3C XPath 1.0 compiler and evaluator over corexml-dom"
+readme = "README.md"
 keywords = ["xml", "xpath", "security", "dom", "query"]
 categories = ["parser-implementations", "encoding"]
 

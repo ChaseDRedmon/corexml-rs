@@ -5,8 +5,8 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Offline directory-jailed OASIS XML Catalogs 1.1 parser and path-confined resolver"
-readme = "../../README.md"
+description = "[Preview Companion] Offline directory-jailed OASIS XML Catalogs 1.1 parser and path-confined resolver"
+readme = "README.md"
 keywords = ["xml", "catalog", "oasis", "security", "resolver"]
 categories = ["parser-implementations", "filesystem"]
 
