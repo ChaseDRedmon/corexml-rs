@@ -344,18 +344,37 @@ impl XdtDimensionValidator {
                             message: "Explicit member is outside the dimension domain.".to_owned(),
                         });
                     }
-                } else if let Some(expected_dom) = &def.typed_domain_element
-                    && member.typed_member_element_name.as_deref()
-                        != Some(expected_dom.local_name.as_str())
-                {
-                    findings.push(XdtValidationFinding {
-                        code: "XDT_INVALID_TYPED_DOMAIN",
-                        context_id: ctx.id.clone(),
-                        fact_name: None,
-                        dimension: Some(member.dimension.clone()),
-                        message: "Typed member wrapper element does not match typedDomainRef."
-                            .to_owned(),
-                    });
+                } else {
+                    let elem_local = member
+                        .typed_member_element_name
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    if elem_local.is_none() {
+                        findings.push(XdtValidationFinding {
+                            code: "XDT_INVALID_TYPED_DOMAIN",
+                            context_id: ctx.id.clone(),
+                            fact_name: None,
+                            dimension: Some(member.dimension.clone()),
+                            message: "Typed member is missing required domain wrapper element."
+                                .to_owned(),
+                        });
+                    } else if let Some(expected_dom) = &def.typed_domain_element {
+                        let local_ok = elem_local == Some(expected_dom.local_name.as_str());
+                        let ns_ok = expected_dom.namespace_uri.is_empty()
+                            || member.typed_member_namespace_uri.as_deref()
+                                == Some(expected_dom.namespace_uri.as_str());
+                        if !local_ok || !ns_ok {
+                            findings.push(XdtValidationFinding {
+                                code: "XDT_INVALID_TYPED_DOMAIN",
+                                context_id: ctx.id.clone(),
+                                fact_name: None,
+                                dimension: Some(member.dimension.clone()),
+                                message: "Typed member wrapper element does not match typedDomainRef name or namespace."
+                                    .to_owned(),
+                            });
+                        }
+                    }
                 }
             }
         }
@@ -368,8 +387,6 @@ impl XdtDimensionValidator {
             let Some(ctx) = instance.contexts.get(ctx_ref) else {
                 continue;
             };
-            let present_dims: HashSet<&XbrlExpandedName> =
-                ctx.all_dimensions().map(|d| &d.dimension).collect();
             let applicable: Vec<&XdtPrimaryItemRule> = schema
                 .primary_item_rules
                 .iter()
@@ -378,53 +395,42 @@ impl XdtDimensionValidator {
             if applicable.is_empty() {
                 continue;
             }
-            for rule in applicable {
-                let hc_dims: HashSet<&XbrlExpandedName> =
-                    rule.hypercube.dimensions.iter().collect();
-                if rule.is_all {
-                    if rule.hypercube.closed {
-                        for d in &present_dims {
-                            if !hc_dims.contains(d) {
-                                findings.push(XdtValidationFinding {
-                                    code: "XDT_CLOSED_HC_EXTRA_DIM",
-                                    context_id: ctx.id.clone(),
-                                    fact_name: Some(fact.name.clone()),
-                                    dimension: Some((*d).clone()),
-                                    message: "Closed hypercube forbids undeclared dimension."
-                                        .to_owned(),
-                                });
-                            }
-                        }
+
+            let all_rules: Vec<&XdtPrimaryItemRule> =
+                applicable.iter().copied().filter(|r| r.is_all).collect();
+            let not_all_rules: Vec<&XdtPrimaryItemRule> =
+                applicable.iter().copied().filter(|r| !r.is_all).collect();
+
+            if !all_rules.is_empty() {
+                let mut best_failure: Option<Vec<XdtValidationFinding>> = None;
+                let mut any_satisfied = false;
+                for rule in all_rules {
+                    let rule_findings = evaluate_hypercube_rule(ctx, fact, rule, schema);
+                    if rule_findings.is_empty() {
+                        any_satisfied = true;
+                        break;
                     }
-                    for req_dim in &rule.hypercube.dimensions {
-                        let has_default = schema
-                            .dimensions
-                            .get(req_dim)
-                            .and_then(|d| d.default_member.as_ref())
-                            .is_some();
-                        if !present_dims.contains(req_dim) && !has_default {
-                            findings.push(XdtValidationFinding {
-                                code: "XDT_MISSING_DIM",
-                                context_id: ctx.id.clone(),
-                                fact_name: Some(fact.name.clone()),
-                                dimension: Some(req_dim.clone()),
-                                message: "Required hypercube dimension missing with no default."
-                                    .to_owned(),
-                            });
-                        }
+                    let replace = best_failure
+                        .as_ref()
+                        .is_none_or(|prev| rule_findings.len() < prev.len());
+                    if replace {
+                        best_failure = Some(rule_findings);
                     }
-                } else {
-                    for d in &present_dims {
-                        if hc_dims.contains(d) {
-                            findings.push(XdtValidationFinding {
-                                code: "XDT_NOT_ALL_FORBIDDEN",
-                                context_id: ctx.id.clone(),
-                                fact_name: Some(fact.name.clone()),
-                                dimension: Some((*d).clone()),
-                                message: "Dimension forbidden by notAll hypercube.".to_owned(),
-                            });
-                        }
-                    }
+                }
+                if !any_satisfied && let Some(best) = best_failure {
+                    findings.extend(best);
+                }
+            }
+
+            for rule in not_all_rules {
+                if evaluate_hypercube_rule(ctx, fact, rule, schema).is_empty() {
+                    findings.push(XdtValidationFinding {
+                        code: "XDT_NOT_ALL_FORBIDDEN",
+                        context_id: ctx.id.clone(),
+                        fact_name: Some(fact.name.clone()),
+                        dimension: rule.hypercube.dimensions.first().cloned(),
+                        message: "Context matches forbidden notAll hypercube.".to_owned(),
+                    });
                 }
             }
         }
@@ -434,4 +440,89 @@ impl XdtDimensionValidator {
             findings,
         }
     }
+}
+
+fn evaluate_hypercube_rule(
+    ctx: &crate::model::XbrlContext,
+    fact: &crate::model::XbrlFact,
+    rule: &XdtPrimaryItemRule,
+    schema: &XdtSchema,
+) -> Vec<XdtValidationFinding> {
+    let mut rule_findings = Vec::new();
+    let is_scenario = rule.context_element.eq_ignore_ascii_case("scenario");
+    let (target_dims, other_dims): (HashSet<&XbrlExpandedName>, HashSet<&XbrlExpandedName>) =
+        if is_scenario {
+            (
+                ctx.scenario_dimensions
+                    .iter()
+                    .map(|d| &d.dimension)
+                    .collect(),
+                ctx.entity
+                    .segment_dimensions
+                    .iter()
+                    .map(|d| &d.dimension)
+                    .collect(),
+            )
+        } else {
+            (
+                ctx.entity
+                    .segment_dimensions
+                    .iter()
+                    .map(|d| &d.dimension)
+                    .collect(),
+                ctx.scenario_dimensions
+                    .iter()
+                    .map(|d| &d.dimension)
+                    .collect(),
+            )
+        };
+    let hc_dims: HashSet<&XbrlExpandedName> = rule.hypercube.dimensions.iter().collect();
+
+    for d in &other_dims {
+        if hc_dims.contains(d) {
+            rule_findings.push(XdtValidationFinding {
+                code: "XDT_WRONG_CONTEXT_ELEMENT",
+                context_id: ctx.id.clone(),
+                fact_name: Some(fact.name.clone()),
+                dimension: Some((*d).clone()),
+                message: format!(
+                    "Dimension appears in wrong context container; hypercube requires '{}'.",
+                    rule.context_element
+                ),
+            });
+        }
+    }
+
+    if rule.hypercube.closed {
+        for d in &target_dims {
+            if !hc_dims.contains(d) {
+                rule_findings.push(XdtValidationFinding {
+                    code: "XDT_CLOSED_HC_EXTRA_DIM",
+                    context_id: ctx.id.clone(),
+                    fact_name: Some(fact.name.clone()),
+                    dimension: Some((*d).clone()),
+                    message: "Closed hypercube forbids undeclared dimension.".to_owned(),
+                });
+            }
+        }
+    }
+
+    for req_dim in &rule.hypercube.dimensions {
+        let has_default = schema
+            .dimensions
+            .get(req_dim)
+            .and_then(|d| d.default_member.as_ref())
+            .is_some();
+        if !target_dims.contains(req_dim) && !has_default && !other_dims.contains(req_dim) {
+            rule_findings.push(XdtValidationFinding {
+                code: "XDT_MISSING_DIM",
+                context_id: ctx.id.clone(),
+                fact_name: Some(fact.name.clone()),
+                dimension: Some(req_dim.clone()),
+                message: "Required hypercube dimension missing with no default.".to_owned(),
+            });
+        }
+    }
+
+    rule_findings
 }

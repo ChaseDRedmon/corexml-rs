@@ -472,7 +472,11 @@ impl<'a> Parser<'a> {
                 && matches!(self.peek_at(1), Some(TokenKind::Ident(s)) if s == "as")
             {
                 self.pos = self.pos.saturating_add(2);
-                let _ty = self.parse_sequence_type()?;
+                let ty = self.parse_sequence_type()?;
+                expr = Expr2::TreatAs {
+                    expr: Box::new(expr),
+                    ty,
+                };
             } else if self.is_kw("cast")
                 && matches!(self.peek_at(1), Some(TokenKind::Ident(s)) if s == "as")
             {

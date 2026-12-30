@@ -2,31 +2,58 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::path::PathBuf;
 use std::sync::Mutex;
 
+use aws_lc_rs::digest::{SHA256, digest as sha256_digest};
 use corexml_crypto::{XmlEncryptionProfile, XmlSecurityLimits, XmlSignatureProfile};
 
+use crate::constants::APPLICATION_GZIP;
 use crate::error::{As4Error, As4FailureKind};
 
-/// Bounded resource limits enforced across AS4 SOAP, MIME, and GZip processing.
+/// OASIS ebMS 3.0 / AS4 Message Exchange Patterns (MEPs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum As4Mep {
+    /// One-Way Push (`oneWay` + Push).
+    OneWayPush,
+    /// One-Way Pull (`oneWay` + Pull).
+    OneWayPull,
+    /// Two-Way Synchronous Push-and-Push.
+    TwoWaySync,
+    /// Two-Way Asynchronous Push-and-Push.
+    TwoWayAsync,
+}
+
+/// Bounded resource limits enforced across AS4 SOAP, MIME, spill storage, and GZip processing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct As4Limits {
     /// Maximum SOAP XML envelope bytes (default 2 MiB).
     pub max_soap_bytes: usize,
     /// Maximum single attachment payload bytes (default 32 MiB).
     pub max_payload_bytes: usize,
+    /// Maximum aggregate wire bytes across all attachments (default 256 MiB).
+    pub max_total_payload_bytes: usize,
     /// Maximum decompressed GZip payload bytes (default 32 MiB).
     pub max_decompressed_bytes: usize,
     /// Maximum decompressed-to-compressed ratio (default 100).
     pub max_compression_ratio: usize,
     /// Maximum MIME parts (default 32).
     pub max_parts: usize,
+    /// Maximum MIME part header block bytes (default 16 KiB).
+    pub max_mime_header_bytes: usize,
     /// Maximum properties per `MessageProperties`/`PartProperties` (default 64).
     pub max_properties: usize,
-    /// Maximum XML element nesting depth (default 32).
+    /// Maximum XML element nesting depth (default 32, range `1..=1024`).
     pub max_depth: usize,
     /// Maximum XML attributes per element (default 64).
     pub max_attributes: usize,
+    /// Maximum candidate public-key verification attempts (default 16, range `1..=256`).
+    pub max_candidate_verification_attempts: usize,
+    /// Threshold in bytes above which attachments spill to AES-256-GCM encrypted temp files
+    /// (default 1 MiB; set `0` to spill every attachment).
+    pub in_memory_threshold_bytes: usize,
+    /// Optional private staging directory for encrypted spill temp files.
+    pub staging_directory: Option<PathBuf>,
 }
 
 impl Default for As4Limits {
@@ -34,27 +61,37 @@ impl Default for As4Limits {
         Self {
             max_soap_bytes: 2 * 1024 * 1024,
             max_payload_bytes: 32 * 1024 * 1024,
+            max_total_payload_bytes: 256 * 1024 * 1024,
             max_decompressed_bytes: 32 * 1024 * 1024,
             max_compression_ratio: 100,
             max_parts: 32,
+            max_mime_header_bytes: 16 * 1024,
             max_properties: 64,
             max_depth: 32,
             max_attributes: 64,
+            max_candidate_verification_attempts: 16,
+            in_memory_threshold_bytes: 1024 * 1024,
+            staging_directory: None,
         }
     }
 }
 
 impl As4Limits {
-    /// Validates all quotas are positive and safe.
+    /// Validates all quotas are positive and within safe hard bounds.
     pub fn validate(&self) -> Result<(), As4Error> {
         if self.max_soap_bytes == 0
             || self.max_payload_bytes == 0
+            || self.max_total_payload_bytes == 0
             || self.max_decompressed_bytes == 0
             || self.max_compression_ratio == 0
             || self.max_parts == 0
+            || self.max_mime_header_bytes == 0
             || self.max_properties == 0
             || self.max_depth == 0
+            || self.max_depth > 1024
             || self.max_attributes == 0
+            || self.max_candidate_verification_attempts == 0
+            || self.max_candidate_verification_attempts > 256
         {
             return Err(As4Error::new(
                 As4FailureKind::InvalidInput,
@@ -74,14 +111,14 @@ impl As4Limits {
             max_attributes_per_element: self.max_attributes,
             max_namespace_bindings: 64,
             max_ids_in_document: 256,
-            max_references: self.max_parts.max(8),
+            max_references: self.max_parts.saturating_add(4).max(16),
             max_transforms_per_reference: 4,
             max_certificates_in_key_info: 8,
             max_decoded_base64_bytes: self.max_soap_bytes,
-            max_encrypted_nodes: 8,
+            max_encrypted_nodes: self.max_parts.saturating_add(2).max(8),
             max_expanded_canonical_bytes: self.max_soap_bytes.saturating_mul(2),
             max_aggregate_work_units: 1_000_000,
-            max_candidate_verification_attempts: 16,
+            max_candidate_verification_attempts: self.max_candidate_verification_attempts,
         }
     }
 }
@@ -95,11 +132,14 @@ pub enum As4ProfileVersion {
     EDelivery20,
 }
 
-/// AS4 Processing Mode (`PMode`) policy controlling signing, encryption, compression, and routing.
+/// AS4 Processing Mode (`PMode`) policy controlling MEP, signing, encryption, compression,
+/// timestamp freshness, receipts, and routing bindings.
 #[derive(Debug, Clone)]
 pub struct As4PMode {
     /// Unique PMode identifier.
     pub id: String,
+    /// Message exchange pattern.
+    pub mep: As4Mep,
     /// Profile version.
     pub profile_version: As4ProfileVersion,
     /// Require XMLDSig signature on incoming/outgoing messages.
@@ -108,8 +148,18 @@ pub struct As4PMode {
     pub require_encryption: bool,
     /// Apply/require AS4 §3.1 GZip compression on payloads.
     pub require_compression: bool,
+    /// Require `<wsu:Timestamp>` presence and freshness verification.
+    pub require_timestamp: bool,
     /// Require NRR receipt generation/validation.
     pub require_nrr_receipt: bool,
+    /// Require NRR receipts to be cryptographically signed.
+    pub require_signed_receipt: bool,
+    /// Maximum allowed clock skew for `<wsu:Timestamp>` validation in seconds (default 300).
+    pub max_timestamp_skew_secs: i64,
+    /// Maximum allowed message age (`now - Created`) in seconds (default 300).
+    pub max_message_age_secs: i64,
+    /// Allowlisted `CompressionType` media types (default `["application/gzip"]`).
+    pub allowed_compression_types: Vec<String>,
     /// Optional expected `eb:Service`.
     pub expected_service: Option<String>,
     /// Optional expected `eb:Action`.
@@ -118,12 +168,59 @@ pub struct As4PMode {
     pub expected_from_role: Option<String>,
     /// Optional expected `eb:To/eb:Role`.
     pub expected_to_role: Option<String>,
+    /// Optional expected `eb:From/eb:PartyId`.
+    pub expected_from_party_id: Option<String>,
+    /// Optional expected `eb:To/eb:PartyId`.
+    pub expected_to_party_id: Option<String>,
+    /// Optional expected `eb:CollaborationInfo/eb:AgreementRef`.
+    pub expected_agreement_ref: Option<String>,
+    /// Optional expected `eb:UserMessage/@mpc`.
+    pub expected_mpc: Option<String>,
     /// XMLDSig profile governing SOAP envelope signatures.
     pub signature_profile: XmlSignatureProfile,
     /// XML Encryption 1.1 profile governing detached payload AEAD encryption.
     pub encryption_profile: XmlEncryptionProfile,
     /// Resource limits.
     pub limits: As4Limits,
+}
+
+impl As4PMode {
+    /// Validates that this PMode configuration and its limits are coherent and safe.
+    pub fn validate(&self) -> Result<(), As4Error> {
+        if self.id.trim().is_empty() {
+            return Err(As4Error::new(
+                As4FailureKind::PModeMismatch,
+                "CXML_AS4_EMPTY_PMODE_ID",
+            ));
+        }
+        self.limits.validate()?;
+        if self.max_timestamp_skew_secs < 0 || self.max_message_age_secs <= 0 {
+            return Err(As4Error::new(
+                As4FailureKind::PModeMismatch,
+                "CXML_AS4_INVALID_TIMESTAMP_WINDOW",
+            ));
+        }
+        if self.require_compression
+            && !self
+                .allowed_compression_types
+                .iter()
+                .any(|c| c.eq_ignore_ascii_case(APPLICATION_GZIP))
+        {
+            return Err(As4Error::new(
+                As4FailureKind::PModeMismatch,
+                "CXML_AS4_UNSUPPORTED_COMPRESSION_TYPE",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Returns `true` when `compression_type` is allowlisted by this PMode.
+    #[must_use]
+    pub fn is_compression_type_allowed(&self, compression_type: &str) -> bool {
+        self.allowed_compression_types
+            .iter()
+            .any(|c| c.eq_ignore_ascii_case(compression_type))
+    }
 }
 
 /// `<eb:PartyId>`.
@@ -310,11 +407,12 @@ pub trait As4ReplayCache: fmt::Debug + Send + Sync {
     ) -> Result<(), As4Error>;
 }
 
-/// Bounded in-memory [`As4ReplayCache`].
+/// Bounded in-memory [`As4ReplayCache`] storing SHA-256-hashed message-ID keys (never retaining
+/// raw message identifiers in heap memory) and purging expired entries before checking capacity.
 #[derive(Debug)]
 pub struct InMemoryAs4ReplayCache {
     max_entries: usize,
-    entries: Mutex<HashMap<String, i64>>,
+    entries: Mutex<HashMap<[u8; 32], i64>>,
 }
 
 impl Default for InMemoryAs4ReplayCache {
@@ -332,6 +430,24 @@ impl InMemoryAs4ReplayCache {
             entries: Mutex::new(HashMap::new()),
         }
     }
+
+    /// Returns the configured maximum active entry count.
+    #[must_use]
+    pub const fn max_entries(&self) -> usize {
+        self.max_entries
+    }
+
+    /// Returns the current number of tracked message IDs.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.entries.lock().map(|m| m.len()).unwrap_or(0)
+    }
+
+    /// Returns `true` when no message IDs are tracked.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
 }
 
 impl As4ReplayCache for InMemoryAs4ReplayCache {
@@ -341,11 +457,23 @@ impl As4ReplayCache for InMemoryAs4ReplayCache {
         expires_at_unix: i64,
         now_unix: i64,
     ) -> Result<(), As4Error> {
+        if message_id.trim().is_empty() {
+            return Err(As4Error::new(
+                As4FailureKind::InvalidInput,
+                "CXML_AS4_EMPTY_MESSAGE_ID",
+            ));
+        }
+        let key = hash_replay_key(message_id);
+        let effective_expiry = if expires_at_unix > now_unix {
+            expires_at_unix
+        } else {
+            now_unix.saturating_add(300)
+        };
         let mut map = self.entries.lock().map_err(|_| {
             As4Error::new(As4FailureKind::SecurityViolation, "CXML_AS4_REPLAY_LOCK")
         })?;
         map.retain(|_, &mut exp| exp > now_unix);
-        if map.contains_key(message_id) {
+        if map.contains_key(&key) {
             return Err(As4Error::new(
                 As4FailureKind::ReplayDetected,
                 "CXML_AS4_REPLAY_DETECTED",
@@ -357,7 +485,19 @@ impl As4ReplayCache for InMemoryAs4ReplayCache {
                 "CXML_AS4_REPLAY_FULL",
             ));
         }
-        map.insert(message_id.to_owned(), expires_at_unix);
+        map.insert(key, effective_expiry);
         Ok(())
     }
+}
+
+fn hash_replay_key(message_id: &str) -> [u8; 32] {
+    let mut input = Vec::with_capacity(4 + message_id.len());
+    input.extend_from_slice(b"as4:");
+    input.extend_from_slice(message_id.as_bytes());
+    let dig = sha256_digest(&SHA256, &input);
+    let mut out = [0u8; 32];
+    if let Some(sl) = dig.as_ref().get(..32) {
+        out.copy_from_slice(sl);
+    }
+    out
 }

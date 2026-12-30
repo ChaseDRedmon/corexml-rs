@@ -183,6 +183,7 @@ pub fn write_rst(
             )
         })?;
         w.write_start_element("wst14:ActAs").map_err(map_err)?;
+        // corexml-lint: allow(CXML8020) -- embeds raw WS-Trust 1.4 ActAs security token XML verbatim
         w.write_raw_xml(s).map_err(map_err)?;
         w.write_end_element().map_err(map_err)?;
     }
@@ -425,6 +426,7 @@ fn write_rstr_into(
             })?;
         w.write_start_element("wst:RequestedSecurityToken")
             .map_err(map_err)?;
+        // corexml-lint: allow(CXML8020) -- embeds issued security token XML verbatim to preserve signature bytes
         w.write_raw_xml(s).map_err(map_err)?;
         w.write_end_element().map_err(map_err)?;
     }

@@ -141,10 +141,19 @@ impl CursorState {
     }
 }
 
+struct PendingIdentityMatch {
+    constraint_idx: usize,
+    selected_depth: usize,
+    field_values: Vec<Option<String>>,
+    duplicate_field: bool,
+    had_nil: bool,
+}
+
 struct IdScope {
     constraints: Vec<IdentityConstraint>,
     keys_seen: HashMap<String, HashSet<Vec<String>>>,
     keyrefs_seen: Vec<(QNameKey, Vec<String>)>,
+    pending: Vec<PendingIdentityMatch>,
 }
 
 struct OpenFrame {
@@ -461,7 +470,7 @@ impl<'a> Validator<'a> {
 
         // Resolve effective type (declared type or validated xsi:type override).
         let effective_type: Option<TypeDef> = if let Some(xsi_raw) = xsi_type_attr {
-            self.resolve_xsi_type(reader, xsi_raw, &decl.type_ref)
+            self.resolve_xsi_type(reader, xsi_raw, decl)
         } else {
             self.schema.resolve_type(&decl.type_ref).cloned()
         };
@@ -501,6 +510,7 @@ impl<'a> Validator<'a> {
                     constraints: decl.identity_constraints.clone(),
                     keys_seen: HashMap::new(),
                     keyrefs_seen: Vec::new(),
+                    pending: Vec::new(),
                 })
             } else {
                 None
@@ -508,7 +518,7 @@ impl<'a> Validator<'a> {
 
         // Check identity constraints registered on ancestor frames.
         if self.options.validate_id_constraints {
-            self.record_identity_candidates(reader, &qname, attrs);
+            self.record_identity_candidates(reader, &qname, nilled, attrs);
         }
 
         self.stack.push(OpenFrame {
@@ -529,8 +539,9 @@ impl<'a> Validator<'a> {
         &mut self,
         reader: &Utf8XmlReader<'_>,
         raw_qname: &str,
-        declared: &TypeRef,
+        decl: &ElementDecl,
     ) -> Option<TypeDef> {
+        let declared = &decl.type_ref;
         let key = match raw_qname.split_once(':') {
             Some((prefix, local)) => {
                 let Some(ns) = reader.lookup_namespace(Some(prefix)) else {
@@ -552,6 +563,22 @@ impl<'a> Validator<'a> {
 
         if key.namespace_uri == XSD_NS_URI {
             if let Some(bt) = XsdBuiltInType::from_local_name(&key.local_name) {
+                if let TypeRef::Named(declared_key) = declared
+                    && declared_key != &key
+                    && declared_key.namespace_uri != XSD_NS_URI
+                {
+                    self.emit(
+                        reader,
+                        XmlSchemaErrorCode::InvalidXsiType,
+                        format!(
+                            "xsi:type '{}' is not derived from declared type '{}'.",
+                            key.display_name(),
+                            declared_key.display_name()
+                        ),
+                        "cvc-elt.4.3",
+                    );
+                    return None;
+                }
                 return Some(TypeDef::Simple(SimpleTypeDef::Atomic {
                     base: bt,
                     facets: Default::default(),
@@ -576,20 +603,40 @@ impl<'a> Validator<'a> {
             return None;
         };
 
-        if let TypeRef::Named(declared_key) = declared
-            && !self.schema.is_derived_from(&key, declared_key)
-        {
-            self.emit(
-                reader,
-                XmlSchemaErrorCode::InvalidXsiType,
-                format!(
-                    "xsi:type '{}' is not derived from declared type '{}'.",
-                    key.display_name(),
-                    declared_key.display_name()
-                ),
-                "cvc-elt.4.3",
-            );
-            return None;
+        match declared {
+            TypeRef::Named(declared_key) => {
+                if !self.schema.check_derivation(
+                    &key,
+                    declared_key,
+                    decl.block_extension,
+                    decl.block_restriction,
+                ) {
+                    self.emit(
+                        reader,
+                        XmlSchemaErrorCode::InvalidXsiType,
+                        format!(
+                            "xsi:type '{}' is not validly derived from declared type '{}' (or is blocked).",
+                            key.display_name(),
+                            declared_key.display_name()
+                        ),
+                        "cvc-elt.4.3",
+                    );
+                    return None;
+                }
+            }
+            TypeRef::Inline(_) => {
+                self.emit(
+                    reader,
+                    XmlSchemaErrorCode::InvalidXsiType,
+                    format!(
+                        "xsi:type '{}' cannot substitute an anonymous inline element type.",
+                        key.display_name()
+                    ),
+                    "cvc-elt.4.3",
+                );
+                return None;
+            }
+            TypeRef::AnyType => {}
         }
         Some(candidate_def)
     }
@@ -1105,7 +1152,26 @@ impl<'a> Validator<'a> {
             }
         }
 
-        // Verify xs:keyref references when leaving an identity-constraint scope.
+        let popped_depth = self.stack.len().saturating_add(1);
+        let elem_value_opt: Option<String> = if !frame.nilled && !frame.saw_child_elem {
+            Some(frame.text.as_str().trim().to_owned())
+        } else {
+            None
+        };
+
+        // Update element-valued fields and finalize pending matches on ancestor identity scopes.
+        if self.options.validate_id_constraints {
+            self.on_end_identity_element(
+                reader,
+                popped_depth,
+                &frame.qname,
+                frame.nilled,
+                elem_value_opt.as_deref(),
+            );
+        }
+
+        // Verify xs:keyref references when leaving an identity-constraint scope, and bubble
+        // key/unique tables to parent identity scopes per XSD 1.0 §3.11.4.
         if let Some(scope) = frame.id_scope {
             for (refer, tuple) in scope.keyrefs_seen {
                 let target_key = refer.display_name();
@@ -1124,33 +1190,205 @@ impl<'a> Validator<'a> {
                     );
                 }
             }
+            // Bubble keys upward so ancestor xs:keyref can resolve descendant keys if needed.
+            if let Some(parent_scope) = self
+                .stack
+                .iter_mut()
+                .rev()
+                .find_map(|f| f.id_scope.as_mut())
+            {
+                for (kname, set) in scope.keys_seen {
+                    let target = parent_scope.keys_seen.entry(kname).or_default();
+                    for tuple in set {
+                        if target.len() < self.options.max_identity_key_count {
+                            target.insert(tuple);
+                        }
+                    }
+                }
+            }
         }
-        let _ = frame.saw_child_elem;
-        let _ = frame.qname;
     }
 
     fn record_identity_candidates(
         &mut self,
         reader: &Utf8XmlReader<'_>,
         qname: &QNameKey,
+        nilled: bool,
         attrs: &[XmlAttribute],
     ) {
+        let new_depth = self.stack.len().saturating_add(1);
+        let ancestor_qnames: Vec<QNameKey> = self.stack.iter().map(|f| f.qname.clone()).collect();
+        let max_keys = self.options.max_identity_key_count;
         let mut pending_errors: Vec<(XmlSchemaErrorCode, &'static str)> = Vec::new();
-        let depth_now = self.stack.len();
+
         for (frame_idx, frame) in self.stack.iter_mut().enumerate() {
             let Some(ref mut scope) = frame.id_scope else {
                 continue;
             };
-            let rel_depth = depth_now.saturating_sub(frame_idx);
-            for constraint in &scope.constraints {
-                if !selector_matches(&constraint.selector, qname, rel_depth) {
+            // Relative element QName path from scope element (`frame_idx`) down to `qname`.
+            let mut rel_from_scope: Vec<&QNameKey> = ancestor_qnames
+                .get(frame_idx.saturating_add(1)..)
+                .unwrap_or(&[])
+                .iter()
+                .collect();
+            rel_from_scope.push(qname);
+
+            // 1. Update attribute fields on already-active pending matches inside this scope.
+            for pm in &mut scope.pending {
+                if pm.selected_depth >= new_depth {
                     continue;
                 }
-                let mut tuple = Vec::with_capacity(constraint.fields.len());
-                let mut missing = false;
-                for field in &constraint.fields {
-                    match extract_field_attr(field, attrs) {
-                        Some(v) => tuple.push(v),
+                let Some(constraint) = scope.constraints.get(pm.constraint_idx) else {
+                    continue;
+                };
+                let mut rel_from_sel: Vec<&QNameKey> = ancestor_qnames
+                    .get(pm.selected_depth..)
+                    .unwrap_or(&[])
+                    .iter()
+                    .collect();
+                rel_from_sel.push(qname);
+                for (f_idx, field) in constraint.fields.iter().enumerate() {
+                    let vals = extract_field_attrs_at_path(field, &rel_from_sel, attrs);
+                    if vals.len() > 1 {
+                        pm.duplicate_field = true;
+                    } else if let Some(v) = vals.into_iter().next()
+                        && let Some(slot) = pm.field_values.get_mut(f_idx)
+                    {
+                        if slot.is_some() {
+                            pm.duplicate_field = true;
+                        } else {
+                            *slot = Some(v);
+                        }
+                    }
+                }
+            }
+
+            // 2. Check if this newly opened element matches any selector on this scope.
+            for (c_idx, constraint) in scope.constraints.iter().enumerate() {
+                if !id_path_matches_elements(&constraint.selector, &rel_from_scope) {
+                    continue;
+                }
+                if scope.pending.len() >= max_keys.saturating_mul(2).max(16) {
+                    pending_errors.push((
+                        XmlSchemaErrorCode::LimitExceeded,
+                        "Active identity constraint matches exceeded limit.",
+                    ));
+                    continue;
+                }
+                let mut pm = PendingIdentityMatch {
+                    constraint_idx: c_idx,
+                    selected_depth: new_depth,
+                    field_values: vec![None; constraint.fields.len()],
+                    duplicate_field: false,
+                    had_nil: nilled,
+                };
+                for (f_idx, field) in constraint.fields.iter().enumerate() {
+                    let vals = extract_field_attrs_at_path(field, &[], attrs);
+                    if vals.len() > 1 {
+                        pm.duplicate_field = true;
+                    } else if let Some(v) = vals.into_iter().next()
+                        && let Some(slot) = pm.field_values.get_mut(f_idx)
+                    {
+                        *slot = Some(v);
+                    }
+                }
+                scope.pending.push(pm);
+            }
+        }
+
+        for (code, msg) in pending_errors {
+            self.emit(reader, code, msg, "cvc-identity-constraint");
+        }
+    }
+
+    fn on_end_identity_element(
+        &mut self,
+        reader: &Utf8XmlReader<'_>,
+        popped_depth: usize,
+        qname: &QNameKey,
+        nilled: bool,
+        elem_value: Option<&str>,
+    ) {
+        let ancestor_qnames: Vec<QNameKey> = self.stack.iter().map(|f| f.qname.clone()).collect();
+        let max_keys = self.options.max_identity_key_count;
+        let mut pending_errors: Vec<(XmlSchemaErrorCode, &'static str, &'static str)> = Vec::new();
+
+        for frame in &mut self.stack {
+            let Some(ref mut scope) = frame.id_scope else {
+                continue;
+            };
+            // 1. Match element/self fields for all pending matches whose selected element is at
+            //    or above `popped_depth`.
+            for pm in &mut scope.pending {
+                if pm.selected_depth > popped_depth {
+                    continue;
+                }
+                let Some(constraint) = scope.constraints.get(pm.constraint_idx) else {
+                    continue;
+                };
+                let rel_from_sel: Vec<&QNameKey> = if pm.selected_depth == popped_depth {
+                    Vec::new()
+                } else {
+                    let mut v: Vec<&QNameKey> = ancestor_qnames
+                        .get(pm.selected_depth..)
+                        .unwrap_or(&[])
+                        .iter()
+                        .collect();
+                    v.push(qname);
+                    v
+                };
+                for (f_idx, field) in constraint.fields.iter().enumerate() {
+                    if !field_targets_element(field, &rel_from_sel) {
+                        continue;
+                    }
+                    if nilled {
+                        pm.had_nil = true;
+                        continue;
+                    }
+                    if let Some(val) = elem_value
+                        && let Some(slot) = pm.field_values.get_mut(f_idx)
+                    {
+                        if slot.is_some() {
+                            pm.duplicate_field = true;
+                        } else {
+                            *slot = Some(val.to_owned());
+                        }
+                    }
+                }
+            }
+
+            // 2. Finalize any pending matches whose selected element is now closing.
+            let mut still_active = Vec::with_capacity(scope.pending.len());
+            for pm in std::mem::take(&mut scope.pending) {
+                if pm.selected_depth != popped_depth {
+                    still_active.push(pm);
+                    continue;
+                }
+                let Some(constraint) = scope.constraints.get(pm.constraint_idx) else {
+                    continue;
+                };
+                if pm.duplicate_field {
+                    let code = match constraint.kind {
+                        IdentityConstraintKind::Key => XmlSchemaErrorCode::KeyConstraintViolation,
+                        IdentityConstraintKind::Unique => {
+                            XmlSchemaErrorCode::UniqueConstraintViolation
+                        }
+                        IdentityConstraintKind::KeyRef => {
+                            XmlSchemaErrorCode::KeyRefConstraintViolation
+                        }
+                    };
+                    pending_errors.push((
+                        code,
+                        "Identity constraint xs:field matched more than one node.",
+                        "cvc-identity-constraint.3",
+                    ));
+                    continue;
+                }
+                let mut tuple = Vec::with_capacity(pm.field_values.len());
+                let mut missing = pm.had_nil;
+                for v in pm.field_values {
+                    match v {
+                        Some(s) => tuple.push(s),
                         None => missing = true,
                     }
                 }
@@ -1158,7 +1396,8 @@ impl<'a> Validator<'a> {
                     if constraint.kind == IdentityConstraintKind::Key {
                         pending_errors.push((
                             XmlSchemaErrorCode::KeyConstraintViolation,
-                            "xs:key element is missing a required field value.",
+                            "xs:key element is missing a required field value or is nilled.",
+                            "cvc-identity-constraint.4.2.1",
                         ));
                     }
                     continue;
@@ -1167,10 +1406,11 @@ impl<'a> Validator<'a> {
                     IdentityConstraintKind::Unique | IdentityConstraintKind::Key => {
                         let key_name = constraint.name.display_name();
                         let set = scope.keys_seen.entry(key_name).or_default();
-                        if set.len() >= self.options.max_identity_key_count {
+                        if set.len() >= max_keys {
                             pending_errors.push((
                                 XmlSchemaErrorCode::LimitExceeded,
                                 "Identity constraint key table exceeded max_identity_key_count.",
+                                "cvc-identity-constraint",
                             ));
                         } else if !set.insert(tuple) {
                             let code = if constraint.kind == IdentityConstraintKind::Key {
@@ -1181,6 +1421,7 @@ impl<'a> Validator<'a> {
                             pending_errors.push((
                                 code,
                                 "Duplicate identity constraint key tuple encountered.",
+                                "cvc-identity-constraint.4.1",
                             ));
                         }
                     }
@@ -1191,9 +1432,18 @@ impl<'a> Validator<'a> {
                     }
                 }
             }
+            scope.pending = still_active;
         }
-        for (code, msg) in pending_errors {
-            self.emit(reader, code, msg, "cvc-identity-constraint");
+
+        for (code, msg, rule) in pending_errors {
+            self.emit_raw(
+                code,
+                msg,
+                reader.line(),
+                reader.column(),
+                reader.byte_offset(),
+                rule,
+            );
         }
     }
 }
@@ -1209,7 +1459,9 @@ fn match_particle(
             if &decl.name == child {
                 return Some((Some(decl.clone()), false));
             }
-            if let Some(members) = schema.substitution_members.get(&decl.name) {
+            if !decl.block_substitution
+                && let Some(members) = schema.substitution_members.get(&decl.name)
+            {
                 for &m_idx in members {
                     if let Some(member) = schema.elements.get(m_idx)
                         && &member.name == child
@@ -1252,30 +1504,85 @@ fn describe_particle(schema: &XmlCompiledSchema, particle: &ParticleNode) -> Str
     }
 }
 
-fn selector_matches(path: &IdPath, qname: &QNameKey, rel_depth: usize) -> bool {
-    path.branches.iter().any(|steps| {
-        if let Some(IdPathStep::Child(target)) = steps.last() {
-            let name_ok = match target {
-                Some(q) => q.local_name == qname.local_name,
-                None => true,
-            };
-            name_ok && (steps.contains(&IdPathStep::Descendant) || steps.len() == rel_depth)
-        } else {
-            false
-        }
-    })
+fn id_path_matches_elements(path: &IdPath, rel_elems: &[&QNameKey]) -> bool {
+    path.branches
+        .iter()
+        .any(|steps| !ends_in_attribute(steps) && match_elem_steps(steps, rel_elems))
 }
 
-fn extract_field_attr(path: &IdPath, attrs: &[XmlAttribute]) -> Option<String> {
+fn field_targets_element(path: &IdPath, rel_elems: &[&QNameKey]) -> bool {
+    path.branches
+        .iter()
+        .any(|steps| !ends_in_attribute(steps) && match_elem_steps(steps, rel_elems))
+}
+
+fn ends_in_attribute(steps: &[IdPathStep]) -> bool {
+    matches!(steps.last(), Some(IdPathStep::Attribute(_)))
+}
+
+fn extract_field_attrs_at_path(
+    path: &IdPath,
+    rel_elems: &[&QNameKey],
+    attrs: &[XmlAttribute],
+) -> Vec<String> {
+    let mut out = Vec::new();
     for steps in &path.branches {
-        if let Some(IdPathStep::Attribute(Some(target))) = steps.last()
-            && let Some(attr) = attrs.iter().find(|a| {
-                a.local_name == target.local_name
-                    && a.namespace_uri.as_deref().unwrap_or("") == target.namespace_uri
-            })
-        {
-            return Some(attr.value.as_str().to_owned());
+        let Some(IdPathStep::Attribute(attr_spec)) = steps.last() else {
+            continue;
+        };
+        let prefix = steps.get(..steps.len().saturating_sub(1)).unwrap_or(&[]);
+        if !match_elem_steps(prefix, rel_elems) {
+            continue;
+        }
+        for attr in attrs {
+            let ns = attr.namespace_uri.as_deref().unwrap_or("");
+            if ns == XSI_NS_URI || ns == XMLNS_NS_URI {
+                continue;
+            }
+            let matched = match attr_spec {
+                Some(q) => attr.local_name == q.local_name && ns == q.namespace_uri,
+                None => true,
+            };
+            if matched {
+                out.push(attr.value.as_str().to_owned());
+            }
         }
     }
-    None
+    out
+}
+
+fn match_elem_steps(steps: &[IdPathStep], rel_elems: &[&QNameKey]) -> bool {
+    let filtered: Vec<&IdPathStep> = steps
+        .iter()
+        .filter(|s| !matches!(s, IdPathStep::SelfNode))
+        .collect();
+    match_steps_rec(&filtered, rel_elems)
+}
+
+fn match_steps_rec(steps: &[&IdPathStep], elems: &[&QNameKey]) -> bool {
+    let Some((first, rest)) = steps.split_first() else {
+        return elems.is_empty();
+    };
+    match first {
+        IdPathStep::SelfNode => match_steps_rec(rest, elems),
+        IdPathStep::Descendant => {
+            for skip in 0..=elems.len() {
+                if match_steps_rec(rest, elems.get(skip..).unwrap_or(&[])) {
+                    return true;
+                }
+            }
+            false
+        }
+        IdPathStep::Child(target) => {
+            let Some((elem, elem_rest)) = elems.split_first() else {
+                return false;
+            };
+            let ok = match target {
+                Some(q) => q.local_name == elem.local_name && q.namespace_uri == elem.namespace_uri,
+                None => true,
+            };
+            ok && match_steps_rec(rest, elem_rest)
+        }
+        IdPathStep::Attribute(_) => false,
+    }
 }

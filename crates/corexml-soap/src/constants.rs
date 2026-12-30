@@ -63,3 +63,39 @@ pub const SAML2_TOKEN_TYPE: &str =
     "http://docs.oasis-open.org/wss/oasis-wss-saml-token-profile-1.1#SAMLV2.0";
 /// SAML 2.0 assertion URN token type.
 pub const SAML2_ASSERTION_URN_TOKEN_TYPE: &str = "urn:oasis:names:tc:SAML:2.0:assertion";
+/// WS-Security 1.1 secext namespace URI.
+pub const WSSE11_NS: &str = "http://docs.oasis-open.org/wss/oasis-wss-wssecurity-secext-1.1.xsd";
+/// OASIS WS-Security 1.0 `STR-Transform` URI.
+pub const STR_TRANSFORM_URI: &str = "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-soap-message-security-1.0#STR-Transform";
+/// OASIS WS-Security SwA Profile 1.1 `Attachment-Content-Signature-Transform` URI.
+pub const SWA_ATTACHMENT_CONTENT_TRANSFORM_URI: &str = "http://docs.oasis-open.org/wss/oasis-wss-SwAProfile-1.1#Attachment-Content-Signature-Transform";
+/// OASIS WS-Security SwA Profile 1.1 `Attachment-Complete-Signature-Transform` URI.
+pub const SWA_ATTACHMENT_COMPLETE_TRANSFORM_URI: &str = "http://docs.oasis-open.org/wss/oasis-wss-SwAProfile-1.1#Attachment-Complete-Signature-Transform";
+/// OASIS WS-Security SwA Profile 1.1 `Attachment-Content-Only` `EncryptedData/@Type` URI.
+pub const SWA_ATTACHMENT_CONTENT_ONLY_TYPE_URI: &str =
+    "http://docs.oasis-open.org/wss/oasis-wss-SwAProfile-1.1#Attachment-Content-Only";
+/// OASIS WS-Security SwA Profile 1.1 `Attachment-Complete` `EncryptedData/@Type` URI.
+pub const SWA_ATTACHMENT_COMPLETE_TYPE_URI: &str =
+    "http://docs.oasis-open.org/wss/oasis-wss-SwAProfile-1.1#Attachment-Complete";
+/// OASIS WS-Security X.509v3 `BinarySecurityToken/@ValueType` URI.
+pub const X509_V3_TOKEN_TYPE: &str =
+    "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-x509-token-profile-1.0#X509v3";
+/// OASIS WS-Security `Base64Binary` `BinarySecurityToken/@EncodingType` URI.
+pub const BASE64_ENCODING_TYPE: &str = "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-soap-message-security-1.0#Base64Binary";
+/// OASIS WS-Security SAML 2.0 `KeyIdentifier/@ValueType` URI (`#SAMLID`).
+pub const SAML2_ID_VALUE_TYPE: &str =
+    "http://docs.oasis-open.org/wss/oasis-wss-saml-token-profile-1.1#SAMLID";
+/// W3C XOP Include namespace URI.
+pub const XOP_NS: &str = "http://www.w3.org/2004/08/xop/include";
+/// Generic OASIS XSPA 1.0 `subject-id` attribute URI.
+pub const XSPA_SUBJECT_ID: &str = "urn:oasis:names:tc:xspa:1.0:subject:subject-id";
+/// Generic OASIS XSPA 1.0 `organization` attribute URI.
+pub const XSPA_ORGANIZATION: &str = "urn:oasis:names:tc:xspa:1.0:subject:organization";
+/// Generic OASIS XSPA 1.0 `organization-id` attribute URI.
+pub const XSPA_ORGANIZATION_ID: &str = "urn:oasis:names:tc:xspa:1.0:subject:organization-id";
+/// Generic OASIS XSPA 1.0 `purposeofuse` attribute URI.
+pub const XSPA_PURPOSE_OF_USE: &str = "urn:oasis:names:tc:xspa:1.0:subject:purposeofuse";
+/// Generic OASIS XACML 2.0 `subject:role` attribute URI (used by IHE XUA).
+pub const XSPA_ROLE: &str = "urn:oasis:names:tc:xacml:2.0:subject:role";
+/// Generic IHE XCA `homeCommunityId` attribute URI (used by IHE XUA).
+pub const IHE_HOME_COMMUNITY_ID: &str = "urn:ihe:iti:xca:2010:homeCommunityId";

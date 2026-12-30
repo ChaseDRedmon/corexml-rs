@@ -1,0 +1,5 @@
+error: CXMLG007: cannot combine `#[xml(polymorphic)]` and `#[xml(choice)]` on the same type
+ --> tests/ui/cxmlg007_polymorphic_and_choice_conflict.rs:4:7
+  |
+4 | #[xml(polymorphic, choice)]
+  |       ^^^^^^^^^^^

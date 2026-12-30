@@ -53,6 +53,9 @@ pub struct Utf8XmlReaderOptions {
     pub max_char_ref_length: Option<usize>,
     /// Whether DTD processing is permitted (default `false`; fail-closed).
     pub allow_dtd: bool,
+    /// Enables XML fragment parsing: permits zero, one, or multiple top-level elements and
+    /// top-level character data/CDATA, while rejecting XML declarations and DTDs (default `false`).
+    pub fragment_mode: bool,
     /// Whether internal scratch buffers are zeroed on reuse and drop (default `true`).
     pub zero_buffers_on_drop: bool,
 }
@@ -69,6 +72,7 @@ impl Default for Utf8XmlReaderOptions {
             max_name_length: DEFAULT_MAX_NAME_LENGTH,
             max_char_ref_length: None,
             allow_dtd: false,
+            fragment_mode: false,
             zero_buffers_on_drop: true,
         }
     }

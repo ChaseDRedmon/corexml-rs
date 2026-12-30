@@ -1,5 +1,7 @@
 //! Bounded streaming XML driver built directly over `corexml-core::Utf8XmlReader` (zero DOM).
 
+use std::io::Read;
+
 use corexml_core::{
     Utf8XmlReader, Utf8XmlReaderOptions, XmlAttribute, XmlEvent, XmlProcessingFailureKind,
 };
@@ -40,6 +42,8 @@ impl DiagCollector {
 }
 
 pub(crate) trait StreamingTaxHandler {
+    /// Handles a start element. Returns `true` to skip all descendants of this element until its
+    /// matching end element (still counting elements and enforcing XML depth/well-formedness).
     fn on_start(
         &mut self,
         ns: &str,
@@ -47,7 +51,7 @@ pub(crate) trait StreamingTaxHandler {
         depth: usize,
         attrs: &[XmlAttribute],
         diag: &mut DiagCollector,
-    );
+    ) -> bool;
     fn on_text(&mut self, text: &str, depth: usize, diag: &mut DiagCollector);
     fn on_end(&mut self, ns: &str, local: &str, depth: usize, diag: &mut DiagCollector);
 }
@@ -55,6 +59,39 @@ pub(crate) trait StreamingTaxHandler {
 pub(crate) struct ScanStats {
     pub(crate) elements_processed: u64,
     pub(crate) max_depth_observed: usize,
+}
+
+fn map_xml_failure_code(kind: XmlProcessingFailureKind) -> &'static str {
+    match kind {
+        XmlProcessingFailureKind::DtdProhibited => "XML-DTD-PROHIBITED",
+        XmlProcessingFailureKind::MaxDepthExceeded => "TAX-DEPTH-LIMIT",
+        XmlProcessingFailureKind::MaxSizeExceeded => "TAX-SIZE-LIMIT",
+        XmlProcessingFailureKind::MaxAttributesExceeded => "TAX-ATTR-LIMIT",
+        _ => "XML-SYNTAX",
+    }
+}
+
+pub(crate) fn read_bounded_reader<R: Read>(
+    mut reader: R,
+    max_bytes: usize,
+) -> Result<Vec<u8>, &'static str> {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        let n = reader
+            .read(&mut chunk)
+            .map_err(|_| "I/O error while reading tax-filing input stream.")?;
+        if n == 0 {
+            break;
+        }
+        if buf.len().saturating_add(n) > max_bytes {
+            return Err("Input exceeds max_document_bytes.");
+        }
+        if let Some(slice) = chunk.get(..n) {
+            buf.extend_from_slice(slice);
+        }
+    }
+    Ok(buf)
 }
 
 pub(crate) fn scan_utf8(
@@ -90,17 +127,19 @@ pub(crate) fn scan_utf8(
     let mut reader = match Utf8XmlReader::new(utf8_xml, reader_opts) {
         Ok(r) => r,
         Err(err) => {
-            let code = if err.kind == XmlProcessingFailureKind::DtdProhibited {
-                "XML-DTD-PROHIBITED"
-            } else {
-                "XML-SYNTAX"
-            };
-            diag.add(code, TaxDiagnosticSeverity::Error, 0, "/", err.to_string());
+            diag.add(
+                map_xml_failure_code(err.kind),
+                TaxDiagnosticSeverity::Error,
+                0,
+                "/",
+                err.to_string(),
+            );
             return stats;
         }
     };
 
     let mut depth = 0usize;
+    let mut skip_until_depth: Option<usize> = None;
     let mut leaf_text = String::new();
     let mut has_child = Vec::<bool>::new();
 
@@ -112,25 +151,36 @@ pub(crate) fn scan_utf8(
                 attributes,
                 ..
             })) => {
-                if let Some(last) = has_child.last_mut() {
-                    *last = true;
-                }
                 depth = depth.saturating_add(1);
                 if depth > stats.max_depth_observed {
                     stats.max_depth_observed = depth;
                 }
                 stats.elements_processed = stats.elements_processed.saturating_add(1);
+
+                if skip_until_depth.is_some() {
+                    continue;
+                }
+
+                if let Some(last) = has_child.last_mut() {
+                    *last = true;
+                }
                 has_child.push(false);
                 leaf_text = String::new();
-                handler.on_start(
+                let skip = handler.on_start(
                     namespace_uri.as_deref().unwrap_or(""),
                     &local_name,
                     depth,
                     &attributes,
                     diag,
                 );
+                if skip {
+                    skip_until_depth = Some(depth);
+                }
             }
             Ok(Some(XmlEvent::Text(t) | XmlEvent::CData(t))) => {
+                if skip_until_depth.is_some() {
+                    continue;
+                }
                 if leaf_text.len().saturating_add(t.as_str().len()) > options.max_text_bytes {
                     diag.add(
                         "TAX-TEXT-LIMIT",
@@ -148,8 +198,18 @@ pub(crate) fn scan_utf8(
                 namespace_uri,
                 ..
             })) => {
+                if let Some(skip_depth) = skip_until_depth {
+                    if depth == skip_depth {
+                        skip_until_depth = None;
+                        let _ = has_child.pop();
+                        leaf_text = String::new();
+                    }
+                    depth = depth.saturating_sub(1);
+                    continue;
+                }
+
                 let was_leaf = !has_child.pop().unwrap_or(true);
-                if was_leaf && !leaf_text.is_empty() {
+                if was_leaf {
                     handler.on_text(&leaf_text, depth, diag);
                 }
                 leaf_text = String::new();
@@ -164,13 +224,8 @@ pub(crate) fn scan_utf8(
             Ok(Some(_)) => {}
             Ok(None) => break,
             Err(err) => {
-                let code = if err.kind == XmlProcessingFailureKind::DtdProhibited {
-                    "XML-DTD-PROHIBITED"
-                } else {
-                    "XML-SYNTAX"
-                };
                 diag.add(
-                    code,
+                    map_xml_failure_code(err.kind),
                     TaxDiagnosticSeverity::Error,
                     depth,
                     "/",

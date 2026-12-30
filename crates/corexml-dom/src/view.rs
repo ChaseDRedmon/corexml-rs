@@ -50,7 +50,7 @@ impl<'doc> XmlAttributeView<'doc> {
             return "";
         };
         self.doc
-            .arena_str(row.offset as usize, row.name_len as usize)
+            .row_name_str(row, row.offset as usize, row.name_len as usize)
     }
 
     /// Returns the attribute's namespace prefix, or `""` if unprefixed.
@@ -63,7 +63,7 @@ impl<'doc> XmlAttributeView<'doc> {
         if prefix_len == 0 {
             return "";
         }
-        self.doc.arena_str(row.offset as usize, prefix_len)
+        self.doc.row_name_str(row, row.offset as usize, prefix_len)
     }
 
     /// Returns the attribute's local name.
@@ -76,13 +76,13 @@ impl<'doc> XmlAttributeView<'doc> {
         if prefix_len == 0 {
             return self
                 .doc
-                .arena_str(row.offset as usize, row.name_len as usize);
+                .row_name_str(row, row.offset as usize, row.name_len as usize);
         }
         let local_start = (row.offset as usize)
             .saturating_add(prefix_len)
             .saturating_add(1);
         let local_len = (row.name_len as usize).saturating_sub(prefix_len.saturating_add(1));
-        self.doc.arena_str(local_start, local_len)
+        self.doc.row_name_str(row, local_start, local_len)
     }
 
     /// Returns the resolved attribute namespace URI, or `""` for unprefixed attributes.
@@ -99,7 +99,8 @@ impl<'doc> XmlAttributeView<'doc> {
         let Some(row) = self.doc.row(self.index) else {
             return "";
         };
-        self.doc.arena_str(row.aux as usize, row.length as usize)
+        self.doc
+            .row_value_str(row, row.aux as usize, row.length as usize)
     }
 }
 
@@ -127,7 +128,7 @@ impl<'doc> XmlNamespaceDeclView<'doc> {
         };
         let name = self
             .doc
-            .arena_str(row.offset as usize, row.name_len as usize);
+            .row_name_str(row, row.offset as usize, row.name_len as usize);
         name.strip_prefix("xmlns:").unwrap_or("")
     }
 
@@ -137,7 +138,8 @@ impl<'doc> XmlNamespaceDeclView<'doc> {
         let Some(row) = self.doc.row(self.index) else {
             return "";
         };
-        self.doc.arena_str(row.aux as usize, row.length as usize)
+        self.doc
+            .row_value_str(row, row.aux as usize, row.length as usize)
     }
 }
 
@@ -189,11 +191,12 @@ impl<'doc> XmlNodeView<'doc> {
             return "";
         };
         match row.kind() {
-            Some(RowKind::Text | RowKind::CData | RowKind::Comment | RowKind::Whitespace) => {
-                self.doc.arena_str(row.offset as usize, row.length as usize)
-            }
+            Some(RowKind::Text | RowKind::CData | RowKind::Comment | RowKind::Whitespace) => self
+                .doc
+                .row_value_str(row, row.offset as usize, row.length as usize),
             Some(RowKind::ProcessingInstruction) => {
-                self.doc.arena_str(row.aux as usize, row.length as usize)
+                self.doc
+                    .row_value_str(row, row.aux as usize, row.length as usize)
             }
             _ => "",
         }
@@ -207,7 +210,7 @@ impl<'doc> XmlNodeView<'doc> {
         };
         if row.kind() == Some(RowKind::ProcessingInstruction) {
             self.doc
-                .arena_str(row.offset as usize, row.name_len as usize)
+                .row_name_str(row, row.offset as usize, row.name_len as usize)
         } else {
             ""
         }
@@ -435,9 +438,9 @@ impl<'doc> XmlElementView<'doc> {
     /// Concatenates decoded descendant text, CDATA, and whitespace in document order.
     #[must_use]
     pub fn inner_text(&self) -> ScrubbedString {
-        let mut out = ScrubbedString::new();
         let start = self.index.saturating_add(1);
         let end = self.subtree_end_order();
+        let mut total_len = 0usize;
         for idx in start..end {
             let Some(row) = self.doc.row(idx) else {
                 break;
@@ -446,7 +449,22 @@ impl<'doc> XmlElementView<'doc> {
                 row.kind(),
                 Some(RowKind::Text | RowKind::CData | RowKind::Whitespace)
             ) {
-                out.push_str(self.doc.arena_str(row.offset as usize, row.length as usize));
+                total_len = total_len.saturating_add(row.length as usize);
+            }
+        }
+        let mut out = ScrubbedString::with_capacity(total_len);
+        for idx in start..end {
+            let Some(row) = self.doc.row(idx) else {
+                break;
+            };
+            if matches!(
+                row.kind(),
+                Some(RowKind::Text | RowKind::CData | RowKind::Whitespace)
+            ) {
+                out.push_str(
+                    self.doc
+                        .row_value_str(row, row.offset as usize, row.length as usize),
+                );
             }
         }
         out
@@ -568,6 +586,15 @@ impl<'doc> XmlElementView<'doc> {
             }
         }
         Ok(())
+    }
+
+    /// Iteratively compares two [`XmlElementView`] subtrees for structural equality (expanded
+    /// `(local_name, namespace_uri)` ignoring prefixes, order-independent ordinary attributes
+    /// ignoring `xmlns` declarations, coalesced adjacent text/whitespace nodes, and exact CDATA,
+    /// comment, and PI values).
+    #[must_use]
+    pub fn deep_equals(&self, other: XmlElementView<'_>) -> bool {
+        crate::node::deep_equals_views(*self, other)
     }
 
     /// Iteratively materializes this subtree into an owned mutable [`XmlElementNode`].
@@ -740,7 +767,7 @@ impl<'doc> Iterator for NamespaceDeclIter<'doc> {
     }
 }
 
-/// Iterator over immediate child elements using O(1) subtree skips via [`Row::next`].
+/// Iterator over immediate child elements using O(1) subtree skips via `Row::next`.
 #[derive(Debug, Clone)]
 pub struct ElementIter<'doc> {
     doc: &'doc XmlDocument,

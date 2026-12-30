@@ -29,7 +29,8 @@ pub use datetime::{Iso20022DateTimeUtc, parse_iso20022_datetime_utc};
 pub use decimal::{Iso20022DecimalOptions, Iso20022DecimalValidationResult, validate_decimal};
 pub use envelope::{
     Iso20022DocumentMetadata, Iso20022EnvelopeReader, Iso20022EnvelopeValidationOptions,
-    Iso20022EnvelopeValidationResult, Iso20022MessageHeader, Iso20022TransactionSummary,
+    Iso20022EnvelopeValidationResult, Iso20022EnvelopeWriter, Iso20022MessageHeader,
+    Iso20022TransactionSummary,
 };
 pub use error::{
     APP_HDR_ELEMENT, DEFAULT_CRITICAL_ELEMENTS, DEFAULT_ENVELOPE_ROOT, DOCUMENT_ELEMENT,

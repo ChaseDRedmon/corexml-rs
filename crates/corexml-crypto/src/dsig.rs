@@ -22,7 +22,12 @@ use crate::algorithms::{
     ENVELOPED_SIGNATURE_URI, XPATH_FILTER2_URI, XmlDigestAlgorithm, XmlSignatureAlgorithm,
     XmlTransformAlgorithm, c14n_algorithm_from_uri,
 };
+use crate::detached::{
+    DetachedResourceResolver, XMLDSIG_BASE64_TRANSFORM_URI, XmlDetachedContentKind,
+    XmlDetachedResource, validate_content_id_uri,
+};
 use crate::error::{XmlSecurityError, XmlSecurityFailureKind};
+use crate::key_info::XmlKeyInfoMatcher;
 use crate::keys::{
     AsyncXmlDigestSigner, XmlDigestSigner, XmlKeyInfo, XmlSigningInput, XmlTrustPolicy,
 };
@@ -81,6 +86,91 @@ impl VerifiedXmlSelection {
     pub fn primary_target_node(&self) -> Option<NodeId> {
         self.references.first().and_then(|r| r.target_node)
     }
+}
+
+/// Options governing detached resource resolution during XMLDSig verification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DetachedVerificationOptions {
+    /// Permits resolving message-local `cid:` MIME attachment references via explicit
+    /// [`XmlDetachedResource::for_attachment_content_id`] bindings (default: `false`, fail-closed).
+    pub allow_content_id_references: bool,
+}
+
+/// Parses and verifies the unique `<ds:Signature>` element inside `xml_bytes` against `profile`,
+/// `trust_policy`, and an explicit offline [`DetachedResourceResolver`].
+pub fn verify_xml_signature_with_resources(
+    xml_bytes: &[u8],
+    profile: &XmlSignatureProfile,
+    trust_policy: &dyn XmlTrustPolicy,
+    resolver: &dyn DetachedResourceResolver,
+    detached_options: DetachedVerificationOptions,
+    admission_gate: Option<&XmlSecurityAdmissionGate>,
+) -> Result<VerifiedXmlSelection, XmlSecurityError> {
+    let _permit = match admission_gate {
+        Some(gate) => Some(gate.try_acquire()?),
+        None => None,
+    };
+    profile.limits.validate()?;
+    if xml_bytes.is_empty() {
+        return Err(XmlSecurityError::new(
+            XmlSecurityFailureKind::InvalidInput,
+            "CXML_SEC_EMPTY_INPUT",
+        ));
+    }
+    if xml_bytes.len() > profile.limits.max_input_bytes {
+        return Err(XmlSecurityError::new(
+            XmlSecurityFailureKind::LimitExceeded,
+            "CXML_SEC_LIMIT_INPUT_BYTES",
+        ));
+    }
+
+    let doc_opts = XmlDocumentOptions {
+        reader_options: Utf8XmlReaderOptions {
+            max_depth: profile.limits.max_depth,
+            max_document_bytes: profile.limits.max_input_bytes,
+            max_attributes_per_element: profile.limits.max_attributes_per_element,
+            max_namespace_declarations: profile.limits.max_namespace_bindings,
+            allow_dtd: false,
+            ..Utf8XmlReaderOptions::default()
+        },
+        max_document_bytes: profile.limits.max_input_bytes,
+        ..XmlDocumentOptions::default()
+    };
+    let doc = XmlDocument::parse(xml_bytes, doc_opts).map_err(XmlSecurityError::from)?;
+
+    let sig_nodes: Vec<NodeId> = doc
+        .root()
+        .descendants(true)
+        .filter(|e| e.local_name() == "Signature" && e.namespace_uri() == DSIG_NS_URI)
+        .map(|e| e.node_id())
+        .collect();
+    if sig_nodes.is_empty() {
+        return Err(XmlSecurityError::new(
+            XmlSecurityFailureKind::TargetNotFound,
+            "CXML_SEC_SIGNATURE_NOT_FOUND",
+        ));
+    }
+    if sig_nodes.len() > 1 {
+        return Err(XmlSecurityError::new(
+            XmlSecurityFailureKind::AmbiguousTarget,
+            "CXML_SEC_MULTIPLE_SIGNATURES",
+        ));
+    }
+    let Some(&sig_id) = sig_nodes.first() else {
+        return Err(XmlSecurityError::new(
+            XmlSecurityFailureKind::TargetNotFound,
+            "CXML_SEC_SIGNATURE_NOT_FOUND",
+        ));
+    };
+
+    verify_document_signature_with_resolver(
+        &doc,
+        sig_id,
+        profile,
+        trust_policy,
+        None,
+        Some((resolver, detached_options)),
+    )
 }
 
 /// Parses and verifies the unique `<ds:Signature>` element inside `xml_bytes` against `profile`
@@ -181,6 +271,24 @@ fn verify_document_signature_inner(
     profile: &XmlSignatureProfile,
     trust_policy: &dyn XmlTrustPolicy,
     detached_resources: Option<&HashMap<String, Vec<u8>>>,
+) -> Result<VerifiedXmlSelection, XmlSecurityError> {
+    verify_document_signature_with_resolver(
+        doc,
+        signature_node,
+        profile,
+        trust_policy,
+        detached_resources,
+        None,
+    )
+}
+
+fn verify_document_signature_with_resolver(
+    doc: &XmlDocument,
+    signature_node: NodeId,
+    profile: &XmlSignatureProfile,
+    trust_policy: &dyn XmlTrustPolicy,
+    detached_resources: Option<&HashMap<String, Vec<u8>>>,
+    resolver_ctx: Option<(&dyn DetachedResourceResolver, DetachedVerificationOptions)>,
 ) -> Result<VerifiedXmlSelection, XmlSecurityError> {
     let limits = &profile.limits;
     if doc.raw_utf8().len() > limits.max_input_bytes {
@@ -367,14 +475,20 @@ fn verify_document_signature_inner(
             profile,
             &profile_id_map,
             detached_resources,
+            resolver_ctx,
             &mut b64_budget,
             &mut work_units,
         )?;
         verified_refs.push(vref);
     }
 
-    // Extract KeyInfo (permanently forbidding ds:RetrievalMethod).
-    let key_info = extract_key_info(sig_elem, limits, &mut b64_budget)?;
+    // Extract KeyInfo (permanently forbidding ds:RetrievalMethod and conflicting key material).
+    let key_info = extract_key_info(
+        sig_elem,
+        limits,
+        profile.minimum_rsa_key_size_bits,
+        &mut b64_budget,
+    )?;
 
     // Decode SignatureValue within Base64 budget.
     let sig_val_b64 = sig_val_elem.inner_text();
@@ -449,6 +563,7 @@ fn verify_reference(
     profile: &XmlSignatureProfile,
     profile_id_map: &HashMap<String, NodeId>,
     detached_resources: Option<&HashMap<String, Vec<u8>>>,
+    resolver_ctx: Option<(&dyn DetachedResourceResolver, DetachedVerificationOptions)>,
     b64_budget: &mut usize,
     work_units: &mut u64,
 ) -> Result<VerifiedReference, XmlSecurityError> {
@@ -494,6 +609,7 @@ fn verify_reference(
     let mut ref_c14n = XmlCanonicalizationAlgorithm::ExclusiveC14n10WithoutComments;
     let mut ref_inclusive_prefixes: Vec<String> = Vec::new();
     let mut saw_c14n = false;
+    let mut saw_base64_transform = false;
     let mut xpath_filter_clauses: Vec<(XmlDsigXPathFilter, Option<NodeId>)> = Vec::new();
 
     if let Some(transforms_elem) = ref_elem.first_child_element("Transforms", DSIG_NS_URI) {
@@ -515,6 +631,10 @@ fn verify_reference(
                     "CXML_SEC_MISSING_TRANSFORM_ALG",
                 )
             })?;
+            if tx_uri == XMLDSIG_BASE64_TRANSFORM_URI && resolver_ctx.is_some() {
+                saw_base64_transform = true;
+                continue;
+            }
             let tx_alg = XmlTransformAlgorithm::from_uri(tx_uri)?;
             if !profile.allowed_transforms.contains(&tx_alg) {
                 return Err(XmlSecurityError::new(
@@ -679,29 +799,79 @@ fn verify_reference(
                 "CXML_SEC_EXTERNAL_URI_FORBIDDEN",
             ));
         }
+        let is_cid = lower.starts_with("cid:");
+        if is_cid {
+            validate_content_id_uri(uri)?;
+            if let Some((_, opts)) = resolver_ctx
+                && !opts.allow_content_id_references
+            {
+                return Err(XmlSecurityError::new(
+                    XmlSecurityFailureKind::ProfileMismatch,
+                    "CXML_SEC_CID_REF_DISALLOWED",
+                ));
+            }
+        }
         if !profile.allow_detached_reference {
             return Err(XmlSecurityError::new(
                 XmlSecurityFailureKind::ProfileMismatch,
                 "CXML_SEC_DETACHED_REF_DISALLOWED",
             ));
         }
-        let data = detached_resources
-            .and_then(|map| map.get(uri))
-            .ok_or_else(|| {
+        if let Some((resolver, _opts)) = resolver_ctx {
+            let resource = resolver.resolve(uri)?.ok_or_else(|| {
                 XmlSecurityError::new(
                     XmlSecurityFailureKind::TargetNotFound,
                     "CXML_SEC_DETACHED_NOT_FOUND",
                 )
             })?;
-        if data.len() > limits.max_expanded_canonical_bytes {
-            return Err(XmlSecurityError::new(
-                XmlSecurityFailureKind::LimitExceeded,
-                "CXML_SEC_LIMIT_CANONICAL_BYTES",
-            ));
+            if is_cid && !resource.is_content_id() {
+                return Err(XmlSecurityError::new(
+                    XmlSecurityFailureKind::ProfileMismatch,
+                    "CXML_SEC_CID_REF_DISALLOWED",
+                ));
+            }
+            match resource.content_kind() {
+                XmlDetachedContentKind::Base64Text if !saw_base64_transform => {
+                    return Err(XmlSecurityError::new(
+                        XmlSecurityFailureKind::ProfileMismatch,
+                        "CXML_SEC_MISSING_BASE64_TRANSFORM",
+                    ));
+                }
+                XmlDetachedContentKind::BinaryOctets if saw_base64_transform => {
+                    return Err(XmlSecurityError::new(
+                        XmlSecurityFailureKind::ProfileMismatch,
+                        "CXML_SEC_UNEXPECTED_TRANSFORM",
+                    ));
+                }
+                XmlDetachedContentKind::CanonicalizedXml if saw_base64_transform => {
+                    return Err(XmlSecurityError::new(
+                        XmlSecurityFailureKind::ProfileMismatch,
+                        "CXML_SEC_UNEXPECTED_TRANSFORM",
+                    ));
+                }
+                _ => {}
+            }
+            let buf = resource.materialize_transformed_bytes(ref_c14n, limits)?;
+            (None, buf)
+        } else {
+            let data = detached_resources
+                .and_then(|map| map.get(uri))
+                .ok_or_else(|| {
+                    XmlSecurityError::new(
+                        XmlSecurityFailureKind::TargetNotFound,
+                        "CXML_SEC_DETACHED_NOT_FOUND",
+                    )
+                })?;
+            if data.len() > limits.max_expanded_canonical_bytes {
+                return Err(XmlSecurityError::new(
+                    XmlSecurityFailureKind::LimitExceeded,
+                    "CXML_SEC_LIMIT_CANONICAL_BYTES",
+                ));
+            }
+            let mut buf = ScrubbedBuf::with_capacity(data.len());
+            buf.extend_from_slice(data.as_slice());
+            (None, buf)
         }
-        let mut buf = ScrubbedBuf::with_capacity(data.len());
-        buf.extend_from_slice(data.as_slice());
-        (None, buf)
     };
 
     let computed = digest_alg.digest_bytes(verified_bytes.as_slice());
@@ -743,45 +913,15 @@ fn canonicalize_ref_target(
 fn extract_key_info(
     sig_elem: XmlElementView<'_>,
     limits: &XmlSecurityLimits,
+    min_rsa_bits: usize,
     b64_budget: &mut usize,
 ) -> Result<XmlKeyInfo, XmlSecurityError> {
     let Some(ki_elem) = sig_elem.first_child_element("KeyInfo", DSIG_NS_URI) else {
         return Ok(XmlKeyInfo::default());
     };
-    // Permanently reject ds:RetrievalMethod (SSRF / dynamic key-confusion vector).
-    if ki_elem
-        .descendants(false)
-        .any(|e| e.local_name() == "RetrievalMethod" && e.namespace_uri() == DSIG_NS_URI)
-    {
-        return Err(XmlSecurityError::new(
-            XmlSecurityFailureKind::ProfileMismatch,
-            "CXML_SEC_RETRIEVAL_METHOD_FORBIDDEN",
-        ));
-    }
-
-    let mut certs = Vec::new();
-    for x509_cert_el in ki_elem
-        .descendants(false)
-        .filter(|e| e.local_name() == "X509Certificate" && e.namespace_uri() == DSIG_NS_URI)
-    {
-        if certs.len() >= limits.max_certificates_in_key_info {
-            return Err(XmlSecurityError::new(
-                XmlSecurityFailureKind::LimitExceeded,
-                "CXML_SEC_LIMIT_KEYINFO_CERTS",
-            ));
-        }
-        let cert_der = decode_budgeted_base64(x509_cert_el.inner_text().as_str(), b64_budget)?;
-        certs.push(cert_der.as_slice().to_vec());
-    }
-
-    let key_name = ki_elem
-        .first_child_element("KeyName", DSIG_NS_URI)
-        .map(|kn| kn.inner_text().as_str().to_owned());
-
-    Ok(XmlKeyInfo {
-        x509_certificates_der: certs,
-        key_name,
-    })
+    let parsed =
+        XmlKeyInfoMatcher::parse_key_info_element(ki_elem, limits, min_rsa_bits, b64_budget)?;
+    Ok(parsed.to_xml_key_info())
 }
 
 fn extract_inclusive_prefixes(
@@ -1094,6 +1234,137 @@ pub fn sign_enveloping_xml(
         digest: digest.as_slice(),
     })?;
     finalize_placeholder(&real_placeholder, sig_bytes.as_slice())
+}
+
+/// Produces a detached `<ds:Signature>` over typed caller-bound [`XmlDetachedResource`]
+/// instances (supporting raw binary / `cid:` attachments, `#base64` transform, and canonicalized
+/// XML detached payloads).
+pub fn sign_detached_resources(
+    resources: &[XmlDetachedResource],
+    c14n_alg: XmlCanonicalizationAlgorithm,
+    digest_alg: XmlDigestAlgorithm,
+    signer: &dyn XmlDigestSigner,
+) -> Result<ScrubbedBuf, XmlSecurityError> {
+    if resources.is_empty() {
+        return Err(XmlSecurityError::new(
+            XmlSecurityFailureKind::InvalidInput,
+            "CXML_SEC_EMPTY_REFERENCES",
+        ));
+    }
+    let limits = XmlSecurityLimits::default();
+    let sig_alg = signer.algorithm();
+
+    let mut w = Utf8XmlWriter::new(Utf8XmlWriterOptions::default());
+    w.write_start_element_ns(Some("ds"), "Signature", Some(DSIG_NS_URI))
+        .map_err(XmlSecurityError::from)?;
+    w.write_start_element("ds:SignedInfo")
+        .map_err(XmlSecurityError::from)?;
+    w.write_start_element("ds:CanonicalizationMethod")
+        .map_err(XmlSecurityError::from)?;
+    w.write_attribute("Algorithm", canonicalization_algorithm_uri(c14n_alg))
+        .map_err(XmlSecurityError::from)?;
+    w.write_end_element().map_err(XmlSecurityError::from)?;
+    w.write_start_element("ds:SignatureMethod")
+        .map_err(XmlSecurityError::from)?;
+    w.write_attribute("Algorithm", sig_alg.uri())
+        .map_err(XmlSecurityError::from)?;
+    w.write_end_element().map_err(XmlSecurityError::from)?;
+
+    for res in resources {
+        let digest_res = res.compute_digest(digest_alg, c14n_alg, &limits)?;
+        let digest_b64 = BASE64_STD.encode(digest_res.digest.as_slice());
+
+        w.write_start_element("ds:Reference")
+            .map_err(XmlSecurityError::from)?;
+        w.write_attribute("URI", res.reference_uri())
+            .map_err(XmlSecurityError::from)?;
+        match res.content_kind() {
+            XmlDetachedContentKind::BinaryOctets => {}
+            XmlDetachedContentKind::Base64Text => {
+                w.write_start_element("ds:Transforms")
+                    .map_err(XmlSecurityError::from)?;
+                w.write_start_element("ds:Transform")
+                    .map_err(XmlSecurityError::from)?;
+                w.write_attribute("Algorithm", XMLDSIG_BASE64_TRANSFORM_URI)
+                    .map_err(XmlSecurityError::from)?;
+                w.write_end_element().map_err(XmlSecurityError::from)?;
+                w.write_end_element().map_err(XmlSecurityError::from)?;
+            }
+            XmlDetachedContentKind::CanonicalizedXml => {
+                w.write_start_element("ds:Transforms")
+                    .map_err(XmlSecurityError::from)?;
+                w.write_start_element("ds:Transform")
+                    .map_err(XmlSecurityError::from)?;
+                w.write_attribute("Algorithm", canonicalization_algorithm_uri(c14n_alg))
+                    .map_err(XmlSecurityError::from)?;
+                if c14n_alg.is_exclusive() && !res.inclusive_namespace_prefixes().is_empty() {
+                    let prefixes: Vec<&str> = res
+                        .inclusive_namespace_prefixes()
+                        .iter()
+                        .map(String::as_str)
+                        .collect();
+                    write_inclusive_namespaces(&mut w, &prefixes)?;
+                }
+                w.write_end_element().map_err(XmlSecurityError::from)?;
+                w.write_end_element().map_err(XmlSecurityError::from)?;
+            }
+        }
+        w.write_start_element("ds:DigestMethod")
+            .map_err(XmlSecurityError::from)?;
+        w.write_attribute("Algorithm", digest_alg.uri())
+            .map_err(XmlSecurityError::from)?;
+        w.write_end_element().map_err(XmlSecurityError::from)?;
+        w.write_start_element("ds:DigestValue")
+            .map_err(XmlSecurityError::from)?;
+        w.write_text(&digest_b64).map_err(XmlSecurityError::from)?;
+        w.write_end_element().map_err(XmlSecurityError::from)?;
+        w.write_end_element().map_err(XmlSecurityError::from)?;
+    }
+
+    w.write_end_element().map_err(XmlSecurityError::from)?; // SignedInfo
+    w.write_start_element("ds:SignatureValue")
+        .map_err(XmlSecurityError::from)?;
+    w.write_text(PLACEHOLDER_SIG)
+        .map_err(XmlSecurityError::from)?;
+    w.write_end_element().map_err(XmlSecurityError::from)?;
+    if let Some(cert_der) = signer.x509_certificate_der() {
+        w.write_start_element("ds:KeyInfo")
+            .map_err(XmlSecurityError::from)?;
+        w.write_start_element("ds:X509Data")
+            .map_err(XmlSecurityError::from)?;
+        w.write_start_element("ds:X509Certificate")
+            .map_err(XmlSecurityError::from)?;
+        w.write_text(&BASE64_STD.encode(cert_der))
+            .map_err(XmlSecurityError::from)?;
+        w.write_end_element().map_err(XmlSecurityError::from)?;
+        w.write_end_element().map_err(XmlSecurityError::from)?;
+        w.write_end_element().map_err(XmlSecurityError::from)?;
+    }
+    w.write_end_element().map_err(XmlSecurityError::from)?; // Signature
+    let placeholder = w.finish().map_err(XmlSecurityError::from)?;
+
+    let doc = XmlDocument::parse(placeholder.as_slice(), XmlDocumentOptions::default())
+        .map_err(XmlSecurityError::from)?;
+    let si_elem = doc
+        .root()
+        .first_child_element("SignedInfo", DSIG_NS_URI)
+        .ok_or_else(|| {
+            XmlSecurityError::new(
+                XmlSecurityFailureKind::TargetNotFound,
+                "CXML_SEC_SIGNED_INFO",
+            )
+        })?;
+    let c14n_opts = XmlCanonicalizationOptions::new(c14n_alg);
+    let canonical_si = canonicalize_element(si_elem, &c14n_opts).map_err(XmlSecurityError::from)?;
+    let digest = sig_alg
+        .digest_algorithm()
+        .digest_bytes(canonical_si.as_slice());
+    let sig_bytes = signer.sign_signed_info(XmlSigningInput {
+        algorithm: sig_alg,
+        canonical_signed_info: canonical_si.as_slice(),
+        digest: digest.as_slice(),
+    })?;
+    finalize_placeholder(&placeholder, sig_bytes.as_slice())
 }
 
 /// Produces a detached `<ds:Signature>` over caller-supplied `(uri, bytes)` resource slices.

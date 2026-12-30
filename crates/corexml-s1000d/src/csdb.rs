@@ -1,8 +1,8 @@
 //! Air-gapped S1000D CSDB ZIP and directory package reader with symlink/traversal confinement,
-//! OASIS XML catalog support, SSRF-blocked `xlink:href` ICN resolution, SVG sanitization, and
-//! opt-in catalog-jailed DTD `NDATA` unparsed-entity extraction.
+//! OASIS XML catalog support, SSRF-blocked `xlink:href` + `URN:S1000D:` ICN resolution, SVG
+//! sanitization, and opt-in catalog-jailed DTD `NDATA` unparsed-entity extraction.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
@@ -10,13 +10,16 @@ use std::path::{Component, Path, PathBuf};
 use corexml_catalogs::{XmlCatalog, XmlCatalogOptions};
 use corexml_dom::XmlDocument;
 use corexml_dtd_infoset::{DtdInfosetOptions, DtdInfosetReader};
-use corexml_linking::{AllowlistedLinkPolicy, ExternalLinkPolicy, XLINK_NS};
+use corexml_linking::{XLINK_NS, XLinkGraph, XLinkGraphOptions};
 use corexml_svg_sanitizer::{SvgSanitizationReport, SvgSanitizerOptions, sanitize_svg};
 use corexml_zip::{XmlZipPackageLimits, XmlZipPackageReader, ZipFailureKind};
 
 use crate::brex::{BrexValidationOptions, BrexValidationResult, BrexValidator};
 use crate::error::{S1000DError, S1000DFailureKind};
-use crate::identifiers::{DmcCode, IcnCode, IcnParser};
+use crate::identifiers::{DmcCode, DmcParser, IcnCode, IcnParser};
+
+const MAX_DIRECTORY_DEPTH: usize = 32;
+const MAX_PATH_LENGTH: usize = 512;
 
 /// Quotas and feature switches for [`CsdbPackageReader`].
 #[derive(Debug, Clone)]
@@ -123,6 +126,7 @@ pub struct SanitizedIcnResult {
 pub struct CsdbPackageReader {
     is_zip_backed: bool,
     entries: BTreeMap<String, Vec<u8>>,
+    dmc_index: BTreeMap<String, String>,
     entry_paths: Vec<String>,
     catalog: XmlCatalog,
     options: CsdbPackageOptions,
@@ -165,7 +169,7 @@ impl CsdbPackageReader {
     }
 
     /// Opens a CSDB package from a local directory, rejecting symlinks (including dangling),
-    /// parent traversal (`..`), root escapes, and quota violations.
+    /// parent traversal (`..`), root escapes, depth > 32, and quota violations.
     pub fn open_directory(
         root_dir: &Path,
         options: CsdbPackageOptions,
@@ -202,11 +206,18 @@ impl CsdbPackageReader {
                 "Failed to canonicalize CSDB root directory.",
             )
         })?;
-        let mut pending = vec![canon_root.clone()];
+        let mut pending = vec![(canon_root.clone(), 0usize)];
         let mut entries = BTreeMap::new();
         let mut total_bytes = 0u64;
 
-        while let Some(dir) = pending.pop() {
+        while let Some((dir, depth)) = pending.pop() {
+            if depth > MAX_DIRECTORY_DEPTH {
+                return Err(S1000DError::new(
+                    S1000DFailureKind::LimitExceeded,
+                    "S1000D_CSDB_MAX_DIR_DEPTH",
+                    "CSDB directory exceeded maximum allowed nesting depth.",
+                ));
+            }
             let rd = fs::read_dir(&dir).map_err(|_| {
                 S1000DError::new(
                     S1000DFailureKind::InvalidPackage,
@@ -252,7 +263,7 @@ impl CsdbPackageReader {
                     ));
                 }
                 if em.is_dir() {
-                    pending.push(canon_item);
+                    pending.push((canon_item, depth.saturating_add(1)));
                 } else if em.is_file() {
                     if entries.len() >= options.max_entries {
                         return Err(S1000DError::new(
@@ -292,6 +303,22 @@ impl CsdbPackageReader {
         options: CsdbPackageOptions,
     ) -> Result<Self, S1000DError> {
         let entry_paths: Vec<String> = entries.keys().cloned().collect();
+        let mut dmc_index: BTreeMap<String, String> = BTreeMap::new();
+        for path in &entry_paths {
+            let file_name = path.rsplit('/').next().unwrap_or(path.as_str());
+            if let Some(dmc) = DmcParser::try_parse(file_name, true) {
+                let key = dmc.to_canonical_base_code();
+                if dmc_index.contains_key(&key) {
+                    return Err(S1000DError::new(
+                        S1000DFailureKind::DuplicateElement,
+                        "S1000D_CSDB_DUPLICATE_DMC",
+                        "CSDB contains multiple entries resolving to the same DMC.",
+                    ));
+                }
+                dmc_index.insert(key, path.clone());
+            }
+        }
+
         let cat_path = options.catalog_relative_path.clone().or_else(|| {
             entry_paths
                 .iter()
@@ -317,6 +344,7 @@ impl CsdbPackageReader {
         Ok(Self {
             is_zip_backed,
             entries,
+            dmc_index,
             entry_paths,
             catalog,
             options,
@@ -347,8 +375,7 @@ impl CsdbPackageReader {
         relative_path: &str,
         max_bytes: usize,
     ) -> Result<&[u8], S1000DError> {
-        let norm = relative_path.replace('\\', "/");
-        validate_relative_path(&norm)?;
+        let norm = self.resolve_safe_icn_href(relative_path)?;
         let bytes = self.entries.get(&norm).map(Vec::as_slice).ok_or_else(|| {
             S1000DError::new(
                 S1000DFailureKind::AssetNotFound,
@@ -366,11 +393,14 @@ impl CsdbPackageReader {
         Ok(bytes)
     }
 
-    /// Locates raw UTF-8 bytes of the data module matching `dmc` (by canonical code or base code).
+    /// Locates raw UTF-8 bytes of the data module matching `dmc` (by canonical base code).
     #[must_use]
     pub fn try_read_data_module_bytes(&self, dmc: &DmcCode) -> Option<&[u8]> {
-        let full = dmc.to_canonical_code();
         let base = dmc.to_canonical_base_code();
+        if let Some(entry_path) = self.dmc_index.get(&base) {
+            return self.entries.get(entry_path).map(Vec::as_slice);
+        }
+        let full = dmc.to_canonical_code();
         self.entries
             .iter()
             .find(|(k, _)| {
@@ -400,49 +430,123 @@ impl CsdbPackageReader {
         )
     }
 
-    /// Resolves `xlink:href` ICN references in `document`, blocking external URLs (SSRF).
+    /// Resolves `xlink:href` ICN references (including `URN:S1000D:<ICN>`) in `document`,
+    /// skipping same-document `#fragment` links, deduplicating hrefs, and blocking external URLs.
     pub fn resolve_icn_references(
         &self,
         document: &XmlDocument,
     ) -> Result<Vec<CsdbIcnReference>, S1000DError> {
-        let policy = AllowlistedLinkPolicy::default();
+        let graph_opts = XLinkGraphOptions {
+            max_links: self.options.max_link_references.max(16),
+            ..XLinkGraphOptions::default()
+        };
+        let graph = XLinkGraph::parse(document, graph_opts).map_err(|e| {
+            S1000DError::new(
+                S1000DFailureKind::ExternalReferenceProhibited,
+                "S1000D_CSDB_XLINK_REJECTED",
+                e.to_string(),
+            )
+        })?;
+
         let mut refs = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+
+        for node in &graph.nodes {
+            if let Some(href) = node.href.as_deref() {
+                self.collect_icn_href(href, &mut seen, &mut refs)?;
+            }
+        }
         for el in document.root().descendants(true) {
             if let Some(href) = el.attribute("href", XLINK_NS) {
-                if refs.len() >= self.options.max_link_references {
-                    return Err(S1000DError::new(
-                        S1000DFailureKind::LimitExceeded,
-                        "S1000D_ICN_REF_LIMIT",
-                        "Exceeded max_link_references.",
-                    ));
-                }
-                if href.contains("://") && policy.check_link(href, None).is_err() {
-                    return Err(S1000DError::new(
-                        S1000DFailureKind::ExternalReferenceProhibited,
-                        "S1000D_EXTERNAL_ICN_BLOCKED",
-                        "External network ICN reference blocked by air-gap policy.",
-                    ));
-                }
-                let norm = href.replace('\\', "/");
-                validate_relative_path(&norm)?;
-                let file_name = norm.rsplit('/').next().unwrap_or(&norm);
-                let parsed_icn = IcnParser::try_parse(file_name, true);
-                refs.push(CsdbIcnReference {
-                    raw_href: href.to_owned(),
-                    normalized_entry_path: norm,
-                    parsed_icn,
-                });
+                self.collect_icn_href(href, &mut seen, &mut refs)?;
             }
         }
         Ok(refs)
     }
 
-    /// Reads and sanitizes an SVG ICN graphic via `corexml-svg-sanitizer`.
+    fn collect_icn_href(
+        &self,
+        raw_href: &str,
+        seen: &mut HashSet<String>,
+        out: &mut Vec<CsdbIcnReference>,
+    ) -> Result<(), S1000DError> {
+        let trimmed = raw_href.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            return Ok(());
+        }
+        if !seen.insert(trimmed.to_owned()) {
+            return Ok(());
+        }
+        if out.len() >= self.options.max_link_references {
+            return Err(S1000DError::new(
+                S1000DFailureKind::LimitExceeded,
+                "S1000D_ICN_REF_LIMIT",
+                "Exceeded max_link_references.",
+            ));
+        }
+        let normalized_entry_path = self.resolve_safe_icn_href(trimmed)?;
+        let file_name = normalized_entry_path
+            .rsplit('/')
+            .next()
+            .unwrap_or(&normalized_entry_path);
+        let parsed_icn = IcnParser::try_parse(file_name, true);
+        out.push(CsdbIcnReference {
+            raw_href: trimmed.to_owned(),
+            normalized_entry_path,
+            parsed_icn,
+        });
+        Ok(())
+    }
+
+    fn resolve_safe_icn_href(&self, raw_href: &str) -> Result<String, S1000DError> {
+        if raw_href.is_empty() || raw_href.len() > MAX_PATH_LENGTH {
+            return Err(S1000DError::new(
+                S1000DFailureKind::PathTraversalBlocked,
+                "S1000D_CSDB_INVALID_ICN_REF",
+                "ICN reference is empty or exceeds maximum length.",
+            ));
+        }
+        if raw_href.len() > 11
+            && raw_href
+                .get(..11)
+                .is_some_and(|p| p.eq_ignore_ascii_case("URN:S1000D:"))
+        {
+            let body = raw_href.get(11..).unwrap_or("");
+            let icn = IcnParser::parse(body, true)?;
+            let prefix = icn.to_canonical_base_code();
+            for entry in &self.entry_paths {
+                let file = entry.rsplit('/').next().unwrap_or(entry.as_str());
+                if file.starts_with(&prefix)
+                    && (file.len() == prefix.len()
+                        || file.as_bytes().get(prefix.len()) == Some(&b'.'))
+                {
+                    return Ok(entry.clone());
+                }
+            }
+            return Err(S1000DError::new(
+                S1000DFailureKind::AssetNotFound,
+                "S1000D_CSDB_ICN_NOT_FOUND",
+                "Referenced URN:S1000D ICN asset was not found inside the CSDB.",
+            ));
+        }
+        if has_uri_scheme(raw_href.trim_start()) {
+            return Err(S1000DError::new(
+                S1000DFailureKind::ExternalReferenceProhibited,
+                "S1000D_CSDB_SSRF_BLOCKED",
+                "External URI scheme in ICN reference is prohibited in air-gapped CSDB mode.",
+            ));
+        }
+        validate_relative_path(raw_href)?;
+        Ok(raw_href.to_owned())
+    }
+
+    /// Reads and sanitizes an SVG ICN graphic (by relative path or `URN:S1000D:<ICN>`) via
+    /// `corexml-svg-sanitizer`.
     pub fn read_and_sanitize_svg_icn(
         &self,
-        relative_path: &str,
+        relative_path_or_urn: &str,
     ) -> Result<SanitizedIcnResult, S1000DError> {
-        let raw = self.read_asset_bytes(relative_path, self.options.max_icn_bytes)?;
+        let raw = self.read_asset_bytes(relative_path_or_urn, self.options.max_icn_bytes)?;
         let (clean, report) = sanitize_svg(raw, self.options.svg_options).map_err(|e| {
             S1000DError::new(
                 S1000DFailureKind::InvalidGraphic,
@@ -456,7 +560,8 @@ impl CsdbPackageReader {
         })
     }
 
-    /// Reads a data module with opt-in `corexml-dtd-infoset` to extract unparsed `NDATA` ICN entities.
+    /// Reads a data module with opt-in `corexml-dtd-infoset` to extract unparsed `NDATA` ICN
+    /// entities, rejecting any external or traversing unparsed-entity `system_id`.
     pub fn read_with_dtd_infoset(
         &self,
         relative_path: &str,
@@ -470,6 +575,7 @@ impl CsdbPackageReader {
         }
         let raw = self.read_asset_bytes(relative_path, self.options.max_data_module_bytes)?;
         let opts = DtdInfosetOptions {
+            // corexml-lint: allow(CXML1004) -- gated behind explicit `enable_dtd_infoset_for_unparsed_entities` opt-in above
             allow_internal_subset: true,
             max_characters_in_document: self.options.max_data_module_bytes,
             max_characters_from_entities: self.options.max_characters_from_entities,
@@ -486,6 +592,13 @@ impl CsdbPackageReader {
         let mut entities = Vec::new();
         for ent in parsed.unparsed_entities().values() {
             let sys = ent.system_id.as_deref().unwrap_or("");
+            if !sys.is_empty() && is_disallowed_external_or_traversing_href(sys) {
+                return Err(S1000DError::new(
+                    S1000DFailureKind::ExternalReferenceProhibited,
+                    "S1000D_DTD_UNPARSED_EXTERNAL",
+                    "Unparsed entity declaration references a prohibited external or traversing location.",
+                ));
+            }
             let file_name = sys.rsplit('/').next().unwrap_or(sys);
             entities.push(CsdbDtdEntityInfo {
                 entity_name: ent.name.clone(),
@@ -512,6 +625,43 @@ impl CsdbPackageReader {
             unparsed_entities: entities,
         })
     }
+}
+
+pub(crate) fn is_disallowed_external_or_traversing_href(href: &str) -> bool {
+    if href.bytes().any(|b| b <= 0x1F || b == 0x7F) {
+        return true;
+    }
+    let trimmed = href.trim_start();
+    trimmed.is_empty()
+        || has_uri_scheme(trimmed)
+        || trimmed.starts_with('/')
+        || trimmed.starts_with('\\')
+        || href.contains("..")
+}
+
+pub(crate) fn has_uri_scheme(s: &str) -> bool {
+    if s.starts_with("//") {
+        return true;
+    }
+    let Some(colon) = s.find(':') else {
+        return false;
+    };
+    let slash = s.find('/');
+    let backslash = s.find('\\');
+    if slash.is_some_and(|i| i < colon) || backslash.is_some_and(|i| i < colon) {
+        return false;
+    }
+    let Some(cand) = s.get(..colon) else {
+        return false;
+    };
+    if cand.len() < 2 {
+        return false;
+    }
+    let first = cand.as_bytes().first().copied().unwrap_or(0);
+    first.is_ascii_alphabetic()
+        && cand
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
 }
 
 fn reject_symlink_ancestors(path: &Path) -> Result<(), S1000DError> {
@@ -560,19 +710,42 @@ fn read_bounded(path: &Path, max_bytes: u64) -> Result<Vec<u8>, S1000DError> {
 }
 
 fn validate_relative_path(path: &str) -> Result<(), S1000DError> {
-    if path.is_empty() || path.starts_with('/') || path.starts_with('\\') || path.contains('\\') {
+    if path.is_empty() || path.len() > MAX_PATH_LENGTH {
+        return Err(S1000DError::new(
+            S1000DFailureKind::PathTraversalBlocked,
+            "S1000D_PATH_INVALID",
+            "CSDB entry path is empty or exceeds maximum length.",
+        ));
+    }
+    if path.bytes().any(|b| b <= 0x1F || b == 0x7F)
+        || path.contains('%')
+        || path.contains('?')
+        || path.contains('#')
+    {
+        return Err(S1000DError::new(
+            S1000DFailureKind::PathTraversalBlocked,
+            "S1000D_PATH_DISALLOWED",
+            "CSDB path contains disallowed characters (control, %, ?, or #).",
+        ));
+    }
+    let trimmed_start = path.trim_start();
+    if path.starts_with('/')
+        || path.starts_with('\\')
+        || trimmed_start.starts_with('/')
+        || trimmed_start.starts_with('\\')
+        || path.contains('\\')
+    {
         return Err(S1000DError::new(
             S1000DFailureKind::PathTraversalBlocked,
             "S1000D_PATH_INVALID",
             "CSDB entry path must be relative with forward slashes.",
         ));
     }
-    let lower = path.to_ascii_lowercase();
-    if lower.contains("%2e") || lower.contains("%2f") || lower.contains("%5c") {
+    if has_uri_scheme(trimmed_start) {
         return Err(S1000DError::new(
-            S1000DFailureKind::PathTraversalBlocked,
-            "S1000D_PATH_ENCODED",
-            "Encoded traversal prohibited in CSDB path.",
+            S1000DFailureKind::ExternalReferenceProhibited,
+            "S1000D_CSDB_EXTERNAL_SCHEME",
+            "External URI schemes are prohibited inside an air-gapped CSDB package.",
         ));
     }
     for seg in path.split('/') {
@@ -580,7 +753,7 @@ fn validate_relative_path(path: &str) -> Result<(), S1000DError> {
             return Err(S1000DError::new(
                 S1000DFailureKind::PathTraversalBlocked,
                 "S1000D_PATH_TRAVERSAL",
-                "Traversal or scheme segment prohibited in CSDB path.",
+                "Traversal or drive-qualified segment prohibited in CSDB path.",
             ));
         }
     }

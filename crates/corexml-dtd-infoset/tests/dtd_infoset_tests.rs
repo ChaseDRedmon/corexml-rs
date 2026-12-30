@@ -219,3 +219,33 @@ fn security_guards_and_corexml_core_remains_dtd_prohibited() {
         XmlProcessingFailureKind::DtdProhibited
     );
 }
+
+#[test]
+fn internal_subset_preserves_notations_and_processing_instructions_together() {
+    let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE sample [
+  <!NOTATION sample_fmt SYSTEM "sample.fmt">
+  <?sample-pi mode="strict"?>
+]>
+<sample><item>ok</item></sample>"#;
+
+    let doc = DtdInfosetReader::parse_str(xml, &DtdInfosetOptions::default());
+    assert!(doc.is_ok(), "{doc:?}");
+    let Ok(doc) = doc else { return };
+
+    assert!(doc.get_notation("sample_fmt").is_some());
+    assert_eq!(
+        doc.get_notation("sample_fmt")
+            .and_then(|n| n.system_id.as_deref()),
+        Some("sample.fmt")
+    );
+    assert_eq!(doc.internal_subset_pis().len(), 1);
+    assert_eq!(
+        doc.internal_subset_pis().first().map(|p| p.target.as_str()),
+        Some("sample-pi")
+    );
+    assert_eq!(
+        doc.internal_subset_pis().first().map(|p| p.data.as_str()),
+        Some("mode=\"strict\"")
+    );
+}

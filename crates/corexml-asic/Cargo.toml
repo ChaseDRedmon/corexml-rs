@@ -19,6 +19,7 @@ fips = ["corexml-crypto/fips", "corexml-xades/fips"]
 post-quantum = ["corexml-crypto/post-quantum"]
 
 [dependencies]
+corexml-c14n = { workspace = true }
 corexml-core = { workspace = true }
 corexml-crypto = { workspace = true }
 corexml-dom = { workspace = true }

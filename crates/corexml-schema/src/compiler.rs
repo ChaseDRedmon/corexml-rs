@@ -110,7 +110,22 @@ struct ParsedSchemaDoc {
     target_ns: String,
     elem_qualified: bool,
     attr_qualified: bool,
+    block_default: BlockFlags,
+    final_default: FinalFlags,
     doc: Rc<XmlDocument>,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct BlockFlags {
+    extension: bool,
+    restriction: bool,
+    substitution: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct FinalFlags {
+    extension: bool,
+    restriction: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -133,7 +148,12 @@ struct CompilerState<'a> {
     elements: Vec<ElementDecl>,
     global_elements: HashMap<QNameKey, usize>,
     global_types: HashMap<QNameKey, TypeDef>,
+    simple_type_bases: HashMap<QNameKey, QNameKey>,
+    simple_type_finals: HashMap<QNameKey, FinalFlags>,
     substitution_members: HashMap<QNameKey, Vec<usize>>,
+    seen_identity_names: HashSet<QNameKey>,
+    key_and_unique_names: HashSet<QNameKey>,
+    pending_keyrefs: Vec<QNameKey>,
 }
 
 impl<'a> CompilerState<'a> {
@@ -152,7 +172,12 @@ impl<'a> CompilerState<'a> {
             elements: Vec::new(),
             global_elements: HashMap::new(),
             global_types: HashMap::new(),
+            simple_type_bases: HashMap::new(),
+            simple_type_finals: HashMap::new(),
             substitution_members: HashMap::new(),
+            seen_identity_names: HashSet::new(),
+            key_and_unique_names: HashSet::new(),
+            pending_keyrefs: Vec::new(),
         }
     }
 
@@ -244,6 +269,8 @@ impl<'a> CompilerState<'a> {
             .to_owned();
         let elem_qualified = root.attribute("elementFormDefault", "") == Some("qualified");
         let attr_qualified = root.attribute("attributeFormDefault", "") == Some("qualified");
+        let block_default = parse_block_flags(root.attribute("blockDefault", ""));
+        let final_default = parse_final_flags(root.attribute("finalDefault", ""));
 
         // Record key to deduplicate include/import cycles.
         if let Some(loc) = location {
@@ -285,6 +312,12 @@ impl<'a> CompilerState<'a> {
                     if let Some(name) = child.attribute("name", "") {
                         self.charge_component()?;
                         let key = QNameKey::new(target_ns.clone(), name);
+                        if self.raw_global_elements.contains_key(&key) {
+                            return Err(XmlSchemaError::new(
+                                XmlSchemaErrorCode::SchemaCompileError,
+                                format!("Duplicate global xs:element '{}'.", key.display_name()),
+                            ));
+                        }
                         self.raw_global_elements.insert(
                             key,
                             GlobalEntry {
@@ -298,6 +331,12 @@ impl<'a> CompilerState<'a> {
                     if let Some(name) = child.attribute("name", "") {
                         self.charge_component()?;
                         let key = QNameKey::new(target_ns.clone(), name);
+                        if self.raw_global_attrs.contains_key(&key) {
+                            return Err(XmlSchemaError::new(
+                                XmlSchemaErrorCode::SchemaCompileError,
+                                format!("Duplicate global xs:attribute '{}'.", key.display_name()),
+                            ));
+                        }
                         self.raw_global_attrs.insert(
                             key,
                             GlobalEntry {
@@ -311,6 +350,12 @@ impl<'a> CompilerState<'a> {
                     if let Some(name) = child.attribute("name", "") {
                         self.charge_component()?;
                         let key = QNameKey::new(target_ns.clone(), name);
+                        if self.raw_global_types.contains_key(&key) {
+                            return Err(XmlSchemaError::new(
+                                XmlSchemaErrorCode::SchemaCompileError,
+                                format!("Duplicate global XSD type '{}'.", key.display_name()),
+                            ));
+                        }
                         self.raw_global_types.insert(
                             key,
                             GlobalEntry {
@@ -354,6 +399,8 @@ impl<'a> CompilerState<'a> {
             target_ns,
             elem_qualified,
             attr_qualified,
+            block_default,
+            final_default,
             doc: Rc::new(doc),
         });
 
@@ -397,10 +444,79 @@ impl<'a> CompilerState<'a> {
             .iter()
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
+        for (key, entry) in &type_entries {
+            let pdoc = self.get_doc(entry.doc_idx)?.clone();
+            if let Some(el) = pdoc.doc.element(entry.elem_id)
+                && el.local_name() == "simpleType"
+            {
+                let ff = el
+                    .attribute("final", "")
+                    .map(|v| parse_final_flags(Some(v)))
+                    .unwrap_or(pdoc.final_default);
+                let base_q = if let Some(r_el) = el.first_child_element("restriction", XSD_NS_URI)
+                    && let Some(b_attr) = r_el.attribute("base", "")
+                {
+                    Some(self.resolve_qname(r_el, b_attr)?)
+                } else {
+                    None
+                };
+                self.simple_type_finals.insert(key.clone(), ff);
+                if let Some(bq) = base_q {
+                    self.simple_type_bases.insert(key.clone(), bq);
+                }
+            }
+        }
         for (key, entry) in type_entries {
             let mut active = HashSet::new();
             let def = self.compile_type_entry(&entry, 0, &mut active)?;
             self.global_types.insert(key, def);
+        }
+
+        // Enforce `final` constraints on derived global complex and simple types.
+        for (key, td) in &self.global_types {
+            match td {
+                TypeDef::Complex(ct) => {
+                    if let Some(ref bq) = ct.base
+                        && let Some(TypeDef::Complex(bct)) = self.global_types.get(bq)
+                    {
+                        if ct.derived_by_extension && bct.final_extension {
+                            return Err(XmlSchemaError::new(
+                                XmlSchemaErrorCode::SchemaCompileError,
+                                format!(
+                                    "Type '{}' cannot extend final base type '{}'.",
+                                    key.display_name(),
+                                    bq.display_name()
+                                ),
+                            ));
+                        }
+                        if !ct.derived_by_extension && bct.final_restriction {
+                            return Err(XmlSchemaError::new(
+                                XmlSchemaErrorCode::SchemaCompileError,
+                                format!(
+                                    "Type '{}' cannot restrict final base type '{}'.",
+                                    key.display_name(),
+                                    bq.display_name()
+                                ),
+                            ));
+                        }
+                    }
+                }
+                TypeDef::Simple(_) => {
+                    if let Some(bq) = self.simple_type_bases.get(key)
+                        && let Some(ff) = self.simple_type_finals.get(bq)
+                        && ff.restriction
+                    {
+                        return Err(XmlSchemaError::new(
+                            XmlSchemaErrorCode::SchemaCompileError,
+                            format!(
+                                "Simple type '{}' cannot restrict final base type '{}'.",
+                                key.display_name(),
+                                bq.display_name()
+                            ),
+                        ));
+                    }
+                }
+            }
         }
 
         let elem_entries: Vec<(QNameKey, GlobalEntry)> = self
@@ -412,14 +528,79 @@ impl<'a> CompilerState<'a> {
             let mut active = HashSet::new();
             let decl = self.compile_element_entry(&entry, true, 0, &mut active)?;
             let idx = self.elements.len();
-            if let Some(ref head) = decl.substitution_group {
-                self.substitution_members
-                    .entry(head.clone())
-                    .or_default()
-                    .push(idx);
-            }
             self.elements.push(decl);
             self.global_elements.insert(key, idx);
+        }
+
+        // Validate substitutionGroup targets, detect cycles, and build transitive closure
+        // respecting `block="substitution"` / `#all`.
+        let mut direct_subs: Vec<(usize, QNameKey)> = Vec::new();
+        for (&idx, decl) in self
+            .global_elements
+            .values()
+            .filter_map(|idx| self.elements.get(*idx).map(|d| (idx, d)))
+        {
+            if let Some(ref head) = decl.substitution_group {
+                if !self.global_elements.contains_key(head) {
+                    return Err(XmlSchemaError::new(
+                        XmlSchemaErrorCode::SchemaCompileError,
+                        format!(
+                            "substitutionGroup head '{}' is not declared.",
+                            head.display_name()
+                        ),
+                    ));
+                }
+                direct_subs.push((idx, head.clone()));
+            }
+        }
+        for (member_idx, first_head) in direct_subs {
+            let mut visited = HashSet::new();
+            if let Some(mdecl) = self.elements.get(member_idx) {
+                visited.insert(mdecl.name.clone());
+            }
+            let mut cur_head = first_head;
+            for _ in 0..64 {
+                if !visited.insert(cur_head.clone()) {
+                    return Err(XmlSchemaError::new(
+                        XmlSchemaErrorCode::SchemaCompileError,
+                        "Cyclic substitutionGroup chain detected.",
+                    ));
+                }
+                let Some(&head_idx) = self.global_elements.get(&cur_head) else {
+                    break;
+                };
+                let Some(head_decl) = self.elements.get(head_idx) else {
+                    break;
+                };
+                if !head_decl.block_substitution {
+                    let list = self
+                        .substitution_members
+                        .entry(cur_head.clone())
+                        .or_default();
+                    if !list.contains(&member_idx) {
+                        list.push(member_idx);
+                    }
+                } else {
+                    break;
+                }
+                match head_decl.substitution_group {
+                    Some(ref next_head) => cur_head = next_head.clone(),
+                    None => break,
+                }
+            }
+        }
+
+        // Verify all xs:keyref/@refer targets point to a declared xs:key or xs:unique.
+        for refer in &self.pending_keyrefs {
+            if !self.key_and_unique_names.contains(refer) {
+                return Err(XmlSchemaError::new(
+                    XmlSchemaErrorCode::SchemaCompileError,
+                    format!(
+                        "xs:keyref references unknown xs:key or xs:unique '{}'.",
+                        refer.display_name()
+                    ),
+                ));
+            }
         }
 
         // Enforce UPA across all complex types (global and inline) when requested.
@@ -438,6 +619,7 @@ impl<'a> CompilerState<'a> {
             elements: self.elements,
             global_elements: self.global_elements,
             global_types: self.global_types,
+            simple_type_bases: self.simple_type_bases,
             substitution_members: self.substitution_members,
         })
     }
@@ -714,9 +896,22 @@ impl<'a> CompilerState<'a> {
         active: &mut HashSet<QNameKey>,
     ) -> Result<ComplexTypeDef, XmlSchemaError> {
         self.enter_depth(depth)?;
+        let (doc_block_default, doc_final_default) = {
+            let pdoc = self.get_doc(doc_idx)?;
+            (pdoc.block_default, pdoc.final_default)
+        };
         let is_abstract = elem.attribute("abstract", "") == Some("true");
         let is_mixed_attr = elem.attribute("mixed", "") == Some("true");
+        let bf = elem
+            .attribute("block", "")
+            .map(|v| parse_block_flags(Some(v)))
+            .unwrap_or(doc_block_default);
+        let ff = elem
+            .attribute("final", "")
+            .map(|v| parse_final_flags(Some(v)))
+            .unwrap_or(doc_final_default);
         let mut base = None;
+        let mut derived_by_extension = false;
         let mut content = ContentModel::Empty;
         let mut attributes = Vec::new();
         let mut any_attribute = None;
@@ -759,6 +954,7 @@ impl<'a> CompilerState<'a> {
                         c.namespace_uri() == XSD_NS_URI
                             && matches!(c.local_name(), "extension" | "restriction")
                     }) {
+                        derived_by_extension = deriv.local_name() == "extension";
                         let base_q = deriv
                             .attribute("base", "")
                             .map(|b| self.resolve_qname(deriv, b))
@@ -795,6 +991,7 @@ impl<'a> CompilerState<'a> {
                         c.namespace_uri() == XSD_NS_URI
                             && matches!(c.local_name(), "extension" | "restriction")
                     }) {
+                        derived_by_extension = deriv.local_name() == "extension";
                         let mut base_particle = None;
                         if let Some(base_attr) = deriv.attribute("base", "") {
                             let bq = self.resolve_qname(deriv, base_attr)?;
@@ -875,7 +1072,12 @@ impl<'a> CompilerState<'a> {
 
         Ok(ComplexTypeDef {
             base,
+            derived_by_extension,
             is_abstract,
+            block_extension: bf.extension,
+            block_restriction: bf.restriction,
+            final_extension: ff.extension,
+            final_restriction: ff.restriction,
             content,
             attributes,
             any_attribute,
@@ -1314,20 +1516,53 @@ impl<'a> CompilerState<'a> {
             {
                 fields.push(self.parse_id_path(f_el, f_el.attribute("xpath", "").unwrap_or(""))?);
             }
+            let c_qname = QNameKey::new(target_ns.clone(), c_name);
+            if !self.seen_identity_names.insert(c_qname.clone()) {
+                return Err(XmlSchemaError::new(
+                    XmlSchemaErrorCode::SchemaCompileError,
+                    format!(
+                        "Duplicate identity constraint name '{}'.",
+                        c_qname.display_name()
+                    ),
+                ));
+            }
+            match kind {
+                IdentityConstraintKind::Key | IdentityConstraintKind::Unique => {
+                    self.key_and_unique_names.insert(c_qname.clone());
+                }
+                IdentityConstraintKind::KeyRef => {
+                    let Some(ref r) = refer else {
+                        return Err(XmlSchemaError::new(
+                            XmlSchemaErrorCode::SchemaCompileError,
+                            "xs:keyref requires a refer attribute.",
+                        ));
+                    };
+                    self.pending_keyrefs.push(r.clone());
+                }
+            }
             identity_constraints.push(IdentityConstraint {
                 kind,
-                name: QNameKey::new(target_ns.clone(), c_name),
+                name: c_qname,
                 refer,
                 selector,
                 fields,
             });
         }
 
+        let doc_block_default = self.get_doc(doc_idx)?.block_default;
+        let elem_block = elem
+            .attribute("block", "")
+            .map(|v| parse_block_flags(Some(v)))
+            .unwrap_or(doc_block_default);
+
         Ok(ElementDecl {
             name: QNameKey::new(ns, name),
             type_ref,
             nillable: elem.attribute("nillable", "") == Some("true"),
             is_abstract: elem.attribute("abstract", "") == Some("true"),
+            block_extension: elem_block.extension,
+            block_restriction: elem_block.restriction,
+            block_substitution: elem_block.substitution,
             fixed: elem.attribute("fixed", "").map(str::to_owned),
             default: elem.attribute("default", "").map(str::to_owned),
             substitution_group,
@@ -1597,6 +1832,46 @@ fn merge_facets(target: &mut SimpleTypeDef, incoming: XsdFacets) {
         dst.enumerations = incoming.enumerations;
     }
     dst.pattern_groups.extend(incoming.pattern_groups);
+}
+
+fn parse_block_flags(attr: Option<&str>) -> BlockFlags {
+    let mut flags = BlockFlags::default();
+    let Some(raw) = attr else {
+        return flags;
+    };
+    for tok in raw.split([' ', '\t', '\r', '\n']) {
+        match tok {
+            "#all" => {
+                flags.extension = true;
+                flags.restriction = true;
+                flags.substitution = true;
+            }
+            "extension" => flags.extension = true,
+            "restriction" => flags.restriction = true,
+            "substitution" => flags.substitution = true,
+            _ => {}
+        }
+    }
+    flags
+}
+
+fn parse_final_flags(attr: Option<&str>) -> FinalFlags {
+    let mut flags = FinalFlags::default();
+    let Some(raw) = attr else {
+        return flags;
+    };
+    for tok in raw.split([' ', '\t', '\r', '\n']) {
+        match tok {
+            "#all" => {
+                flags.extension = true;
+                flags.restriction = true;
+            }
+            "extension" => flags.extension = true,
+            "restriction" => flags.restriction = true,
+            _ => {}
+        }
+    }
+    flags
 }
 
 fn parse_opt_usize(val: Option<&str>) -> Result<Option<usize>, XmlSchemaError> {

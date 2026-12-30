@@ -17,7 +17,6 @@ use crate::constants::{
     SHA256_OID, SHA384_OID, SHA512_OID, digest_for_signature, digest_oid, parse_digest_oid,
 };
 
-pub(crate) const TAG_BOOLEAN: u8 = 0x01;
 pub(crate) const TAG_INTEGER: u8 = 0x02;
 pub(crate) const TAG_BIT_STRING: u8 = 0x03;
 pub(crate) const TAG_OCTET_STRING: u8 = 0x04;
@@ -304,17 +303,6 @@ pub(crate) fn decode_time_unix(tlv: Tlv<'_>) -> Result<i64, XmlSecurityError> {
             i64::try_from(t.to_unix_duration().as_secs())
                 .map_err(|_| bad_der("CXML_XADES_MALFORMED_DER"))
         }
-        _ => Err(bad_der("CXML_XADES_MALFORMED_DER")),
-    }
-}
-
-pub(crate) fn decode_bool(tlv: Tlv<'_>) -> Result<bool, XmlSecurityError> {
-    if tlv.tag != TAG_BOOLEAN || tlv.value.len() != 1 {
-        return Err(bad_der("CXML_XADES_MALFORMED_DER"));
-    }
-    match tlv.value.first() {
-        Some(&0x00) => Ok(false),
-        Some(&0xff) => Ok(true),
         _ => Err(bad_der("CXML_XADES_MALFORMED_DER")),
     }
 }

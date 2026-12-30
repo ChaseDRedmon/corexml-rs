@@ -5,21 +5,35 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Bounded, zero-unsafe streaming HTTP/http-body/reqwest XML & MTOM/XOP adapters with RFC 7303 encoding checks and ScrubbedBuf"
+description = "Bounded, zero-unsafe streaming HTTP/http-body/reqwest XML & MTOM/XOP adapters with RFC 7303 encoding checks, encrypted disk spooling, and ScrubbedBuf"
 readme = "../../README.md"
 keywords = ["xml", "http", "mtom", "xop", "reqwest"]
 categories = ["network-programming", "web-programming::http-client"]
 
 [package.metadata.docs.rs]
+all-features = false
 rustdoc-args = ["--cfg", "docsrs"]
-features = []
+features = ["streaming-mtom"]
 
 [features]
-default = ["reqwest"]
+default = ["reqwest", "streaming-mtom"]
 reqwest = ["dep:reqwest", "dep:rustls"]
-fips = ["rustls?/fips"]
+streaming-mtom = [
+    "dep:aws-lc-rs",
+    "dep:percent-encoding",
+    "dep:tempfile",
+    "dep:tokio",
+    "dep:tower-layer",
+    "dep:tower-service",
+    "dep:tracing",
+    "dep:uuid",
+]
+test-utils = []
+fips = ["rustls?/fips", "aws-lc-rs?/fips"]
 
 [dependencies]
+aws-lc-rs = { workspace = true, features = ["aws-lc-sys"], optional = true }
+base64 = { workspace = true }
 bytes = { workspace = true }
 corexml-core = { workspace = true }
 corexml-serde = { workspace = true }
@@ -27,14 +41,22 @@ http = { workspace = true }
 http-body = { workspace = true }
 http-body-util = { workspace = true }
 memchr = { workspace = true }
+percent-encoding = { workspace = true, optional = true }
 reqwest = { workspace = true, optional = true }
 rustls = { workspace = true, optional = true }
 serde = { workspace = true }
+tempfile = { workspace = true, optional = true }
 thiserror = { workspace = true }
+tokio = { workspace = true, features = ["fs"], optional = true }
+tower-layer = { workspace = true, optional = true }
+tower-service = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true }
+uuid = { workspace = true, optional = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
 axum = { workspace = true }
+proptest = { workspace = true }
 tokio = { workspace = true }
 
 [lints]

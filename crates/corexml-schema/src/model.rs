@@ -306,8 +306,18 @@ pub enum ParticleKind {
 pub struct ComplexTypeDef {
     /// Base type QName (for `xsi:type` derivation checking).
     pub base: Option<QNameKey>,
+    /// `true` when derived via `xs:extension`, `false` when derived via `xs:restriction` or base.
+    pub derived_by_extension: bool,
     /// Whether this type is abstract.
     pub is_abstract: bool,
+    /// `block` disallows `xsi:type` substitution via `extension`.
+    pub block_extension: bool,
+    /// `block` disallows `xsi:type` substitution via `restriction`.
+    pub block_restriction: bool,
+    /// `final` disallows deriving new types via `extension`.
+    pub final_extension: bool,
+    /// `final` disallows deriving new types via `restriction`.
+    pub final_restriction: bool,
     /// Content model.
     pub content: ContentModel,
     /// Attribute uses.
@@ -382,7 +392,7 @@ pub struct IdentityConstraint {
     pub fields: Vec<IdPath>,
 }
 
-/// Compiled element declaration stored inside [`XmlCompiledSchema::elements`].
+/// Compiled element declaration stored inside [`XmlCompiledSchema`].
 #[derive(Debug, Clone)]
 pub struct ElementDecl {
     /// Expanded element name.
@@ -393,6 +403,12 @@ pub struct ElementDecl {
     pub nillable: bool,
     /// `abstract="true"`.
     pub is_abstract: bool,
+    /// `block` disallows `xsi:type` extension override.
+    pub block_extension: bool,
+    /// `block` disallows `xsi:type` restriction override.
+    pub block_restriction: bool,
+    /// `block` disallows substitution group members.
+    pub block_substitution: bool,
     /// Optional fixed value.
     pub fixed: Option<String>,
     /// Optional default value.
@@ -409,6 +425,7 @@ pub struct XmlCompiledSchema {
     pub(crate) elements: Vec<ElementDecl>,
     pub(crate) global_elements: HashMap<QNameKey, usize>,
     pub(crate) global_types: HashMap<QNameKey, TypeDef>,
+    pub(crate) simple_type_bases: HashMap<QNameKey, QNameKey>,
     pub(crate) substitution_members: HashMap<QNameKey, Vec<usize>>,
 }
 
@@ -438,22 +455,57 @@ impl XmlCompiledSchema {
         }
     }
 
-    pub(crate) fn is_derived_from(&self, candidate: &QNameKey, base: &QNameKey) -> bool {
+    /// Checks whether `candidate` is validly derived from `base` without using any derivation
+    /// method disallowed by `block_extension`/`block_restriction` (either on the element or on `base`).
+    pub(crate) fn check_derivation(
+        &self,
+        candidate: &QNameKey,
+        base: &QNameKey,
+        elem_block_ext: bool,
+        elem_block_res: bool,
+    ) -> bool {
         if candidate == base {
             return true;
         }
+        let (base_block_ext, base_block_res) = match self.global_types.get(base) {
+            Some(TypeDef::Complex(bct)) => (bct.block_extension, bct.block_restriction),
+            _ => (false, false),
+        };
+        let forbid_ext = elem_block_ext || base_block_ext;
+        let forbid_res = elem_block_res || base_block_res;
+
         let mut cur = candidate.clone();
         for _ in 0..64 {
-            let Some(TypeDef::Complex(ct)) = self.global_types.get(&cur) else {
-                return false;
-            };
-            let Some(next) = ct.base.as_ref() else {
-                return false;
-            };
-            if next == base {
-                return true;
+            match self.global_types.get(&cur) {
+                Some(TypeDef::Complex(ct)) => {
+                    if ct.derived_by_extension && forbid_ext {
+                        return false;
+                    }
+                    if !ct.derived_by_extension && forbid_res {
+                        return false;
+                    }
+                    let Some(next) = ct.base.as_ref() else {
+                        return false;
+                    };
+                    if next == base {
+                        return true;
+                    }
+                    cur = next.clone();
+                }
+                Some(TypeDef::Simple(_)) => {
+                    if forbid_res {
+                        return false;
+                    }
+                    let Some(next) = self.simple_type_bases.get(&cur) else {
+                        return false;
+                    };
+                    if next == base {
+                        return true;
+                    }
+                    cur = next.clone();
+                }
+                None => return false,
             }
-            cur = next.clone();
         }
         false
     }

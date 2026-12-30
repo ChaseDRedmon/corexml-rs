@@ -1,6 +1,6 @@
 //! Standalone zero-`unsafe` OASIS SAML 2.0 WebSSO, bindings (`HTTP-Redirect`, `HTTP-POST`),
-//! federation metadata (`EntityDescriptor`, `EntitiesDescriptor`), and `EncryptedAssertion`
-//! ported from `CoreXml.Saml2`.
+//! wire scanner (`Saml2XmlScanner`), federation metadata (`EntityDescriptor`,
+//! `EntitiesDescriptor`), and `EncryptedAssertion` ported from `CoreXml.Saml2`.
 //!
 //! Anti-XSW invariant: verified SAML models are parsed strictly from
 //! `corexml_crypto::VerifiedXmlSelection::primary_target_xml_utf8()`, never from untrusted
@@ -17,11 +17,12 @@ pub mod metadata;
 pub mod models;
 pub mod profiles;
 pub mod protocol;
+pub mod scanner;
 
 pub use bindings::{
     Saml2HttpRedirectMessage, Saml2RedirectMessageKind, decode_and_verify_redirect,
     decode_http_post_payload, deflate_compress, deflate_decompress, encode_http_post_payload,
-    encode_redirect_request, encode_redirect_response,
+    encode_redirect_request, encode_redirect_response, has_canonical_base64_padding,
 };
 pub use constants::{
     AUTHN_CONTEXT_PASSWORD_PROTECTED_TRANSPORT, HTTP_POST_BINDING, HTTP_REDIRECT_BINDING,
@@ -37,7 +38,9 @@ pub use error::{Saml2Error, Saml2FailureKind};
 pub use limits::Saml2Limits;
 pub use metadata::{
     read_entities_descriptor, read_entity_descriptor, resolve_trusted_entity,
-    sign_entity_descriptor, verify_signed_entity_descriptor, write_entity_descriptor,
+    sign_entities_descriptor, sign_entity_descriptor, validate_trusted_entity_certificates,
+    verify_signed_entities_descriptor, verify_signed_entity_descriptor, write_entities_descriptor,
+    write_entity_descriptor,
 };
 pub use models::{
     InMemorySaml2ReplayCache, Saml2Assertion, Saml2Attribute, Saml2AttributeStatement,
@@ -53,6 +56,8 @@ pub use profiles::{Saml2EncryptionProfiles, Saml2SignatureProfiles};
 pub use protocol::{
     parse_assertion, parse_authn_request, parse_logout_request, parse_logout_response,
     parse_response, sign_assertion, sign_authn_request, sign_logout_request, sign_response,
-    verify_signed_assertion, verify_signed_response, write_assertion, write_authn_request,
-    write_logout_request, write_logout_response, write_response,
+    verify_signed_assertion, verify_signed_assertion_strict, verify_signed_response,
+    write_assertion, write_authn_request, write_logout_request, write_logout_response,
+    write_response,
 };
+pub use scanner::{Saml2WireInspection, inspect_wire_safety};

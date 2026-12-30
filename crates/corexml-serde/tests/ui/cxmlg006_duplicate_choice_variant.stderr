@@ -1,0 +1,6 @@
+error: CXMLG006: ambiguous duplicate XML wire name `Item` on enum
+ --> tests/ui/cxmlg006_duplicate_choice_variant.rs:8:5
+  |
+8 | /     #[xml(rename = "Item")]
+9 | |     Second(i32),
+  | |_______________^

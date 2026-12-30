@@ -545,3 +545,51 @@ fn rejects_redefine_dtd_upa_unresolved_include_and_enforces_quotas() {
     assert!(trunc_res.truncated);
     assert_eq!(trunc_res.diagnostics.len(), 2);
 }
+
+#[test]
+fn schema_projection_output_compiles_and_validates_instances() {
+    use corexml_core::{
+        XmlSchemaProjection, XmlSchemaProjectionContract, XmlSchemaProjectionMember,
+        XmlSchemaProjectionOptions, XmlSchemaProjectionType,
+    };
+
+    let contract = XmlSchemaProjectionContract::new("Record")
+        .with_member(XmlSchemaProjectionMember::element(
+            "Title",
+            XmlSchemaProjectionType::String,
+        ))
+        .with_member(
+            XmlSchemaProjectionMember::element("Count", XmlSchemaProjectionType::Int)
+                .with_required(false)
+                .with_conditional(true),
+        )
+        .with_member(
+            XmlSchemaProjectionMember::attribute("id", XmlSchemaProjectionType::String)
+                .with_required(true),
+        );
+
+    let projected = XmlSchemaProjection::export(&contract, &XmlSchemaProjectionOptions::default());
+    assert!(projected.is_ok(), "{projected:?}");
+    let Ok(xsd) = projected else { return };
+
+    let compiled = XmlCompiledSchema::compile(xsd.as_str(), &default_compile());
+    assert!(compiled.is_ok(), "{compiled:?}");
+    let Ok(schema) = compiled else { return };
+
+    assert!(
+        schema
+            .validate_str(
+                r#"<Record id="r1"><Title>Hello</Title><Count>42</Count></Record>"#,
+                &default_validate()
+            )
+            .is_valid()
+    );
+    assert!(
+        !schema
+            .validate_str(
+                r#"<Record id="r1"><Title>Hello</Title><Count>not-an-int</Count></Record>"#,
+                &default_validate()
+            )
+            .is_valid()
+    );
+}

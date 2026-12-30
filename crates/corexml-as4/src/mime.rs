@@ -148,7 +148,7 @@ pub fn parse_mime_package(
         let body_bytes = slice
             .get(sep_pos.0 + sep_pos.1..)
             .ok_or_else(|| As4Error::new(As4FailureKind::InvalidInput, "CXML_AS4_INVALID_MIME"))?;
-        if hdr_bytes.len() > 8192 {
+        if hdr_bytes.len() > limits.max_mime_header_bytes {
             return Err(As4Error::new(
                 As4FailureKind::LimitExceeded,
                 "CXML_AS4_LIMIT_MIME_HEADER",

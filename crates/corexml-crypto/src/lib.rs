@@ -5,12 +5,17 @@
 
 pub mod admission;
 pub mod algorithms;
+pub mod crl;
+pub mod detached;
 pub mod dsig;
 pub mod error;
+pub mod key_info;
 pub mod keys;
+pub mod lau;
 pub mod limits;
 pub mod pqc;
 pub mod profile;
+pub mod x509_trust;
 pub mod xmlenc;
 pub mod xmlenc_profile;
 pub mod xpath_filter2;
@@ -20,18 +25,29 @@ pub use algorithms::{
     DigestSink, ENVELOPED_SIGNATURE_URI, XPATH_FILTER2_URI, XmlDigestAlgorithm,
     XmlSignatureAlgorithm, XmlTransformAlgorithm, c14n_algorithm_from_uri, ecdsa_der_to_raw_rs,
 };
+pub use crl::{
+    DEFAULT_MAX_CRL_DER_BYTES, OfflineCrlValidationOptions, ParsedOfflineCrl,
+    X509OfflineCrlValidator,
+};
+pub use detached::{
+    DetachedResourceResolver, DirectoryJailedDetachedResourceResolver,
+    InMemoryDetachedResourceResolver, XMLDSIG_BASE64_TRANSFORM_URI, XmlDetachedContentKind,
+    XmlDetachedDigestResult, XmlDetachedResource,
+};
 pub use dsig::{
-    VerifiedReference, VerifiedXmlSelection, XPathFilter2SignClause, sign_detached_xml,
-    sign_enveloped_xml, sign_enveloped_xml_async, sign_enveloping_xml,
-    sign_multi_reference_enveloped_xml, sign_xpath_filter2_xml, verify_document_signature,
-    verify_xml_signature,
+    DetachedVerificationOptions, VerifiedReference, VerifiedXmlSelection, XPathFilter2SignClause,
+    sign_detached_resources, sign_detached_xml, sign_enveloped_xml, sign_enveloped_xml_async,
+    sign_enveloping_xml, sign_multi_reference_enveloped_xml, sign_xpath_filter2_xml,
+    verify_document_signature, verify_xml_signature, verify_xml_signature_with_resources,
 };
 pub use error::{XmlSecurityError, XmlSecurityFailureKind};
+pub use key_info::{XmlKeyInfoMatchMode, XmlKeyInfoMatcher, XmlParsedKeyInfo};
 pub use keys::{
     AsyncXmlDigestSigner, AwsLcEcdsaSigner, AwsLcRsaSigner, CryptoBoxFuture, EcCurve,
     PinnedCertificateTrustPolicy, StaticPublicKeyTrustPolicy, XmlDigestSigner, XmlKeyInfo,
-    XmlPublicKey, XmlSigningInput, XmlTrustPolicy,
+    XmlPublicKey, XmlSigningInput, XmlTrustPolicy, XmlX509IssuerSerial,
 };
+pub use lau::{XmlHmacAlgorithm, XmlHmacLauAuthenticator};
 pub use limits::XmlSecurityLimits;
 pub use pqc::{
     AwsLcMlDsaSigner, ML_DSA_44_URI, ML_DSA_65_URI, ML_DSA_87_URI, ML_DSA_MAX_CONTEXT_BYTES,
@@ -39,9 +55,13 @@ pub use pqc::{
     derive_ml_kem_kek, ml_kem_encapsulate, pq_backend_supported, verify_ml_dsa,
 };
 pub use profile::XmlSignatureProfile;
+pub use x509_trust::{
+    ValidatedX509Chain, X509ChainTrustPolicy, X509ChainTrustPolicyOptions, X509RevocationPolicy,
+    X509RevocationScope,
+};
 pub use xmlenc::{
-    decrypt_detached_binary, decrypt_xml_document, encrypt_detached_binary, encrypt_xml_document,
-    encrypt_xml_element_by_id,
+    decrypt_detached_binary, decrypt_xml_document, encrypt_detached_binary,
+    encrypt_detached_binary_with_type, encrypt_xml_document, encrypt_xml_element_by_id,
 };
 pub use xmlenc_profile::{
     AES_128_GCM_URI, AES_128_KW_URI, AES_256_GCM_URI, AES_256_KW_URI, DecryptedXmlResult,

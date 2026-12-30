@@ -12,6 +12,8 @@ use crate::models::{
     EpubPackageDocument, EpubSpineItem, OPF_NS,
 };
 
+const PACKAGE_MEDIA_TYPE: &str = "application/oebps-package+xml";
+
 /// Opened EPUB 3.3 OCF container backed by [`XmlZipPackageReader`].
 #[derive(Debug)]
 pub struct EpubPackage<'a> {
@@ -76,35 +78,85 @@ impl<'a> EpubPackage<'a> {
             ));
         }
 
-        let mut rootfiles = Vec::new();
-        if let Some(rfs) = root.first_child_element("rootfiles", CONTAINER_NS) {
-            for rf in rfs.child_elements() {
-                if rf.local_name() != "rootfile" || rf.namespace_uri() != CONTAINER_NS {
-                    continue;
-                }
-                let Some(full_path) = rf.attribute("full-path", "").filter(|s| !s.is_empty())
-                else {
+        if root.attribute("version", "") != Some("1.0") {
+            container_diagnostics.push(EpubDiagnostic::new(
+                EpubSeverity::Warning,
+                "EPUB_CONTAINER_VERSION",
+                "OCF container version should be '1.0'.",
+                Some(CONTAINER_PATH.to_owned()),
+            ));
+        }
+
+        let mut rootfiles_el = None;
+        for child in root.child_elements() {
+            if child.local_name() == "rootfiles" && child.namespace_uri() == CONTAINER_NS {
+                if rootfiles_el.is_some() {
                     return Err(EpubError::new(
                         EpubFailureKind::InvalidContainer,
-                        "rootfile element is missing full-path attribute.",
-                        Some(CONTAINER_PATH.to_owned()),
-                    ));
-                };
-                let normalized = normalize_archive_path(full_path)?;
-                if !entry_set.contains(&normalized) {
-                    return Err(EpubError::new(
-                        EpubFailureKind::InvalidContainer,
-                        format!("OPF rootfile '{normalized}' does not exist in archive."),
+                        "Duplicate <rootfiles> element in META-INF/container.xml.",
                         Some(CONTAINER_PATH.to_owned()),
                     ));
                 }
-                rootfiles.push(normalized);
+                rootfiles_el = Some(child);
             }
         }
+
+        let Some(rfs) = rootfiles_el else {
+            return Err(EpubError::new(
+                EpubFailureKind::InvalidContainer,
+                "META-INF/container.xml is missing <rootfiles>.",
+                Some(CONTAINER_PATH.to_owned()),
+            ));
+        };
+
+        let mut rootfiles = Vec::new();
+        let mut seen_rootfile_ci = HashSet::new();
+        for rf in rfs.child_elements() {
+            if rf.local_name() != "rootfile" || rf.namespace_uri() != CONTAINER_NS {
+                continue;
+            }
+            let Some(full_path) = rf.attribute("full-path", "").filter(|s| !s.is_empty()) else {
+                return Err(EpubError::new(
+                    EpubFailureKind::InvalidContainer,
+                    "rootfile element is missing full-path attribute.",
+                    Some(CONTAINER_PATH.to_owned()),
+                ));
+            };
+            let normalized = normalize_archive_path(full_path, limits.zip_limits.max_path_length)?;
+            if !seen_rootfile_ci.insert(normalized.to_ascii_lowercase()) {
+                return Err(EpubError::new(
+                    EpubFailureKind::InvalidPath,
+                    format!("Duplicate or case-colliding rootfile path '{normalized}'."),
+                    Some(CONTAINER_PATH.to_owned()),
+                ));
+            }
+            let media_type = rf.attribute("media-type", "");
+            if media_type != Some(PACKAGE_MEDIA_TYPE) {
+                container_diagnostics.push(EpubDiagnostic::new(
+                    EpubSeverity::Warning,
+                    "EPUB_CONTAINER_ROOTFILE_MEDIATYPE",
+                    format!(
+                        "Rootfile '{normalized}' declares non-OPF media-type '{}'; skipping.",
+                        media_type.unwrap_or("<missing>")
+                    ),
+                    Some(CONTAINER_PATH.to_owned()),
+                ));
+                continue;
+            }
+            if !entry_set.contains(&normalized) {
+                return Err(EpubError::new(
+                    EpubFailureKind::InvalidContainer,
+                    format!("OPF rootfile '{normalized}' does not exist in archive."),
+                    Some(CONTAINER_PATH.to_owned()),
+                ));
+            }
+            rootfiles.push(normalized);
+        }
+
         let Some(rootfile_path) = rootfiles.first().cloned() else {
             return Err(EpubError::new(
                 EpubFailureKind::InvalidContainer,
-                "META-INF/container.xml declares no rootfile entries.",
+                "META-INF/container.xml declares no OPF rootfile entries.",
                 Some(CONTAINER_PATH.to_owned()),
             ));
         };
@@ -181,6 +233,15 @@ impl<'a> EpubPackage<'a> {
         read_bounded_entry(&mut self.zip, normalized_path, cap)
     }
 
+    /// Reads an archive entry bounded by an explicit caller byte limit.
+    pub(crate) fn read_entry_bytes_bounded(
+        &mut self,
+        normalized_path: &str,
+        max_bytes: usize,
+    ) -> Result<ScrubbedBuf, EpubError> {
+        read_bounded_entry(&mut self.zip, normalized_path, max_bytes)
+    }
+
     /// Attempts to read an archive entry, returning `Ok(None)` if absent.
     pub fn try_read_entry_bytes(
         &mut self,
@@ -240,7 +301,7 @@ pub(crate) fn parse_xml_strict(
     }
     let opts = XmlDocumentOptions {
         reader_options: Utf8XmlReaderOptions {
-            max_depth: 64,
+            max_depth: 128,
             max_document_bytes: limits.max_xml_bytes,
             allow_dtd: false,
             ..Utf8XmlReaderOptions::default()
@@ -274,6 +335,7 @@ fn parse_opf_document(
     }
     let version = root.attribute("version", "").unwrap_or("").to_owned();
     let unique_id = root.attribute("unique-identifier", "").map(str::to_owned);
+    let package_lang = root.attribute("lang", XML_NS_URI).map(str::to_owned);
     let opf_dir = archive_dir(opf_path);
 
     let mut metadata_count = 0usize;
@@ -284,6 +346,7 @@ fn parse_opf_document(
     let mut manifest = Vec::new();
     let mut spine = Vec::new();
     let mut unique_identifier_value = None;
+    let mut unique_id_matches = 0usize;
     let mut title = None;
     let mut language = None;
 
@@ -317,33 +380,65 @@ fn parse_opf_document(
                     let id_attr = child.attribute("id", "").map(str::to_owned);
                     let prop_attr = child.attribute("property", "").map(str::to_owned);
                     let refines = child.attribute("refines", "").map(str::to_owned);
-                    let lang_attr = child.attribute("lang", XML_NS_URI).map(str::to_owned);
-                    let name = if ns == DC_NS {
-                        format!("dc:{local}")
+                    let lang_attr = child
+                        .attribute("lang", XML_NS_URI)
+                        .map(str::to_owned)
+                        .or_else(|| package_lang.clone());
+                    if ns == DC_NS {
+                        let name = format!("dc:{local}");
+                        if local == "title" && title.is_none() && !val.is_empty() {
+                            title = Some(val.clone());
+                        }
+                        if local == "language" && language.is_none() && !val.is_empty() {
+                            language = Some(val.clone());
+                        }
+                        if local == "identifier"
+                            && unique_id.as_deref().is_some_and(|u| !u.is_empty())
+                            && id_attr == unique_id
+                        {
+                            unique_id_matches = unique_id_matches.saturating_add(1);
+                            if unique_id_matches == 1 {
+                                unique_identifier_value = Some(val.clone());
+                            }
+                        }
+                        metadata.push(EpubMetadataProperty {
+                            name,
+                            value: val,
+                            property: prop_attr,
+                            refines,
+                            id: id_attr,
+                            language: lang_attr,
+                        });
+                    } else if ns == OPF_NS && local == "meta" {
+                        let legacy_name = child.attribute("name", "").map(str::to_owned);
+                        let legacy_content = child.attribute("content", "").map(str::to_owned);
+                        let effective_name = prop_attr
+                            .clone()
+                            .or(legacy_name)
+                            .unwrap_or_else(|| "meta".to_owned());
+                        let effective_val = if prop_attr.is_some() {
+                            val
+                        } else {
+                            legacy_content.unwrap_or(val)
+                        };
+                        metadata.push(EpubMetadataProperty {
+                            name: effective_name,
+                            value: effective_val,
+                            property: prop_attr,
+                            refines,
+                            id: id_attr,
+                            language: lang_attr,
+                        });
                     } else {
-                        local.to_owned()
-                    };
-                    if ns == DC_NS && local == "title" && title.is_none() && !val.is_empty() {
-                        title = Some(val.clone());
+                        metadata.push(EpubMetadataProperty {
+                            name: local.to_owned(),
+                            value: val,
+                            property: prop_attr,
+                            refines,
+                            id: id_attr,
+                            language: lang_attr,
+                        });
                     }
-                    if ns == DC_NS && local == "language" && language.is_none() && !val.is_empty() {
-                        language = Some(val.clone());
-                    }
-                    if ns == DC_NS
-                        && local == "identifier"
-                        && unique_id.is_some()
-                        && id_attr == unique_id
-                    {
-                        unique_identifier_value = Some(val.clone());
-                    }
-                    metadata.push(EpubMetadataProperty {
-                        name,
-                        value: val,
-                        property: prop_attr,
-                        refines,
-                        id: id_attr,
-                        language: lang_attr,
-                    });
                 }
             }
             "manifest" => {
@@ -376,8 +471,15 @@ fn parse_opf_document(
                     let media_overlay_id = item.attribute("media-overlay", "").map(str::to_owned);
                     let resolved_path = if href.is_empty() {
                         String::new()
+                    } else if looks_like_external_uri(&href) {
+                        href.clone()
                     } else {
-                        match resolve_relative_entry_path(opf_dir, &href) {
+                        match resolve_relative_entry_path(
+                            opf_dir,
+                            &href,
+                            limits.zip_limits.max_path_length,
+                            false,
+                        ) {
                             Ok(p) => p,
                             Err(err) => {
                                 diagnostics.push(EpubDiagnostic::new(
@@ -424,7 +526,9 @@ fn parse_opf_document(
                         ));
                     }
                     let id_ref = itemref.attribute("idref", "").unwrap_or("").to_owned();
-                    let linear = itemref.attribute("linear", "") != Some("no");
+                    let linear = !itemref
+                        .attribute("linear", "")
+                        .is_some_and(|v| v.eq_ignore_ascii_case("no"));
                     let properties = itemref.attribute("properties", "").map(str::to_owned);
                     spine.push(EpubSpineItem {
                         id_ref,
@@ -437,6 +541,14 @@ fn parse_opf_document(
         }
     }
 
+    if unique_id_matches > 1 {
+        diagnostics.push(EpubDiagnostic::new(
+            EpubSeverity::Error,
+            "EPUB_OPF_DUPLICATE_UNIQUE_ID",
+            "Multiple <dc:identifier> elements match unique-identifier.",
+            Some(opf_path.to_owned()),
+        ));
+    }
     if metadata_count == 0 {
         diagnostics.push(EpubDiagnostic::new(
             EpubSeverity::Error,
@@ -483,66 +595,171 @@ pub(crate) fn archive_dir(path: &str) -> &str {
     }
 }
 
-pub(crate) fn normalize_archive_path(raw: &str) -> Result<String, EpubError> {
-    if raw.is_empty() || raw.contains('\\') || raw.starts_with('/') {
-        return Err(EpubError::new(
-            EpubFailureKind::InvalidPath,
-            "Archive path must be relative and use forward slashes.",
-            Some(raw.to_owned()),
-        ));
+pub(crate) fn looks_like_external_uri(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
     }
-    let lower = raw.to_ascii_lowercase();
-    if lower.contains("%2e") || lower.contains("%2f") || lower.contains("%5c") {
-        return Err(EpubError::new(
-            EpubFailureKind::InvalidPath,
-            "Archive path contains prohibited percent-encoded traversal.",
-            Some(raw.to_owned()),
-        ));
+    if trimmed.starts_with("//") {
+        return true;
     }
-    let mut parts = Vec::new();
-    for seg in raw.split('/') {
-        if seg.is_empty() || seg == "." || seg == ".." || seg.contains(':') {
+    let bytes = trimmed.as_bytes();
+    let Some(&first) = bytes.first() else {
+        return false;
+    };
+    if !first.is_ascii_alphabetic() {
+        return false;
+    }
+    for &b in bytes.get(1..).unwrap_or(&[]) {
+        if b == b':' {
+            return true;
+        }
+        if !(b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.')) {
+            return false;
+        }
+    }
+    false
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn decode_and_validate_percent(raw: &str) -> Result<String, EpubError> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let Some(&b) = bytes.get(i) else {
+            break;
+        };
+        if b < 0x20 || b == 0x7F {
             return Err(EpubError::new(
                 EpubFailureKind::InvalidPath,
-                "Archive path contains prohibited traversal or empty segment.",
+                "Path contains control characters.",
                 Some(raw.to_owned()),
             ));
         }
-        parts.push(seg);
+        if b == b'%' {
+            let hi = bytes.get(i + 1).copied().and_then(hex_nibble);
+            let lo = bytes.get(i + 2).copied().and_then(hex_nibble);
+            let (Some(h), Some(l)) = (hi, lo) else {
+                return Err(EpubError::new(
+                    EpubFailureKind::InvalidPath,
+                    "Path contains malformed percent-encoding.",
+                    Some(raw.to_owned()),
+                ));
+            };
+            let decoded = (h << 4) | l;
+            if decoded < 0x20
+                || decoded == 0x7F
+                || matches!(decoded, b'/' | b'\\' | b'?' | b'#' | b':')
+            {
+                return Err(EpubError::new(
+                    EpubFailureKind::InvalidPath,
+                    "Path contains prohibited percent-encoded separator or control byte.",
+                    Some(raw.to_owned()),
+                ));
+            }
+            out.push(decoded);
+            i = i.saturating_add(3);
+            continue;
+        }
+        out.push(b);
+        i = i.saturating_add(1);
     }
-    Ok(parts.join("/"))
+    String::from_utf8(out).map_err(|_| {
+        EpubError::new(
+            EpubFailureKind::InvalidPath,
+            "Percent-decoded path is not valid UTF-8.",
+            Some(raw.to_owned()),
+        )
+    })
 }
 
-pub(crate) fn resolve_relative_entry_path(base_dir: &str, href: &str) -> Result<String, EpubError> {
-    let no_frag = href.split('#').next().unwrap_or(href);
-    let no_query = no_frag.split('?').next().unwrap_or(no_frag);
-    if no_query.contains("://")
-        || no_query.starts_with('/')
-        || no_query.contains('\\')
-        || no_query.to_ascii_lowercase().starts_with("data:")
-        || no_query.to_ascii_lowercase().starts_with("javascript:")
-    {
+pub(crate) fn normalize_archive_path(
+    raw: &str,
+    max_path_length: usize,
+) -> Result<String, EpubError> {
+    resolve_relative_entry_path("", raw, max_path_length, false)
+}
+
+pub(crate) fn resolve_relative_entry_path(
+    base_dir: &str,
+    href: &str,
+    max_path_length: usize,
+    allow_fragment: bool,
+) -> Result<String, EpubError> {
+    if href.is_empty() {
         return Err(EpubError::new(
             EpubFailureKind::InvalidPath,
-            "EPUB manifest/link href must be a safe archive-relative path.",
+            "Path reference is empty.",
             Some(href.to_owned()),
         ));
     }
-    let lower = no_query.to_ascii_lowercase();
-    if lower.contains("%2e") || lower.contains("%2f") || lower.contains("%5c") {
+    if href.len() > max_path_length {
+        return Err(EpubError::new(
+            EpubFailureKind::InvalidPath,
+            format!("Path reference exceeds max_path_length ({max_path_length})."),
+            Some(href.to_owned()),
+        ));
+    }
+    let path_part = match href.split_once('#') {
+        Some((p, _)) if allow_fragment => p,
+        Some(_) => {
+            return Err(EpubError::new(
+                EpubFailureKind::InvalidPath,
+                "Fragment identifiers are not permitted in this container path.",
+                Some(href.to_owned()),
+            ));
+        }
+        None => href,
+    };
+    if path_part.contains('?') {
+        return Err(EpubError::new(
+            EpubFailureKind::InvalidPath,
+            "Query strings are not permitted in container-internal paths.",
+            Some(href.to_owned()),
+        ));
+    }
+    if path_part.starts_with('/') || path_part.contains('\\') || looks_like_external_uri(path_part)
+    {
+        return Err(EpubError::new(
+            EpubFailureKind::InvalidPath,
+            "EPUB container href must be a safe archive-relative path.",
+            Some(href.to_owned()),
+        ));
+    }
+
+    let raw_lower = path_part.to_ascii_lowercase();
+    if raw_lower.contains("%2e") || raw_lower.contains("%2f") || raw_lower.contains("%5c") {
         return Err(EpubError::new(
             EpubFailureKind::InvalidPath,
             "EPUB href contains prohibited percent-encoded traversal.",
             Some(href.to_owned()),
         ));
     }
+
+    let decoded = decode_and_validate_percent(path_part)?;
     let mut parts: Vec<&str> = if base_dir.is_empty() {
         Vec::new()
     } else {
         base_dir.split('/').collect()
     };
-    for seg in no_query.split('/') {
-        if seg.is_empty() || seg == "." {
+    for seg in decoded.split('/') {
+        if seg.is_empty() {
+            return Err(EpubError::new(
+                EpubFailureKind::InvalidPath,
+                "EPUB container path contains an empty segment.",
+                Some(href.to_owned()),
+            ));
+        }
+        if seg == "." {
             continue;
         }
         if seg == ".." {
@@ -571,5 +788,13 @@ pub(crate) fn resolve_relative_entry_path(base_dir: &str, href: &str) -> Result<
             Some(href.to_owned()),
         ));
     }
-    Ok(parts.join("/"))
+    let joined = parts.join("/");
+    if joined.len() > max_path_length {
+        return Err(EpubError::new(
+            EpubFailureKind::InvalidPath,
+            format!("Resolved path exceeds max_path_length ({max_path_length})."),
+            Some(href.to_owned()),
+        ));
+    }
+    Ok(joined)
 }

@@ -249,6 +249,30 @@ pub struct Wsdl11PortType {
     pub operations: Vec<Wsdl11Operation>,
 }
 
+/// WSDL 1.1 SOAP header binding (`<soap:header>` or `<soap12:header>`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Wsdl11HeaderBinding {
+    /// Referenced message QName.
+    pub message: WsdlQName,
+    /// Part name inside the referenced message.
+    pub part: String,
+    /// Body use (`Literal` or `Encoded`).
+    pub use_kind: WsdlBodyUse,
+    /// Optional `encodingStyle`.
+    pub encoding_style: Option<String>,
+}
+
+/// WSDL 1.1 SOAP fault binding (`<soap:fault>` or `<soap12:fault>`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Wsdl11BindingFault {
+    /// Fault name.
+    pub name: String,
+    /// Fault body use (`Literal` or `Encoded`).
+    pub use_kind: WsdlBodyUse,
+    /// Optional `encodingStyle`.
+    pub encoding_style: Option<String>,
+}
+
 /// WSDL 1.1 bound SOAP operation metadata.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Wsdl11BindingOperation {
@@ -256,6 +280,8 @@ pub struct Wsdl11BindingOperation {
     pub name: String,
     /// Optional `soapAction` URI.
     pub soap_action: Option<String>,
+    /// Optional SOAP 1.2 `soapActionRequired` flag.
+    pub soap_action_required: Option<bool>,
     /// Effective binding style.
     pub style: WsdlBindingStyle,
     /// Input body use.
@@ -266,8 +292,14 @@ pub struct Wsdl11BindingOperation {
     pub input_encoding_style: Option<String>,
     /// Optional output `encodingStyle`.
     pub output_encoding_style: Option<String>,
+    /// SOAP input headers bound on this operation.
+    pub input_headers: Vec<Wsdl11HeaderBinding>,
+    /// SOAP output headers bound on this operation.
+    pub output_headers: Vec<Wsdl11HeaderBinding>,
     /// Fault names bound on this operation.
     pub fault_names: Vec<String>,
+    /// Detailed SOAP fault bindings on this operation.
+    pub bound_faults: Vec<Wsdl11BindingFault>,
 }
 
 /// WSDL 1.1 `<binding>`.
@@ -347,6 +379,26 @@ pub struct Wsdl20Fault {
     pub element: Option<WsdlQName>,
 }
 
+/// WSDL 2.0 `<import>` declaration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Wsdl20Import {
+    /// Imported target namespace URI (required by WSDL 2.0 §4.2).
+    pub namespace: String,
+    /// Optional location URI.
+    pub location: Option<String>,
+}
+
+/// WSDL 2.0 `<binding>/<fault>` SOAP fault binding.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Wsdl20BindingFault {
+    /// Referenced interface fault QName.
+    pub fault_ref: WsdlQName,
+    /// Optional `wsoap:code` QName/token.
+    pub soap_code: Option<String>,
+    /// Optional `wsoap:subcodes` list.
+    pub soap_subcodes: Vec<String>,
+}
+
 /// WSDL 2.0 interface operation definition.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Wsdl20Operation {
@@ -356,6 +408,8 @@ pub struct Wsdl20Operation {
     pub pattern: Option<String>,
     /// Optional operation style URI (`style`).
     pub style: Option<String>,
+    /// Optional WSDL 2.0 `wsdlx:safe` / `safe` flag.
+    pub safe: Option<bool>,
     /// Optional input element QName.
     pub input_element: Option<WsdlQName>,
     /// Optional output element QName.
@@ -407,6 +461,10 @@ pub struct Wsdl20Binding {
     pub soap_version: WsdlSoapVersion,
     /// Optional SOAP protocol URI.
     pub soap_protocol: Option<String>,
+    /// Optional default SOAP MEP URI (`wsoap:mepDefault`).
+    pub soap_mep_default: Option<String>,
+    /// Bound SOAP faults.
+    pub faults: Vec<Wsdl20BindingFault>,
     /// Bound operations.
     pub operations: Vec<Wsdl20BindingOperation>,
 }
@@ -442,6 +500,10 @@ pub struct Wsdl20Document {
     pub target_namespace: String,
     /// Root document URI or virtual key, if supplied.
     pub document_uri: Option<String>,
+    /// Declared WSDL 2.0 imports.
+    pub imports: Vec<Wsdl20Import>,
+    /// Declared WSDL 2.0 include locations.
+    pub includes: Vec<String>,
     /// Embedded and imported XML Schema documents.
     pub schemas: Vec<WsdlSchemaDocument>,
     /// Compiled XSD 1.0 schema when `compile_schemas` is enabled and schemas are present.
@@ -452,4 +514,45 @@ pub struct Wsdl20Document {
     pub bindings: Vec<Wsdl20Binding>,
     /// Parsed services.
     pub services: Vec<Wsdl20Service>,
+}
+
+impl Wsdl20Document {
+    /// Resolves all operations for `iface`, including operations transitively inherited via
+    /// `<interface extends="...">` (cycle-safe, preserving declaration order and deduplicating
+    /// by operation name).
+    #[must_use]
+    pub fn resolved_interface_operations(&self, iface: &Wsdl20Interface) -> Vec<Wsdl20Operation> {
+        let mut visited = std::collections::HashSet::new();
+        let mut seen_ops = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        self.collect_iface_ops(iface, &mut visited, &mut seen_ops, &mut out);
+        out
+    }
+
+    fn collect_iface_ops(
+        &self,
+        iface: &Wsdl20Interface,
+        visited: &mut std::collections::HashSet<(String, String)>,
+        seen_ops: &mut std::collections::HashSet<String>,
+        out: &mut Vec<Wsdl20Operation>,
+    ) {
+        let key = (iface.namespace_uri.clone(), iface.name.clone());
+        if !visited.insert(key) {
+            return;
+        }
+        for base_qname in &iface.extends {
+            if let Some(base) = self.interfaces.iter().find(|i| {
+                i.name == base_qname.local_name
+                    && (base_qname.namespace_uri.is_empty()
+                        || i.namespace_uri == base_qname.namespace_uri)
+            }) {
+                self.collect_iface_ops(base, visited, seen_ops, out);
+            }
+        }
+        for op in &iface.operations {
+            if seen_ops.insert(op.name.clone()) {
+                out.push(op.clone());
+            }
+        }
+    }
 }

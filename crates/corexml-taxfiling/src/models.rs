@@ -98,7 +98,8 @@ impl TaxDecimal {
         scale: 0,
     };
 
-    /// Parses a strict lexical decimal (optional `+`/`-`, ASCII digits, optional `.`).
+    /// Parses a strict lexical decimal (optional `+`/`-`, ASCII digits, optional `.` followed by
+    /// at least one digit, up to 28 significant digits and scale `0..=28`).
     #[must_use]
     pub fn parse(raw: &str) -> Option<Self> {
         let s = raw.trim();
@@ -119,13 +120,26 @@ impl TaxDecimal {
         let mut scale = 0u32;
         let mut seen_dot = false;
         let mut saw_digit = false;
+        let mut frac_digits = 0u32;
+        let mut saw_nonzero = false;
+        let mut sig_digits = 0u32;
         for b in body.bytes() {
             if b.is_ascii_digit() {
                 saw_digit = true;
+                if b != b'0' {
+                    saw_nonzero = true;
+                }
+                if saw_nonzero {
+                    sig_digits = sig_digits.saturating_add(1);
+                    if sig_digits > 28 {
+                        return None;
+                    }
+                }
                 mantissa = mantissa
                     .checked_mul(10)?
                     .checked_add(i128::from(b.saturating_sub(b'0')))?;
                 if seen_dot {
+                    frac_digits = frac_digits.saturating_add(1);
                     scale = scale.checked_add(1)?;
                 }
             } else if b == b'.' && !seen_dot {
@@ -134,13 +148,19 @@ impl TaxDecimal {
                 return None;
             }
         }
-        if !saw_digit || scale > 28 {
+        if !saw_digit || (seen_dot && frac_digits == 0) || scale > 28 {
             return None;
         }
         if neg {
             mantissa = mantissa.checked_neg()?;
         }
         Some(Self { mantissa, scale })
+    }
+
+    /// Returns `true` when this decimal is strictly negative.
+    #[must_use]
+    pub const fn is_negative(self) -> bool {
+        self.mantissa < 0
     }
 
     /// Checked addition.
@@ -151,6 +171,18 @@ impl TaxDecimal {
         let b = other.align(target)?;
         Some(Self {
             mantissa: a.checked_add(b)?,
+            scale: target,
+        })
+    }
+
+    /// Checked subtraction.
+    #[must_use]
+    pub fn checked_sub(self, other: Self) -> Option<Self> {
+        let target = self.scale.max(other.scale);
+        let a = self.align(target)?;
+        let b = other.align(target)?;
+        Some(Self {
+            mantissa: a.checked_sub(b)?,
             scale: target,
         })
     }

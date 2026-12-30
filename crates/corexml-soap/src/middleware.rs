@@ -6,6 +6,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
+use std::time::Instant;
 
 use bytes::Bytes;
 use corexml_crypto::{XmlDecryptionKeyResolver, XmlTrustPolicy};
@@ -17,8 +18,13 @@ use http_body_util::Full;
 use tower_layer::Layer;
 use tower_service::Service;
 
+use crate::audit::{
+    SoapSecurityAuditEvent, SoapSecurityAuditSink, emit_audit, sha256_hex_upper,
+    strip_query_from_path,
+};
 use crate::envelope::SoapVersion;
 use crate::error::{SoapSecurityFailureKind, build_soap_fault_xml};
+use crate::protector::strip_security_header_from_envelope;
 use crate::ws_security::{
     SoapReplayCache, SoapValidationOptions, WsSecuritySoapProfile, validate_soap_envelope,
 };
@@ -32,6 +38,8 @@ pub struct WsSecurityLayer {
     trust_policy: Arc<dyn XmlTrustPolicy>,
     decryption_resolver: Option<Arc<dyn XmlDecryptionKeyResolver>>,
     replay_cache: Option<Arc<dyn SoapReplayCache>>,
+    audit_sink: Option<Arc<dyn SoapSecurityAuditSink>>,
+    strip_verified_security_header: bool,
     clock: Arc<dyn Fn() -> i64 + Send + Sync>,
 }
 
@@ -51,7 +59,10 @@ impl WsSecurityLayer {
             profile,
             trust_policy,
             decryption_resolver: None,
+            // corexml-lint: allow(CXML5013) -- builder constructor initializes optional replay cache before `.with_replay_cache(...)`
             replay_cache: None,
+            audit_sink: None,
+            strip_verified_security_header: false,
             clock: Arc::new(|| {
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -84,6 +95,21 @@ impl WsSecurityLayer {
         self.clock = Arc::new(clock);
         self
     }
+
+    /// Configures an optional privacy-safe [`SoapSecurityAuditSink`].
+    #[must_use]
+    pub fn with_audit_sink(mut self, sink: Arc<dyn SoapSecurityAuditSink>) -> Self {
+        self.audit_sink = Some(sink);
+        self
+    }
+
+    /// Controls whether the verified `<wsse:Security>` header is stripped before forwarding
+    /// the verified SOAP envelope to the inner service.
+    #[must_use]
+    pub const fn with_strip_verified_security_header(mut self, strip: bool) -> Self {
+        self.strip_verified_security_header = strip;
+        self
+    }
 }
 
 impl<S> Layer<S> for WsSecurityLayer {
@@ -96,6 +122,8 @@ impl<S> Layer<S> for WsSecurityLayer {
             trust_policy: Arc::clone(&self.trust_policy),
             decryption_resolver: self.decryption_resolver.clone(),
             replay_cache: self.replay_cache.clone(),
+            audit_sink: self.audit_sink.clone(),
+            strip_verified_security_header: self.strip_verified_security_header,
             clock: Arc::clone(&self.clock),
         }
     }
@@ -109,6 +137,8 @@ pub struct WsSecurityService<S> {
     trust_policy: Arc<dyn XmlTrustPolicy>,
     decryption_resolver: Option<Arc<dyn XmlDecryptionKeyResolver>>,
     replay_cache: Option<Arc<dyn SoapReplayCache>>,
+    audit_sink: Option<Arc<dyn SoapSecurityAuditSink>>,
+    strip_verified_security_header: bool,
     clock: Arc<dyn Fn() -> i64 + Send + Sync>,
 }
 
@@ -143,15 +173,40 @@ where
         let trust_policy = Arc::clone(&self.trust_policy);
         let decryption_resolver = self.decryption_resolver.clone();
         let replay_cache = self.replay_cache.clone();
+        let audit_sink = self.audit_sink.clone();
+        let strip_security = self.strip_verified_security_header;
         let clock = Arc::clone(&self.clock);
 
         Box::pin(async move {
+            let started = Instant::now();
+            let now_unix = clock();
             let (mut parts, body) = req.into_parts();
+            let endpoint_path = Some(strip_query_from_path(parts.uri.path()));
+
             let Some(ct_str) = parts
                 .headers
                 .get(CONTENT_TYPE)
                 .and_then(|v| v.to_str().ok())
             else {
+                emit_audit(
+                    audit_sink.as_deref(),
+                    SoapSecurityAuditEvent {
+                        component: "ws-security",
+                        operation: "middleware",
+                        succeeded: false,
+                        stage: "preflight",
+                        failure_kind: Some(SoapSecurityFailureKind::UnsupportedMediaType),
+                        failure_code: Some("CXML_SOAP_MISSING_CONTENT_TYPE"),
+                        endpoint_path,
+                        algorithm_uri: None,
+                        security_tier: None,
+                        signer_thumbprint_sha256: None,
+                        replay_key_hash_sha256: None,
+                        trace_id: None,
+                        elapsed_micros: started.elapsed().as_micros() as u64,
+                        timestamp_unix: now_unix,
+                    },
+                );
                 return Ok(soap_fault_response(
                     SoapVersion::Soap12,
                     StatusCode::UNSUPPORTED_MEDIA_TYPE,
@@ -160,6 +215,25 @@ where
                 ));
             };
             let Ok(parsed_ct) = parse_media_type(ct_str) else {
+                emit_audit(
+                    audit_sink.as_deref(),
+                    SoapSecurityAuditEvent {
+                        component: "ws-security",
+                        operation: "middleware",
+                        succeeded: false,
+                        stage: "preflight",
+                        failure_kind: Some(SoapSecurityFailureKind::UnsupportedMediaType),
+                        failure_code: Some("CXML_SOAP_INVALID_CONTENT_TYPE"),
+                        endpoint_path,
+                        algorithm_uri: None,
+                        security_tier: None,
+                        signer_thumbprint_sha256: None,
+                        replay_key_hash_sha256: None,
+                        trace_id: None,
+                        elapsed_micros: started.elapsed().as_micros() as u64,
+                        timestamp_unix: now_unix,
+                    },
+                );
                 return Ok(soap_fault_response(
                     SoapVersion::Soap12,
                     StatusCode::UNSUPPORTED_MEDIA_TYPE,
@@ -171,6 +245,25 @@ where
             let is_soap12 = essence == "application/soap+xml";
             let is_soap11 = essence == "text/xml";
             if !is_soap12 && !(is_soap11 && profile.allow_soap11) {
+                emit_audit(
+                    audit_sink.as_deref(),
+                    SoapSecurityAuditEvent {
+                        component: "ws-security",
+                        operation: "middleware",
+                        succeeded: false,
+                        stage: "preflight",
+                        failure_kind: Some(SoapSecurityFailureKind::UnsupportedMediaType),
+                        failure_code: Some("CXML_SOAP_UNSUPPORTED_MEDIA_TYPE"),
+                        endpoint_path,
+                        algorithm_uri: None,
+                        security_tier: None,
+                        signer_thumbprint_sha256: None,
+                        replay_key_hash_sha256: None,
+                        trace_id: None,
+                        elapsed_micros: started.elapsed().as_micros() as u64,
+                        timestamp_unix: now_unix,
+                    },
+                );
                 return Ok(soap_fault_response(
                     SoapVersion::Soap12,
                     StatusCode::UNSUPPORTED_MEDIA_TYPE,
@@ -181,6 +274,25 @@ where
             let raw = match collect_bounded_body(body, profile.limits.max_envelope_bytes).await {
                 Ok(b) => b,
                 Err(_) => {
+                    emit_audit(
+                        audit_sink.as_deref(),
+                        SoapSecurityAuditEvent {
+                            component: "ws-security",
+                            operation: "middleware",
+                            succeeded: false,
+                            stage: "preflight",
+                            failure_kind: Some(SoapSecurityFailureKind::LimitExceeded),
+                            failure_code: Some("CXML_SOAP_LIMIT_BYTES"),
+                            endpoint_path,
+                            algorithm_uri: None,
+                            security_tier: None,
+                            signer_thumbprint_sha256: None,
+                            replay_key_hash_sha256: None,
+                            trace_id: None,
+                            elapsed_micros: started.elapsed().as_micros() as u64,
+                            timestamp_unix: now_unix,
+                        },
+                    );
                     return Ok(soap_fault_response(
                         if is_soap11 {
                             SoapVersion::Soap11
@@ -201,17 +313,73 @@ where
                 replay_cache: replay_cache.as_deref(),
                 xua_trust_policy: None,
                 xua_options: None,
-                now_unix: clock(),
+                now_unix,
             };
             match validate_soap_envelope(raw.as_slice(), &vopts) {
                 Ok(ctx) => {
-                    let verified_bytes =
-                        Bytes::copy_from_slice(ctx.verified_envelope_xml.as_slice());
+                    let replay_hash = ctx
+                        .message_id
+                        .as_deref()
+                        .map(|m| sha256_hex_upper(m.as_bytes()));
+                    let forwarded_bytes = if strip_security {
+                        match strip_security_header_from_envelope(
+                            ctx.verified_envelope_xml.as_slice(),
+                            &profile.limits,
+                        ) {
+                            Ok(stripped) => Bytes::copy_from_slice(stripped.as_slice()),
+                            Err(_) => Bytes::copy_from_slice(ctx.verified_envelope_xml.as_slice()),
+                        }
+                    } else {
+                        Bytes::copy_from_slice(ctx.verified_envelope_xml.as_slice())
+                    };
+                    emit_audit(
+                        audit_sink.as_deref(),
+                        SoapSecurityAuditEvent {
+                            component: "ws-security",
+                            operation: "middleware",
+                            succeeded: true,
+                            stage: "accepted",
+                            failure_kind: None,
+                            failure_code: None,
+                            endpoint_path,
+                            algorithm_uri: None,
+                            security_tier: None,
+                            signer_thumbprint_sha256: None,
+                            replay_key_hash_sha256: replay_hash,
+                            trace_id: None,
+                            elapsed_micros: started.elapsed().as_micros() as u64,
+                            timestamp_unix: now_unix,
+                        },
+                    );
                     parts.extensions.insert(Arc::new(ctx));
-                    let next_req = Request::from_parts(parts, Full::new(verified_bytes));
+                    let next_req = Request::from_parts(parts, Full::new(forwarded_bytes));
                     inner.call(next_req).await
                 }
                 Err(err) => {
+                    let stage = match err.kind {
+                        SoapSecurityFailureKind::ReplayDetected => "replay",
+                        SoapSecurityFailureKind::TimestampInvalid => "timestamp",
+                        _ => "validate",
+                    };
+                    emit_audit(
+                        audit_sink.as_deref(),
+                        SoapSecurityAuditEvent {
+                            component: "ws-security",
+                            operation: "middleware",
+                            succeeded: false,
+                            stage,
+                            failure_kind: Some(err.kind),
+                            failure_code: Some(err.code),
+                            endpoint_path,
+                            algorithm_uri: None,
+                            security_tier: None,
+                            signer_thumbprint_sha256: None,
+                            replay_key_hash_sha256: None,
+                            trace_id: None,
+                            elapsed_micros: started.elapsed().as_micros() as u64,
+                            timestamp_unix: now_unix,
+                        },
+                    );
                     let (ver, status, code) = match err.kind {
                         SoapSecurityFailureKind::Soap11Unsupported => (
                             SoapVersion::Soap12,

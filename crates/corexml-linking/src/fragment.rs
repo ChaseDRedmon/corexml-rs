@@ -2,7 +2,8 @@
 
 use std::collections::HashMap;
 
-use corexml_dom::{NodeId, XML_NS_URI, XmlDocument, XmlElementView};
+use corexml_core::{Utf8XmlReaderOptions, XmlProcessingFailureKind};
+use corexml_dom::{NodeId, XML_NS_URI, XmlDocument, XmlDocumentOptions, XmlElementView};
 
 use crate::error::{LinkingError, LinkingFailureKind};
 
@@ -39,6 +40,43 @@ impl XmlFragmentIndex {
             }
         }
         Ok(Self { by_id })
+    }
+
+    /// Parses UTF-8 XML (DTD prohibited) and builds an [`XmlFragmentIndex`] over the parsed DOM.
+    pub fn build_from_utf8(
+        utf8_xml: &[u8],
+        custom_id_attrs: &[XmlIdAttrSpec],
+    ) -> Result<(XmlDocument, Self), LinkingError> {
+        let doc = XmlDocument::parse(
+            utf8_xml,
+            XmlDocumentOptions {
+                reader_options: Utf8XmlReaderOptions {
+                    allow_dtd: false,
+                    zero_buffers_on_drop: true,
+                    ..Utf8XmlReaderOptions::default()
+                },
+                ..XmlDocumentOptions::default()
+            },
+        )
+        .map_err(|e| match e.kind {
+            XmlProcessingFailureKind::DtdProhibited => {
+                LinkingError::new(LinkingFailureKind::DtdProhibited, "CXML_LINK_DTD")
+            }
+            XmlProcessingFailureKind::MaxSizeExceeded
+            | XmlProcessingFailureKind::MaxDepthExceeded
+            | XmlProcessingFailureKind::MaxAttributesExceeded => {
+                LinkingError::new(LinkingFailureKind::LimitExceeded, "CXML_LINK_LIMIT")
+            }
+            _ => LinkingError::new(LinkingFailureKind::InvalidXml, "CXML_LINK_INVALID_XML"),
+        })?;
+        let idx = Self::build(&doc, custom_id_attrs)?;
+        Ok((doc, idx))
+    }
+
+    /// Directly looks up a bare ID value without XPointer parsing.
+    #[must_use]
+    pub fn resolve_id(&self, id: &str) -> Option<NodeId> {
+        self.by_id.get(id.trim()).copied()
     }
 
     /// Returns the number of indexed IDs.

@@ -1,0 +1,6 @@
+error: CXMLG011: struct may have at most one `#[xml(any_element)]` field
+ --> tests/ui/cxmlg011_duplicate_any_element.rs:7:5
+  |
+7 | /     #[xml(any_element)]
+8 | |     second: Vec<XmlAnyElement>,
+  | |______________________________^

@@ -45,6 +45,12 @@ impl ImscProfile {
     pub const fn is_text(self) -> bool {
         matches!(self, Self::Imsc11Text | Self::Imsc12Text)
     }
+
+    /// Returns `true` for IMSC 1.1 profiles.
+    #[must_use]
+    pub const fn is_imsc11(self) -> bool {
+        matches!(self, Self::Imsc11Text | Self::Imsc11Image)
+    }
 }
 
 /// Severity of a timed-text validation issue.
@@ -140,6 +146,13 @@ impl ImscProfileValidator {
     #[must_use]
     pub fn validate_document(doc: &TtmlDocument, profile: ImscProfile) -> TtmlValidationResult {
         let mut issues = Vec::new();
+        if doc.uses_font_element {
+            issues.push(TtmlValidationIssue::error(
+                "IMSC_FONT_ELEMENT_FORBIDDEN",
+                "IMSC 1.1/1.2 disallows embedded/external <font> elements.",
+                None,
+            ));
+        }
         for font_ref in &doc.external_font_references {
             issues.push(TtmlValidationIssue::error(
                 "IMSC_EXTERNAL_FONT_FORBIDDEN",
@@ -163,6 +176,15 @@ impl ImscProfileValidator {
                 None,
             ));
         }
+        if profile.is_imsc11() {
+            for feature in &doc.imsc12_features_used {
+                issues.push(TtmlValidationIssue::error(
+                    "IMSC_12_FEATURE_IN_11",
+                    format!("IMSC 1.2 feature '{feature}' is not permitted under IMSC 1.1."),
+                    None,
+                ));
+            }
+        }
         if profile.is_text() && doc.uses_smpte_images {
             issues.push(TtmlValidationIssue::error(
                 "IMSC_TEXT_DISALLOWS_IMAGES",
@@ -179,12 +201,19 @@ impl ImscProfileValidator {
                     None,
                 ));
             }
+            if !doc.uses_smpte_images {
+                issues.push(TtmlValidationIssue::warning(
+                    "IMSC_IMAGE_MISSING_MEDIA",
+                    "IMSC Image profile document contains no <smpte:image> or smpte:backgroundImage media.",
+                    None,
+                ));
+            }
         }
         if let Some(ref declared) = doc.profile
             && !declared.is_empty()
             && declared != profile.uri()
         {
-            issues.push(TtmlValidationIssue::warning(
+            issues.push(TtmlValidationIssue::error(
                 "IMSC_PROFILE_URI_MISMATCH",
                 format!(
                     "Declared profile '{declared}' differs from validated profile '{}'.",
@@ -219,11 +248,60 @@ impl EbuTtdValidator {
     #[must_use]
     pub fn validate_document(doc: &TtmlDocument) -> TtmlValidationResult {
         let mut issues = Vec::new();
-        if doc.timecode_context.timebase != TtmlTimebase::Media {
+        if !doc.has_explicit_timebase || doc.timecode_context.timebase != TtmlTimebase::Media {
             issues.push(TtmlValidationIssue::error(
                 "EBUTTD_TIMEBASE_MEDIA_REQUIRED",
-                "EBU-TT-D requires ttp:timeBase=\"media\".",
+                "EBU-TT-D requires explicit ttp:timeBase=\"media\" on <tt>.",
                 None,
+            ));
+        }
+        if doc.has_explicit_drop_mode {
+            issues.push(TtmlValidationIssue::error(
+                "EBUTTD_DROP_MODE_FORBIDDEN",
+                "EBU-TT-D disallows ttp:dropMode.",
+                None,
+            ));
+        }
+        if doc.has_explicit_tick_rate {
+            issues.push(TtmlValidationIssue::error(
+                "EBUTTD_TICK_RATE_FORBIDDEN",
+                "EBU-TT-D disallows ttp:tickRate.",
+                None,
+            ));
+        }
+        if doc.uses_font_element {
+            issues.push(TtmlValidationIssue::error(
+                "EBUTTD_FONT_ELEMENT_FORBIDDEN",
+                "EBU-TT-D disallows <font> elements.",
+                None,
+            ));
+        }
+        if doc.max_div_depth > 1 {
+            issues.push(TtmlValidationIssue::error(
+                "EBUTTD_NESTED_DIV_FORBIDDEN",
+                "EBU-TT-D disallows nested <div> elements.",
+                None,
+            ));
+        }
+        for loc in &doc.missing_cue_timing_locations {
+            issues.push(TtmlValidationIssue::error(
+                "EBUTTD_CUE_BEGIN_REQUIRED",
+                "EBU-TT-D requires explicit begin attribute on every <p> cue.",
+                Some(loc.clone()),
+            ));
+        }
+        for loc in &doc.cues_missing_explicit_end {
+            issues.push(TtmlValidationIssue::error(
+                "EBUTTD_CUE_END_REQUIRED",
+                "EBU-TT-D requires explicit end attribute on every <p> cue.",
+                Some(loc.clone()),
+            ));
+        }
+        for loc in &doc.cues_with_dur {
+            issues.push(TtmlValidationIssue::error(
+                "EBUTTD_DUR_FORBIDDEN",
+                "EBU-TT-D disallows dur attribute on <p> cues.",
+                Some(loc.clone()),
             ));
         }
         if doc.language.as_deref().is_none_or(|l| l.trim().is_empty()) {
@@ -234,9 +312,14 @@ impl EbuTtdValidator {
             ));
         }
         if let Some(ref cell) = doc.cell_resolution {
-            let valid = cell.split_once(' ').is_some_and(|(cols, rows)| {
-                cols.parse::<u32>().is_ok_and(|c| c > 0) && rows.parse::<u32>().is_ok_and(|r| r > 0)
-            });
+            let parts: Vec<&str> = cell.split_whitespace().collect();
+            let valid = match parts.as_slice() {
+                [cols, rows] => {
+                    cols.parse::<u32>().is_ok_and(|c| c > 0)
+                        && rows.parse::<u32>().is_ok_and(|r| r > 0)
+                }
+                _ => false,
+            };
             if !valid {
                 issues.push(TtmlValidationIssue::error(
                     "EBUTTD_INVALID_CELL_RESOLUTION",
@@ -268,27 +351,21 @@ impl EbuTtdValidator {
 }
 
 fn validate_references_and_times(doc: &TtmlDocument, issues: &mut Vec<TtmlValidationIssue>) {
+    for (rid, loc) in &doc.unresolved_region_references {
+        issues.push(TtmlValidationIssue::error(
+            "TTML_UNKNOWN_REGION",
+            format!("Reference to undefined region '{rid}'."),
+            loc.clone(),
+        ));
+    }
+    for (sid, loc) in &doc.unresolved_style_references {
+        issues.push(TtmlValidationIssue::error(
+            "TTML_UNKNOWN_STYLE",
+            format!("Reference to undefined style '{sid}'."),
+            loc.clone(),
+        ));
+    }
     for cue in &doc.cues {
-        if let Some(ref rid) = cue.region_id
-            && !doc.regions.contains_key(rid)
-        {
-            issues.push(TtmlValidationIssue::error(
-                "TTML_UNKNOWN_REGION",
-                format!("Cue references undefined region '{rid}'."),
-                cue.id.clone(),
-            ));
-        }
-        if let Some(ref sid) = cue.style_id {
-            for part in sid.split_whitespace() {
-                if !doc.styles.contains_key(part) {
-                    issues.push(TtmlValidationIssue::error(
-                        "TTML_UNKNOWN_STYLE",
-                        format!("Cue references undefined style '{part}'."),
-                        cue.id.clone(),
-                    ));
-                }
-            }
-        }
         if cue.end <= cue.begin {
             issues.push(TtmlValidationIssue::error(
                 "TTML_INVALID_CUE_INTERVAL",

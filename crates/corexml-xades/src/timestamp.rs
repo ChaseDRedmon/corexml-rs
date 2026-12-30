@@ -435,10 +435,7 @@ pub fn parse_and_validate_timestamp_token(
         ));
     }
 
-    let key_info = XmlKeyInfo {
-        x509_certificates_der: vec![parsed.tsa_cert_der.clone()],
-        key_name: None,
-    };
+    let key_info = XmlKeyInfo::from_certificates(vec![parsed.tsa_cert_der.clone()]);
     let trusted_keys = trust.resolve_verification_keys(&key_info)?;
     if trusted_keys.is_empty() {
         return Err(XmlSecurityError::new(

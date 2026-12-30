@@ -122,6 +122,81 @@ pub(crate) fn resolve_relative_uri(
     normalize_relative_path(&combined)
 }
 
+/// Merges a relative URI reference against an optional base URI per RFC 3986 dot-segment removal,
+/// leaving absolute URIs with explicit schemes standalone.
+#[must_use]
+pub fn resolve_base_uri(base_uri: Option<&str>, reference: &str) -> String {
+    if reference.is_empty() {
+        return base_uri.unwrap_or("").to_owned();
+    }
+    let Some(base) = base_uri.filter(|b| !b.is_empty()) else {
+        return reference.to_owned();
+    };
+    if split_uri_scheme(reference).is_some()
+        || reference.starts_with(r"\\")
+        || reference.starts_with("//")
+        || reference.starts_with('/')
+        || reference.starts_with('\\')
+        || has_windows_drive_prefix(reference)
+    {
+        return reference.to_owned();
+    }
+    if let Some(scheme_sep) = base.find("://") {
+        let after = scheme_sep.saturating_add(3);
+        let rest = base.get(after..).unwrap_or("");
+        let (authority, base_path) = match rest.find('/') {
+            Some(slash) => (
+                base.get(..after.saturating_add(slash)).unwrap_or(base),
+                rest.get(slash..).unwrap_or("/"),
+            ),
+            None => (base, "/"),
+        };
+        let dir = match base_path.rfind('/') {
+            Some(idx) => base_path.get(..idx.saturating_add(1)).unwrap_or("/"),
+            None => "/",
+        };
+        let merged = remove_dot_segments(&format!("{dir}{reference}"));
+        if merged.starts_with('/') {
+            format!("{authority}{merged}")
+        } else {
+            format!("{authority}/{merged}")
+        }
+    } else {
+        let norm_base = base.replace('\\', "/");
+        let dir = match norm_base.rfind('/') {
+            Some(idx) => norm_base.get(..idx.saturating_add(1)).unwrap_or(""),
+            None => "",
+        };
+        let norm_ref = reference.replace('\\', "/");
+        remove_dot_segments(&format!("{dir}{norm_ref}"))
+    }
+}
+
+fn remove_dot_segments(path: &str) -> String {
+    let rooted = path.starts_with('/');
+    let trailing_slash = path.len() > 1 && path.ends_with('/');
+    let mut segs: Vec<&str> = Vec::new();
+    for seg in path.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            segs.pop();
+        } else {
+            segs.push(seg);
+        }
+    }
+    let mut out = String::new();
+    if rooted {
+        out.push('/');
+    }
+    out.push_str(&segs.join("/"));
+    if trailing_slash && !out.ends_with('/') {
+        out.push('/');
+    }
+    out
+}
+
 /// Normalizes a slash-separated relative path, rejecting `..` traversal escaping above root.
 pub(crate) fn normalize_relative_path(path: &str) -> Result<String, XmlCatalogError> {
     if path.bytes().any(|b| b == 0 || b < 0x20 || b == 0x7F) {

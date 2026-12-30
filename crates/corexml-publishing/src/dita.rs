@@ -1,13 +1,13 @@
-//! DITA 1.3 / pre-release 2.0 map resolver with `@class`-token dispatch, `keyscope` precedence,
-//! `conref`/`conkeyref` expansion with cycle/depth caps, DITAVAL filtering, and opt-in
-//! catalog-jailed DTD infoset support.
+//! DITA 1.3 / pre-release 2.0 map resolver with `@class`-token dispatch, hierarchical `keyscope`
+//! parent-wins precedence, submap traversal, `conref`/`conkeyref` expansion with cycle/depth caps,
+//! DITAVAL filtering, and opt-in catalog-jailed DTD infoset support.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use corexml_catalogs::{CatalogResolutionStatus, CatalogRestrictedResolver};
 use corexml_core::{Utf8XmlReaderOptions, XmlProcessingFailureKind};
-use corexml_dom::{XmlDocument, XmlDocumentOptions, XmlElementView};
+use corexml_dom::{NodeId, XmlDocument, XmlDocumentOptions, XmlElementView};
 use corexml_dtd_infoset::{
     CatalogJailedDtdResolver, DtdInfosetOptions, DtdInfosetReader, DtdNamedEntityTable,
     ExternalDtdResolver,
@@ -15,26 +15,52 @@ use corexml_dtd_infoset::{
 
 use crate::error::{
     PublishingDiagnostic, PublishingDiagnosticSeverity, PublishingError, PublishingFailureKind,
-    resolve_relative_uri,
+    resolve_virtual_reference,
 };
+
+const DEFAULT_CONDITIONAL_ATTRIBUTES: &[&str] = &[
+    "audience",
+    "platform",
+    "product",
+    "props",
+    "otherprops",
+    "rev",
+    "deliveryTarget",
+];
 
 /// DITA `@class`-token matching helpers.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct DitaElementClassifier;
 
 impl DitaElementClassifier {
-    /// Splits a `@class` attribute string into trimmed tokens.
+    /// Splits a `@class` attribute string into trimmed specialization tokens, stripping the
+    /// leading structural (`- `) or domain (`+ `) prefix.
     #[must_use]
     pub fn get_class_tokens(class_attr: Option<&str>) -> Vec<&str> {
-        class_attr
-            .map(|c| c.split_whitespace().collect())
-            .unwrap_or_default()
+        let Some(raw) = class_attr else {
+            return Vec::new();
+        };
+        let mut trimmed = raw.trim();
+        if let Some(rest) = trimmed
+            .strip_prefix('-')
+            .or_else(|| trimmed.strip_prefix('+'))
+            && rest.starts_with(char::is_whitespace)
+        {
+            trimmed = rest.trim_start();
+        }
+        trimmed.split_whitespace().collect()
     }
 
     /// Returns `true` when `class_attr` contains exact token `token` (e.g. `map/topicref`).
     #[must_use]
     pub fn has_class_attr(class_attr: Option<&str>, token: &str) -> bool {
-        class_attr.is_some_and(|c| c.split_whitespace().any(|t| t == token))
+        let target = token.trim();
+        if target.is_empty() {
+            return false;
+        }
+        Self::get_class_tokens(class_attr)
+            .into_iter()
+            .any(|t| t == target)
     }
 
     /// Returns `true` when `element`'s `@class` attribute contains `token`.
@@ -68,23 +94,42 @@ pub struct DitavalRule {
     pub action: DitavalAction,
 }
 
-/// Conditional processor compiled from a DITAVAL XML document.
-#[derive(Debug, Clone, Default)]
+/// Conditional processor compiled from a DITAVAL XML document (OASIS DITAVAL semantics).
+#[derive(Debug, Clone)]
 pub struct DitavalFilter {
-    rules: Vec<DitavalRule>,
+    specific_rules: HashMap<String, HashMap<String, DitavalAction>>,
+    default_by_attribute: HashMap<String, DitavalAction>,
+    global_default: DitavalAction,
+    tracked_attributes: BTreeSet<String>,
+}
+
+impl Default for DitavalFilter {
+    fn default() -> Self {
+        Self::include_all()
+    }
 }
 
 impl DitavalFilter {
     /// Returns a filter that includes every element.
     #[must_use]
     pub fn include_all() -> Self {
-        Self { rules: Vec::new() }
+        Self {
+            specific_rules: HashMap::new(),
+            default_by_attribute: HashMap::new(),
+            global_default: DitavalAction::Include,
+            tracked_attributes: DEFAULT_CONDITIONAL_ATTRIBUTES
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect(),
+        }
     }
 
-    /// Parses a DITAVAL document from UTF-8 XML bytes (DTDs prohibited).
+    /// Parses a DITAVAL document from UTF-8 XML bytes (DTDs prohibited), validating root `<val>`,
+    /// explicit actions, and rejecting duplicate rules targeting the same `(att, val)` pair.
     pub fn parse(utf8_xml: &[u8], max_bytes: usize) -> Result<Self, PublishingError> {
         let opts = XmlDocumentOptions {
             reader_options: Utf8XmlReaderOptions {
+                max_depth: 32,
                 max_document_bytes: max_bytes,
                 allow_dtd: false,
                 ..Utf8XmlReaderOptions::default()
@@ -100,33 +145,115 @@ impl DitavalFilter {
             };
             PublishingError::new(kind, e.to_string(), None)
         })?;
-        let mut rules = Vec::new();
-        for el in doc.root().descendants(false) {
+        let root = doc.root();
+        if root.local_name() != "val" {
+            return Err(PublishingError::new(
+                PublishingFailureKind::InvalidXml,
+                format!(
+                    "Expected DITAVAL root <val>, found '{}'.",
+                    root.local_name()
+                ),
+                None,
+            ));
+        }
+
+        let mut specific: HashMap<String, HashMap<String, DitavalAction>> = HashMap::new();
+        let mut default_by_att: HashMap<String, DitavalAction> = HashMap::new();
+        let mut tracked: BTreeSet<String> = DEFAULT_CONDITIONAL_ATTRIBUTES
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect();
+        let mut global_default: Option<DitavalAction> = None;
+
+        for el in root.child_elements() {
             if el.local_name() != "prop" {
                 continue;
             }
-            let action = match el.attribute("action", "").unwrap_or("include") {
-                "exclude" => DitavalAction::Exclude,
-                "passthrough" => DitavalAction::Passthrough,
-                "flag" => DitavalAction::Flag,
-                _ => DitavalAction::Include,
+            let att = el.attribute("att", "").filter(|s| !s.is_empty());
+            let val = el.attribute("val", "").filter(|s| !s.is_empty());
+            let action_text = el.attribute("action", "");
+            let action = match action_text {
+                Some("include") => DitavalAction::Include,
+                Some("exclude") => DitavalAction::Exclude,
+                Some("passthrough") => DitavalAction::Passthrough,
+                Some("flag") => DitavalAction::Flag,
+                other => {
+                    return Err(PublishingError::new(
+                        PublishingFailureKind::InvalidXml,
+                        format!(
+                            "Invalid or missing DITAVAL action '{}'.",
+                            other.unwrap_or("<missing>")
+                        ),
+                        None,
+                    ));
+                }
             };
-            rules.push(DitavalRule {
-                attribute_name: el.attribute("att", "").map(str::to_owned),
-                value: el.attribute("val", "").map(str::to_owned),
-                action,
-            });
+
+            match (att, val) {
+                (None, Some(_)) => {
+                    return Err(PublishingError::new(
+                        PublishingFailureKind::InvalidXml,
+                        "DITAVAL <prop> with 'val' must also specify 'att'.",
+                        None,
+                    ));
+                }
+                (None, None) => {
+                    if global_default.is_some() {
+                        return Err(PublishingError::new(
+                            PublishingFailureKind::DuplicateDefinition,
+                            "Duplicate global default DITAVAL <prop> rule.",
+                            None,
+                        ));
+                    }
+                    global_default = Some(action);
+                }
+                (Some(a), None) => {
+                    tracked.insert(a.to_owned());
+                    if default_by_att.insert(a.to_owned(), action).is_some() {
+                        return Err(PublishingError::new(
+                            PublishingFailureKind::DuplicateDefinition,
+                            format!("Duplicate default DITAVAL <prop> rule for attribute '{a}'."),
+                            None,
+                        ));
+                    }
+                }
+                (Some(a), Some(v)) => {
+                    tracked.insert(a.to_owned());
+                    let by_val = specific.entry(a.to_owned()).or_default();
+                    if by_val.insert(v.to_owned(), action).is_some() {
+                        return Err(PublishingError::new(
+                            PublishingFailureKind::DuplicateDefinition,
+                            format!("Duplicate DITAVAL <prop> rule for '{a}={v}'."),
+                            None,
+                        ));
+                    }
+                }
+            }
         }
-        Ok(Self { rules })
+
+        Ok(Self {
+            specific_rules: specific,
+            default_by_attribute: default_by_att,
+            global_default: global_default.unwrap_or(DitavalAction::Include),
+            tracked_attributes: tracked,
+        })
+    }
+
+    /// Parses a DITAVAL document from a UTF-8 string slice (DTDs prohibited).
+    pub fn parse_str(xml: &str, max_bytes: usize) -> Result<Self, PublishingError> {
+        Self::parse(xml.as_bytes(), max_bytes)
     }
 
     /// Returns `true` when `element` is included under these DITAVAL rules.
     #[must_use]
     pub fn should_include(&self, element: XmlElementView<'_>) -> bool {
-        if self.rules.is_empty() {
+        if self.specific_rules.is_empty()
+            && self.default_by_attribute.is_empty()
+            && self.global_default == DitavalAction::Include
+        {
             return true;
         }
-        for attr_name in ["audience", "platform", "product", "otherprops", "props"] {
+        for attr_name in &self.tracked_attributes {
             let Some(val) = element.attribute(attr_name, "") else {
                 continue;
             };
@@ -134,14 +261,10 @@ impl DitavalFilter {
             if tokens.is_empty() {
                 continue;
             }
-            let mut all_excluded = true;
-            for tok in tokens {
-                if self.token_action(attr_name, tok) != DitavalAction::Exclude {
-                    all_excluded = false;
-                    break;
-                }
-            }
-            if all_excluded {
+            let any_included = tokens
+                .iter()
+                .any(|tok| self.token_action(attr_name, tok) != DitavalAction::Exclude);
+            if !any_included {
                 return false;
             }
         }
@@ -149,18 +272,15 @@ impl DitavalFilter {
     }
 
     fn token_action(&self, attr_name: &str, value: &str) -> DitavalAction {
-        let mut matched: Option<DitavalAction> = None;
-        for rule in &self.rules {
-            let att_match = rule
-                .attribute_name
-                .as_deref()
-                .is_none_or(|a| a == attr_name);
-            let val_match = rule.value.as_deref().is_none_or(|v| v == value);
-            if att_match && val_match {
-                matched = Some(rule.action);
-            }
+        if let Some(by_val) = self.specific_rules.get(attr_name)
+            && let Some(&action) = by_val.get(value)
+        {
+            return action;
         }
-        matched.unwrap_or(DitavalAction::Include)
+        if let Some(&att_default) = self.default_by_attribute.get(attr_name) {
+            return att_default;
+        }
+        self.global_default
     }
 }
 
@@ -213,7 +333,7 @@ pub struct DitaResolvedMap {
     pub is_dita20_prerelease: bool,
     /// Resolved topic references in document order.
     pub topics: Vec<DitaResolvedTopic>,
-    /// Effective key table (including scope-qualified upward-propagated keys).
+    /// Effective root-visible key table (including upward-propagated scope-qualified keys).
     pub keys: BTreeMap<String, DitaKeyDefinition>,
     /// Total `conref`/`conkeyref` expansions executed across the map.
     pub total_conref_expansions: usize,
@@ -272,6 +392,172 @@ impl Default for DitaMapOptions {
     }
 }
 
+impl DitaMapOptions {
+    fn validate(&self) -> Result<(), PublishingError> {
+        if self.max_document_bytes == 0
+            || self.max_xml_depth == 0
+            || self.max_xml_depth > 1_024
+            || self.max_depth == 0
+            || self.max_depth > 1_024
+            || self.max_topics == 0
+            || self.max_keys == 0
+            || self.max_keyscope_depth == 0
+            || self.max_keyscope_depth > 1_024
+            || self.max_conref_expansions == 0
+            || self.max_characters_from_entities == 0
+        {
+            return Err(PublishingError::new(
+                PublishingFailureKind::InvalidProfile,
+                "DitaMapOptions quotas must be positive and within bounds (depths <= 1024).",
+                None,
+            ));
+        }
+        Ok(())
+    }
+}
+
+struct KeyScopeNode {
+    parent: Option<usize>,
+    scope_name: Option<String>,
+    scope_path: String,
+    local_keys: BTreeMap<String, DitaKeyDefinition>,
+    children: HashMap<(String, NodeId), usize>,
+}
+
+struct KeyScopeArena {
+    nodes: Vec<KeyScopeNode>,
+    total_keys: usize,
+    max_keys: usize,
+}
+
+impl KeyScopeArena {
+    fn new(root_scope_name: Option<String>, max_keys: usize) -> Self {
+        let scope_path = root_scope_name.clone().unwrap_or_default();
+        Self {
+            nodes: vec![KeyScopeNode {
+                parent: None,
+                scope_name: root_scope_name,
+                scope_path,
+                local_keys: BTreeMap::new(),
+                children: HashMap::new(),
+            }],
+            total_keys: 0,
+            max_keys,
+        }
+    }
+
+    fn scope_path(&self, id: usize) -> String {
+        self.nodes
+            .get(id)
+            .map(|n| n.scope_path.clone())
+            .unwrap_or_default()
+    }
+
+    fn get_or_create_child(
+        &mut self,
+        parent_id: usize,
+        doc_uri: &str,
+        element_id: NodeId,
+        scope_name: Option<String>,
+    ) -> usize {
+        let key = (doc_uri.to_owned(), element_id);
+        if let Some(existing) = self
+            .nodes
+            .get(parent_id)
+            .and_then(|n| n.children.get(&key).copied())
+        {
+            return existing;
+        }
+        let parent_path = self.scope_path(parent_id);
+        let scope_path = match scope_name.as_deref() {
+            Some(sn) if !sn.is_empty() => {
+                if parent_path.is_empty() {
+                    sn.to_owned()
+                } else {
+                    format!("{parent_path}.{sn}")
+                }
+            }
+            _ => parent_path,
+        };
+        let child_id = self.nodes.len();
+        self.nodes.push(KeyScopeNode {
+            parent: Some(parent_id),
+            scope_name,
+            scope_path,
+            local_keys: BTreeMap::new(),
+            children: HashMap::new(),
+        });
+        if let Some(p) = self.nodes.get_mut(parent_id) {
+            p.children.insert(key, child_id);
+        }
+        child_id
+    }
+
+    fn register_key(
+        &mut self,
+        mut scope_id: usize,
+        mut key_name: String,
+        mut def: DitaKeyDefinition,
+        base_uri: &str,
+    ) -> Result<(), PublishingError> {
+        loop {
+            let (parent_opt, scope_name_opt) = {
+                let Some(node) = self.nodes.get_mut(scope_id) else {
+                    return Ok(());
+                };
+                if !node.local_keys.contains_key(&key_name) {
+                    if self.total_keys >= self.max_keys {
+                        return Err(PublishingError::new(
+                            PublishingFailureKind::LimitExceeded,
+                            "DITA key count exceeded max_keys.",
+                            Some(base_uri.to_owned()),
+                        ));
+                    }
+                    node.local_keys.insert(key_name.clone(), def.clone());
+                    self.total_keys = self.total_keys.saturating_add(1);
+                }
+                (node.parent, node.scope_name.clone())
+            };
+
+            let (Some(parent_id), Some(sn)) = (parent_opt, scope_name_opt) else {
+                break;
+            };
+            if sn.is_empty() {
+                break;
+            }
+            key_name = format!("{sn}.{key_name}");
+            def.key_name = key_name.clone();
+            scope_id = parent_id;
+        }
+        Ok(())
+    }
+
+    /// Resolves `key_name` using OASIS DITA 1.3 §2.3.4.2 parent-wins precedence:
+    /// walks from `scope_id` up to root, overwriting candidate with any ancestor match so the
+    /// highest (outermost) ancestor scope wins!
+    fn resolve(&self, scope_id: usize, key_name: &str) -> Option<&DitaKeyDefinition> {
+        let mut found: Option<&DitaKeyDefinition> = None;
+        let mut cur = Some(scope_id);
+        while let Some(id) = cur {
+            let Some(node) = self.nodes.get(id) else {
+                break;
+            };
+            if let Some(candidate) = node.local_keys.get(key_name) {
+                found = Some(candidate);
+            }
+            cur = node.parent;
+        }
+        found
+    }
+
+    fn root_keys(&self) -> BTreeMap<String, DitaKeyDefinition> {
+        self.nodes
+            .first()
+            .map(|n| n.local_keys.clone())
+            .unwrap_or_default()
+    }
+}
+
 type ResourceProvider<'a> = Box<dyn Fn(&str) -> Option<Vec<u8>> + 'a>;
 
 /// Offline DITA 1.3 / pre-release 2.0 map, `keyscope`, `conref`/`conkeyref`, and DITAVAL resolver.
@@ -318,14 +604,16 @@ impl<'a> DitaMapResolver<'a> {
 
     /// Resolves the DITA map at `map_uri` strictly offline.
     pub fn resolve(&self, map_uri: &str) -> Result<DitaResolvedMap, PublishingError> {
-        let bytes = (self.provider)(map_uri).ok_or_else(|| {
+        self.options.validate()?;
+        let (norm_map_uri, _) = resolve_virtual_reference(None, map_uri)?;
+        let bytes = (self.provider)(&norm_map_uri).ok_or_else(|| {
             PublishingError::new(
                 PublishingFailureKind::UnresolvedReference,
                 "DITA map resource not found.",
-                Some(map_uri.to_owned()),
+                Some(norm_map_uri.clone()),
             )
         })?;
-        let doc = self.parse_doc(&bytes, map_uri)?;
+        let doc = self.parse_doc(&bytes, &norm_map_uri)?;
         let root = doc.root();
         let root_class = root
             .attribute("class", "")
@@ -338,32 +626,50 @@ impl<'a> DitaMapResolver<'a> {
             return Err(PublishingError::new(
                 PublishingFailureKind::InvalidXml,
                 "DITA map root element must have class 'map/map' or local name 'map'/'bookmap'.",
-                Some(map_uri.to_owned()),
+                Some(norm_map_uri),
             ));
         }
 
         let title = root
-            .first_child_element("title", "")
-            .map(|t| t.inner_text().as_str().trim().to_owned());
+            .attribute("title", "")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                root.child_elements()
+                    .find(|c| is_title_element(*c))
+                    .map(|t| t.inner_text().as_str().trim().to_owned())
+            });
 
-        let mut keys = BTreeMap::new();
+        let root_scope_name = first_scope_token(root.attribute("keyscope", ""));
+        let mut scopes = KeyScopeArena::new(root_scope_name, self.options.max_keys);
         let mut diagnostics = Vec::new();
         let mut topics = Vec::new();
         let mut total_conref = 0usize;
-        let mut active_maps = HashSet::new();
-        active_maps.insert(map_uri.to_owned());
 
-        // Pass 1: collect key definitions with scope precedence (parent wins) & upward qualification.
-        self.collect_keys(root, map_uri, "", 0, &mut keys)?;
+        // Pass 1: collect key definitions with OASIS DITA parent-wins precedence & submap support.
+        let mut active_key_maps = HashSet::new();
+        active_key_maps.insert(norm_map_uri.clone());
+        self.collect_keys(
+            root,
+            &norm_map_uri,
+            0,
+            0,
+            0,
+            &mut active_key_maps,
+            &mut scopes,
+        )?;
 
-        // Pass 2: traverse topicrefs, apply DITAVAL, and expand conref/conkeyref.
+        // Pass 2: traverse topicrefs & submaps, apply DITAVAL, and expand conref/conkeyref.
+        let mut active_walk_maps = HashSet::new();
+        active_walk_maps.insert(norm_map_uri.clone());
         self.walk_topicrefs(
             root,
-            map_uri,
-            "",
+            &norm_map_uri,
             0,
-            &keys,
-            &mut active_maps,
+            0,
+            &mut scopes,
+            &mut active_walk_maps,
             &mut topics,
             &mut total_conref,
             &mut diagnostics,
@@ -374,7 +680,7 @@ impl<'a> DitaMapResolver<'a> {
             root_class,
             is_dita20_prerelease: self.options.is_prerelease_dita20,
             topics,
-            keys,
+            keys: scopes.root_keys(),
             total_conref_expansions: total_conref,
             diagnostics,
         })
@@ -448,17 +754,29 @@ impl<'a> DitaMapResolver<'a> {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn collect_keys(
         &self,
         parent: XmlElementView<'_>,
         base_uri: &str,
-        scope_path: &str,
+        scope_id: usize,
         scope_depth: usize,
-        keys: &mut BTreeMap<String, DitaKeyDefinition>,
+        map_depth: usize,
+        active_maps: &mut HashSet<String>,
+        scopes: &mut KeyScopeArena,
     ) -> Result<(), PublishingError> {
+        if map_depth > self.options.max_depth {
+            return Err(PublishingError::new(
+                PublishingFailureKind::LimitExceeded,
+                "DITA map recursion exceeded max_depth.",
+                Some(base_uri.to_owned()),
+            ));
+        }
+
         for child in parent.child_elements() {
-            let is_scope = child.attribute("keyscope", "").is_some();
-            let (next_scope, next_depth) = if let Some(ks) = child.attribute("keyscope", "") {
+            let (child_scope_id, next_scope_depth) = if let Some(sn) =
+                first_scope_token(child.attribute("keyscope", ""))
+            {
                 let d = scope_depth.saturating_add(1);
                 if d > self.options.max_keyscope_depth {
                     return Err(PublishingError::new(
@@ -467,21 +785,31 @@ impl<'a> DitaMapResolver<'a> {
                         Some(base_uri.to_owned()),
                     ));
                 }
-                let trimmed = ks.trim();
-                let s = if scope_path.is_empty() {
-                    trimmed.to_owned()
-                } else {
-                    format!("{scope_path}.{trimmed}")
-                };
-                (s, d)
+                let cid = scopes.get_or_create_child(scope_id, base_uri, child.node_id(), Some(sn));
+                (cid, d)
             } else {
-                (scope_path.to_owned(), scope_depth)
+                (scope_id, scope_depth)
             };
 
-            if let Some(raw_keys) = child.attribute("keys", "") {
+            if let Some(raw_keys) = child.attribute("keys", "")
+                && !raw_keys.trim().is_empty()
+            {
                 let href = child.attribute("href", "").map(str::to_owned);
                 let resolved_uri = match href.as_deref() {
-                    Some(h) if !h.is_empty() => Some(resolve_relative_uri(base_uri, h)?),
+                    Some(h) if !h.is_empty() => {
+                        if child
+                            .attribute("scope", "")
+                            .is_some_and(|s| s.eq_ignore_ascii_case("external"))
+                        {
+                            Some(h.to_owned())
+                        } else {
+                            let (norm, frag) = resolve_virtual_reference(Some(base_uri), h)?;
+                            Some(match frag {
+                                Some(f) if !f.is_empty() => format!("{norm}#{f}"),
+                                _ => norm,
+                            })
+                        }
+                    }
                     _ => None,
                 };
                 let kw = child
@@ -490,45 +818,67 @@ impl<'a> DitaMapResolver<'a> {
                         d.local_name() == "keyword"
                             || DitaElementClassifier::has_class(*d, "topic/keyword")
                     })
-                    .map(|k| k.inner_text().as_str().trim().to_owned());
+                    .map(|k| k.inner_text().as_str().trim().to_owned())
+                    .filter(|s| !s.is_empty());
+                let sp = scopes.scope_path(child_scope_id);
 
                 for key in raw_keys.split_whitespace() {
-                    if keys.len() >= self.options.max_keys {
-                        return Err(PublishingError::new(
-                            PublishingFailureKind::LimitExceeded,
-                            "DITA key count exceeded max_keys.",
-                            Some(base_uri.to_owned()),
-                        ));
-                    }
-                    let qualified = if next_scope.is_empty() {
-                        key.to_owned()
-                    } else {
-                        format!("{next_scope}.{key}")
-                    };
-                    keys.entry(qualified.clone())
-                        .or_insert_with(|| DitaKeyDefinition {
-                            key_name: qualified,
+                    scopes.register_key(
+                        child_scope_id,
+                        key.to_owned(),
+                        DitaKeyDefinition {
+                            key_name: key.to_owned(),
                             href: href.clone(),
                             keyword_text: kw.clone(),
                             resolved_uri: resolved_uri.clone(),
-                            scope_path: next_scope.clone(),
-                        });
-                    // First-definition-wins unqualified entry when not shadowed by parent scope.
-                    if is_scope || !next_scope.is_empty() {
-                        let _ = keys
-                            .entry(key.to_owned())
-                            .or_insert_with(|| DitaKeyDefinition {
-                                key_name: key.to_owned(),
-                                href: href.clone(),
-                                keyword_text: kw.clone(),
-                                resolved_uri: resolved_uri.clone(),
-                                scope_path: next_scope.clone(),
-                            });
-                    }
+                            scope_path: sp.clone(),
+                        },
+                        base_uri,
+                    )?;
                 }
             }
 
-            self.collect_keys(child, base_uri, &next_scope, next_depth, keys)?;
+            if is_submap_ref(child)
+                && let Some(ref_href) = child.attribute("href", "").filter(|s| !s.is_empty())
+            {
+                let (sub_uri, _) = resolve_virtual_reference(Some(base_uri), ref_href)?;
+                if !active_maps.insert(sub_uri.clone()) {
+                    return Err(PublishingError::new(
+                        PublishingFailureKind::CycleDetected,
+                        format!("Cyclic DITA submap reference involving '{sub_uri}'."),
+                        Some(base_uri.to_owned()),
+                    ));
+                }
+                let sub_bytes = (self.provider)(&sub_uri).ok_or_else(|| {
+                    PublishingError::new(
+                        PublishingFailureKind::UnresolvedReference,
+                        format!("DITA submap resource '{sub_uri}' not found offline."),
+                        Some(base_uri.to_owned()),
+                    )
+                })?;
+                let sub_doc = self.parse_doc(&sub_bytes, &sub_uri)?;
+                let res = self.collect_keys(
+                    sub_doc.root(),
+                    &sub_uri,
+                    child_scope_id,
+                    next_scope_depth,
+                    map_depth.saturating_add(1),
+                    active_maps,
+                    scopes,
+                );
+                active_maps.remove(&sub_uri);
+                res?;
+            }
+
+            self.collect_keys(
+                child,
+                base_uri,
+                child_scope_id,
+                next_scope_depth,
+                map_depth,
+                active_maps,
+                scopes,
+            )?;
         }
         Ok(())
     }
@@ -538,9 +888,9 @@ impl<'a> DitaMapResolver<'a> {
         &self,
         parent: XmlElementView<'_>,
         base_uri: &str,
-        scope_path: &str,
+        scope_id: usize,
         depth: usize,
-        keys: &BTreeMap<String, DitaKeyDefinition>,
+        scopes: &mut KeyScopeArena,
         active_maps: &mut HashSet<String>,
         topics: &mut Vec<DitaResolvedTopic>,
         total_conref: &mut usize,
@@ -553,94 +903,162 @@ impl<'a> DitaMapResolver<'a> {
                 Some(base_uri.to_owned()),
             ));
         }
+
         for child in parent.child_elements() {
             let class_attr = child.attribute("class", "").unwrap_or("");
-            let is_topicref = child.local_name() == "topicref"
-                || child.local_name() == "chapter"
-                || DitaElementClassifier::has_class_attr(Some(class_attr), "map/topicref");
-            let next_scope = if let Some(ks) = child.attribute("keyscope", "") {
-                if scope_path.is_empty() {
-                    ks.trim().to_owned()
+            let child_scope_id =
+                if let Some(sn) = first_scope_token(child.attribute("keyscope", "")) {
+                    scopes.get_or_create_child(scope_id, base_uri, child.node_id(), Some(sn))
                 } else {
-                    format!("{scope_path}.{}", ks.trim())
-                }
-            } else {
-                scope_path.to_owned()
-            };
+                    scope_id
+                };
 
-            if is_topicref && child.attribute("href", "").is_some() {
-                if topics.len() >= self.options.max_topics {
-                    return Err(PublishingError::new(
-                        PublishingFailureKind::LimitExceeded,
-                        "DITA resolved topic count exceeded max_topics.",
-                        Some(base_uri.to_owned()),
-                    ));
-                }
-                let href = child.attribute("href", "").unwrap_or("").to_owned();
-                let resolved_uri = resolve_relative_uri(base_uri, &href)?;
-                let excluded = self
-                    .options
-                    .ditaval_filter
-                    .as_ref()
-                    .is_some_and(|f| !f.should_include(child));
+            let is_resource_only = child.local_name() == "keydef"
+                || child
+                    .attribute("processing-role", "")
+                    .is_some_and(|r| r.eq_ignore_ascii_case("resource-only"));
+            if is_resource_only {
+                continue;
+            }
 
-                let mut title = None;
-                let mut text = String::new();
-                let mut conref_count = 0usize;
-                if let Some(raw) = (self.provider)(&resolved_uri) {
-                    if !active_maps.insert(resolved_uri.clone()) {
+            let is_submap = is_submap_ref(child);
+            let is_topicref = is_topicref_element(child);
+
+            if is_submap || is_topicref {
+                let raw_href = child.attribute("href", "").filter(|s| !s.is_empty());
+                let raw_keyref = child.attribute("keyref", "").filter(|s| !s.is_empty());
+                let (effective_href, href_is_normalized) = if let Some(h) = raw_href {
+                    (Some(h.to_owned()), false)
+                } else if let Some(kr) = raw_keyref {
+                    if let Some(def) = scopes.resolve(child_scope_id, kr) {
+                        (def.resolved_uri.clone(), true)
+                    } else {
+                        diagnostics.push(PublishingDiagnostic::new(
+                            PublishingDiagnosticSeverity::Warning,
+                            "DITA_UNRESOLVED_KEYREF",
+                            format!("Unresolved DITA keyref '{kr}'."),
+                            Some(base_uri.to_owned()),
+                        ));
+                        (None, false)
+                    }
+                } else {
+                    (None, false)
+                };
+
+                if let Some(href) = effective_href {
+                    let ref_base = if href_is_normalized {
+                        None
+                    } else {
+                        Some(base_uri)
+                    };
+                    let (resolved_uri, _) = resolve_virtual_reference(ref_base, &href)?;
+
+                    if is_submap {
+                        if !active_maps.insert(resolved_uri.clone()) {
+                            return Err(PublishingError::new(
+                                PublishingFailureKind::CycleDetected,
+                                format!("Cyclic DITA submap reference involving '{resolved_uri}'."),
+                                Some(base_uri.to_owned()),
+                            ));
+                        }
+                        let sub_bytes = (self.provider)(&resolved_uri).ok_or_else(|| {
+                            PublishingError::new(
+                                PublishingFailureKind::UnresolvedReference,
+                                format!("DITA submap resource '{resolved_uri}' not found offline."),
+                                Some(base_uri.to_owned()),
+                            )
+                        })?;
+                        let sub_doc = self.parse_doc(&sub_bytes, &resolved_uri)?;
+                        let res = self.walk_topicrefs(
+                            sub_doc.root(),
+                            &resolved_uri,
+                            child_scope_id,
+                            depth.saturating_add(1),
+                            scopes,
+                            active_maps,
+                            topics,
+                            total_conref,
+                            diagnostics,
+                        );
+                        active_maps.remove(&resolved_uri);
+                        res?;
+                        continue;
+                    }
+
+                    if topics.len() >= self.options.max_topics {
                         return Err(PublishingError::new(
-                            PublishingFailureKind::CycleDetected,
-                            "Cyclic DITA topicref/map reference detected.",
-                            Some(resolved_uri),
+                            PublishingFailureKind::LimitExceeded,
+                            "DITA resolved topic count exceeded max_topics.",
+                            Some(base_uri.to_owned()),
                         ));
                     }
-                    let topic_doc = self.parse_doc(&raw, &resolved_uri)?;
-                    title = topic_doc
-                        .root()
-                        .first_child_element("title", "")
-                        .map(|t| t.inner_text().as_str().trim().to_owned());
-                    let mut active_conrefs = HashSet::new();
-                    self.expand_element_text(
-                        topic_doc.root(),
-                        &resolved_uri,
-                        &next_scope,
-                        keys,
-                        0,
-                        &mut active_conrefs,
-                        &mut conref_count,
-                        total_conref,
-                        &mut text,
-                    )?;
-                    active_maps.remove(&resolved_uri);
-                } else {
-                    diagnostics.push(PublishingDiagnostic::new(
-                        PublishingDiagnosticSeverity::Warning,
-                        "DITA_MISSING_TOPIC",
-                        format!("Topic resource '{resolved_uri}' not found offline."),
-                        Some(base_uri.to_owned()),
-                    ));
-                }
 
-                topics.push(DitaResolvedTopic {
-                    href,
-                    resolved_uri: Some(resolved_uri),
-                    title,
-                    class_attribute: class_attr.to_owned(),
-                    depth,
-                    keyscope_path: next_scope.clone(),
-                    excluded_by_ditaval: excluded,
-                    resolved_text: text.trim().to_owned(),
-                    conref_expansions: conref_count,
-                });
+                    let excluded = self
+                        .options
+                        .ditaval_filter
+                        .as_ref()
+                        .is_some_and(|f| !f.should_include(child));
+
+                    let mut title = None;
+                    let mut text = String::new();
+                    let mut conref_count = 0usize;
+                    if let Some(raw) = (self.provider)(&resolved_uri) {
+                        if !active_maps.insert(resolved_uri.clone()) {
+                            return Err(PublishingError::new(
+                                PublishingFailureKind::CycleDetected,
+                                "Cyclic DITA topicref/map reference detected.",
+                                Some(resolved_uri),
+                            ));
+                        }
+                        let topic_doc = self.parse_doc(&raw, &resolved_uri)?;
+                        title = topic_doc
+                            .root()
+                            .child_elements()
+                            .find(|c| is_title_element(*c))
+                            .map(|t| t.inner_text().as_str().trim().to_owned());
+                        let mut active_conrefs = HashSet::new();
+                        let exp_res = self.expand_element_text(
+                            topic_doc.root(),
+                            &resolved_uri,
+                            child_scope_id,
+                            scopes,
+                            0,
+                            &mut active_conrefs,
+                            &mut conref_count,
+                            total_conref,
+                            &mut text,
+                        );
+                        active_maps.remove(&resolved_uri);
+                        exp_res?;
+                    } else {
+                        diagnostics.push(PublishingDiagnostic::new(
+                            PublishingDiagnosticSeverity::Warning,
+                            "DITA_MISSING_TOPIC",
+                            format!("Topic resource '{resolved_uri}' not found offline."),
+                            Some(base_uri.to_owned()),
+                        ));
+                    }
+
+                    topics.push(DitaResolvedTopic {
+                        href,
+                        resolved_uri: Some(resolved_uri),
+                        title,
+                        class_attribute: class_attr.to_owned(),
+                        depth,
+                        keyscope_path: scopes.scope_path(child_scope_id),
+                        excluded_by_ditaval: excluded,
+                        resolved_text: text.trim().to_owned(),
+                        conref_expansions: conref_count,
+                    });
+                }
             }
 
             self.walk_topicrefs(
                 child,
                 base_uri,
-                &next_scope,
+                child_scope_id,
                 depth.saturating_add(1),
-                keys,
+                scopes,
                 active_maps,
                 topics,
                 total_conref,
@@ -655,8 +1073,8 @@ impl<'a> DitaMapResolver<'a> {
         &self,
         el: XmlElementView<'_>,
         base_uri: &str,
-        scope_path: &str,
-        keys: &BTreeMap<String, DitaKeyDefinition>,
+        scope_id: usize,
+        scopes: &KeyScopeArena,
         depth: usize,
         active_conrefs: &mut HashSet<String>,
         topic_count: &mut usize,
@@ -671,8 +1089,14 @@ impl<'a> DitaMapResolver<'a> {
             ));
         }
 
+        if let Some(filter) = &self.options.ditaval_filter
+            && !filter.should_include(el)
+        {
+            return Ok(());
+        }
+
         if let Some(keyref) = el.attribute("keyref", "")
-            && let Some(def) = lookup_key(keys, scope_path, keyref)
+            && let Some(def) = scopes.resolve(scope_id, keyref)
             && let Some(kw) = &def.keyword_text
         {
             out.push_str(kw);
@@ -681,41 +1105,43 @@ impl<'a> DitaMapResolver<'a> {
         }
 
         let target_spec = if let Some(ckr) = el.attribute("conkeyref", "") {
-            let (key, frag) = match ckr.split_once('/') {
+            let (key, elem_id) = match ckr.split_once('/') {
                 Some((k, f)) => (k, Some(f)),
                 None => (ckr, None),
             };
-            let Some(def) = lookup_key(keys, scope_path, key) else {
+            let Some(def) = scopes.resolve(scope_id, key) else {
                 return Err(PublishingError::new(
                     PublishingFailureKind::UnresolvedReference,
                     format!("Unresolved DITA conkeyref key '{key}'."),
                     Some(base_uri.to_owned()),
                 ));
             };
-            let Some(uri) = &def.resolved_uri else {
+            let Some(resolved) = &def.resolved_uri else {
                 return Err(PublishingError::new(
                     PublishingFailureKind::UnresolvedReference,
                     format!("DITA key '{key}' has no target href for conkeyref."),
                     Some(base_uri.to_owned()),
                 ));
             };
-            Some((uri.clone(), frag.map(str::to_owned)))
+            let (base_target, existing_frag) = match resolved.split_once('#') {
+                Some((b, f)) => (b, Some(f)),
+                None => (resolved.as_str(), None),
+            };
+            let frag = match (existing_frag, elem_id) {
+                (Some(t), Some(e)) if !t.is_empty() => Some(format!("{t}/{e}")),
+                (_, Some(e)) => Some(e.to_owned()),
+                (Some(t), None) if !t.is_empty() => Some(t.to_owned()),
+                _ => None,
+            };
+            Some((base_target.to_owned(), frag))
         } else if let Some(cr) = el.attribute("conref", "") {
-            let (path_part, frag) = match cr.split_once('#') {
-                Some((p, f)) => (p, Some(f.split('/').next_back().unwrap_or(f).to_owned())),
-                None => (cr, None),
-            };
-            let uri = if path_part.is_empty() {
-                base_uri.to_owned()
-            } else {
-                resolve_relative_uri(base_uri, path_part)?
-            };
+            let (uri, frag) = resolve_virtual_reference(Some(base_uri), cr)?;
             Some((uri, frag))
         } else {
             None
         };
 
-        if let Some((target_uri, target_id)) = target_spec {
+        if let Some((target_uri, target_frag)) = target_spec {
             *topic_count = topic_count.saturating_add(1);
             *total_count = total_count.saturating_add(1);
             if *total_count > self.options.max_conref_expansions {
@@ -725,7 +1151,7 @@ impl<'a> DitaMapResolver<'a> {
                     Some(target_uri),
                 ));
             }
-            let key_id = format!("{}#{}", target_uri, target_id.as_deref().unwrap_or(""));
+            let key_id = format!("{}#{}", target_uri, target_frag.as_deref().unwrap_or(""));
             if !active_conrefs.insert(key_id.clone()) {
                 return Err(PublishingError::new(
                     PublishingFailureKind::CycleDetected,
@@ -741,36 +1167,28 @@ impl<'a> DitaMapResolver<'a> {
                 )
             })?;
             let target_doc = self.parse_doc(&target_bytes, &target_uri)?;
-            let matched = if let Some(id) = target_id.as_deref() {
-                target_doc
-                    .root()
-                    .descendants(true)
-                    .find(|n| n.attribute("id", "") == Some(id))
-            } else {
-                Some(target_doc.root())
-            };
-            if let Some(node) = matched {
+            let matched = find_conref_target(target_doc.root(), target_frag.as_deref());
+            let res = if let Some(node) = matched {
                 self.expand_element_text(
                     node,
                     &target_uri,
-                    scope_path,
-                    keys,
+                    scope_id,
+                    scopes,
                     depth.saturating_add(1),
                     active_conrefs,
                     topic_count,
                     total_count,
                     out,
-                )?;
+                )
             } else {
-                active_conrefs.remove(&key_id);
-                return Err(PublishingError::new(
+                Err(PublishingError::new(
                     PublishingFailureKind::UnresolvedReference,
                     "DITA conref target element ID was not found.",
-                    Some(key_id),
-                ));
-            }
+                    Some(key_id.clone()),
+                ))
+            };
             active_conrefs.remove(&key_id);
-            return Ok(());
+            return res;
         }
 
         let mut has_child = false;
@@ -779,8 +1197,8 @@ impl<'a> DitaMapResolver<'a> {
             self.expand_element_text(
                 ch,
                 base_uri,
-                scope_path,
-                keys,
+                scope_id,
+                scopes,
                 depth,
                 active_conrefs,
                 topic_count,
@@ -800,16 +1218,48 @@ impl<'a> DitaMapResolver<'a> {
     }
 }
 
-fn lookup_key<'a>(
-    keys: &'a BTreeMap<String, DitaKeyDefinition>,
-    scope_path: &str,
-    name: &str,
-) -> Option<&'a DitaKeyDefinition> {
-    if !scope_path.is_empty() {
-        let scoped = format!("{scope_path}.{name}");
-        if let Some(k) = keys.get(&scoped) {
-            return Some(k);
+fn first_scope_token(attr: Option<&str>) -> Option<String> {
+    attr.and_then(|s| s.split_whitespace().next())
+        .map(str::to_owned)
+}
+
+fn is_title_element(el: XmlElementView<'_>) -> bool {
+    el.local_name() == "title" || DitaElementClassifier::has_class(el, "topic/title")
+}
+
+fn is_submap_ref(el: XmlElementView<'_>) -> bool {
+    el.local_name() == "mapref"
+        || (is_topicref_element(el)
+            && el
+                .attribute("format", "")
+                .is_some_and(|f| f.eq_ignore_ascii_case("ditamap")))
+}
+
+fn is_topicref_element(el: XmlElementView<'_>) -> bool {
+    matches!(el.local_name(), "topicref" | "chapter" | "mapref")
+        || DitaElementClassifier::has_class(el, "map/topicref")
+}
+
+fn find_conref_target<'d>(
+    root: XmlElementView<'d>,
+    fragment: Option<&str>,
+) -> Option<XmlElementView<'d>> {
+    let Some(frag) = fragment.filter(|f| !f.is_empty()) else {
+        return Some(root);
+    };
+    let parts: Vec<&str> = frag.split('/').filter(|p| !p.is_empty()).collect();
+    match parts.as_slice() {
+        [] => Some(root),
+        [single] => find_by_id(root, single),
+        [topic_id, elem_id, ..] => {
+            let topic = find_by_id(root, topic_id)?;
+            find_by_id(topic, elem_id)
         }
     }
-    keys.get(name)
+}
+
+fn find_by_id<'d>(start: XmlElementView<'d>, id: &str) -> Option<XmlElementView<'d>> {
+    start
+        .descendants(true)
+        .find(|n| n.attribute("id", "") == Some(id))
 }

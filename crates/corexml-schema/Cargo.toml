@@ -9,6 +9,7 @@ description = "Zero-unsafe bounded W3C XSD 1.0 schema compiler and streaming val
 readme = "../../README.md"
 keywords = ["xml", "xsd", "schema", "validation", "security"]
 categories = ["parser-implementations", "encoding"]
+exclude = ["corpus/**"]
 
 [package.metadata.docs.rs]
 rustdoc-args = ["--cfg", "docsrs"]

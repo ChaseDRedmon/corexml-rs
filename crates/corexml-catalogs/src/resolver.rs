@@ -103,6 +103,18 @@ impl CatalogRestrictedResolver {
         }
     }
 
+    /// Resolves and loads bytes for a `publicId` entry.
+    pub fn resolve_public_bytes(
+        &self,
+        public_id: &str,
+    ) -> Result<(CatalogResolutionStatus, Option<String>, Option<ScrubbedBuf>), XmlCatalogError>
+    {
+        match self.catalog.resolve_public(public_id) {
+            Some(target) => self.load_mapped(&target),
+            None => Ok((CatalogResolutionStatus::NotMapped, None, None)),
+        }
+    }
+
     /// Resolves and loads bytes for a `systemId` entry.
     pub fn resolve_system_bytes(
         &self,

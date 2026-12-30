@@ -11,8 +11,8 @@ pub mod step_xml;
 
 pub use error::{ManufacturingError, ManufacturingFailureKind, MfgDecimal};
 pub use ipc2581::{
-    Ipc2581BomItem, Ipc2581DfxMeasurement, Ipc2581Net, Ipc2581Reader, Ipc2581ReaderOptions,
-    Ipc2581Revision, Ipc2581StackupLayer, Ipc2581Summary,
+    Ipc2581BomItem, Ipc2581Callbacks, Ipc2581DfxMeasurement, Ipc2581Net, Ipc2581Reader,
+    Ipc2581ReaderOptions, Ipc2581Revision, Ipc2581StackupLayer, Ipc2581Summary,
 };
 pub use qif::{
     QifCharacteristic, QifDocumentOptions, QifDocumentReader, QifDocumentSummary, QifHeader,

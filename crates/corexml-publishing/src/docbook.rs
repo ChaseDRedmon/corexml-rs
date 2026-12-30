@@ -2,20 +2,24 @@
 //! validation over `corexml-relaxng`.
 
 use std::collections::HashSet;
+use std::fmt;
 
-use corexml_core::{Utf8XmlReaderOptions, XmlProcessingFailureKind};
+use corexml_catalogs::{CatalogResolutionStatus, CatalogRestrictedResolver};
+use corexml_core::{
+    Utf8XmlReaderOptions, XINCLUDE_CYCLE_MESSAGE, XINCLUDE_UNRESOLVED_MESSAGE, XmlIncludeOptions,
+    XmlIncludeProcessor, XmlIncludeRequest, XmlIncludeResolver, XmlIncludeResource,
+    XmlProcessingFailureKind,
+};
 use corexml_dom::{XML_NS_URI, XmlDocument, XmlDocumentOptions, XmlElementView};
 use corexml_relaxng::{
     NvdlSchema, NvdlValidationOptions, NvdlValidationResult, RelaxNgCompilationOptions,
-    RelaxNgSchema, RelaxNgValidationOptions, RelaxNgValidationResult,
+    RelaxNgSchema, RelaxNgSeverity, RelaxNgValidationOptions, RelaxNgValidationResult,
 };
 
 use crate::error::{
     PublishingDiagnostic, PublishingDiagnosticSeverity, PublishingError, PublishingFailureKind,
-    resolve_relative_uri,
+    resolve_virtual_reference,
 };
-
-const XINCLUDE_NS: &str = "http://www.w3.org/2001/XInclude";
 
 /// DocBook 5.x XML namespace URI.
 pub const DOCBOOK_NAMESPACE: &str = "http://docbook.org/ns/docbook";
@@ -128,6 +132,23 @@ impl DocBookAssemblyProcessor {
         })
     }
 
+    /// Convenience wrapper over [`Self::process`] backed by an offline
+    /// [`CatalogRestrictedResolver`].
+    pub fn process_with_catalog(
+        utf8_xml: &[u8],
+        catalog_resolver: &CatalogRestrictedResolver,
+        options: &DocBookProcessOptions<'_>,
+    ) -> Result<DocBookProcessResult, PublishingError> {
+        Self::process(
+            utf8_xml,
+            |key| match catalog_resolver.resolve_uri_or_system_bytes(key) {
+                Ok((CatalogResolutionStatus::Resolved, _, Some(buf))) => Some(buf.to_vec()),
+                _ => None,
+            },
+            options,
+        )
+    }
+
     /// Expands offline `xi:include` directives, checks `<assembly>` references, and validates
     /// against RELAX NG (and optional NVDL).
     pub fn process<F>(
@@ -146,19 +167,37 @@ impl DocBookAssemblyProcessor {
             ));
         }
 
-        let mut active = HashSet::new();
-        active.insert(options.base_uri.clone());
-        let mut included_count = 0usize;
-        let expanded = expand_xinclude(
-            utf8_xml,
-            &options.base_uri,
-            0,
-            &resolver,
-            options,
-            &mut active,
-            &mut included_count,
-        )?;
-        let expanded_bytes = expanded.into_bytes();
+        let adapter = FnIncludeResolver(&resolver);
+        let include_opts = XmlIncludeOptions {
+            resolver: Some(&adapter),
+            base_uri: options.base_uri.clone(),
+            max_include_depth: options.max_include_depth.clamp(1, 256),
+            max_included_documents: options.max_included_documents.clamp(1, 4096),
+            max_resource_bytes: options.max_output_bytes,
+            max_total_input_bytes: options.max_output_bytes,
+            max_output_bytes: options.max_output_bytes,
+            ..XmlIncludeOptions::default()
+        };
+        let expanded_buf =
+            XmlIncludeProcessor::process_bytes(utf8_xml, &include_opts).map_err(|e| {
+                let kind = if e.kind == XmlProcessingFailureKind::DtdProhibited {
+                    PublishingFailureKind::DtdProhibited
+                } else if e.message == XINCLUDE_CYCLE_MESSAGE {
+                    PublishingFailureKind::CycleDetected
+                } else if e.message == XINCLUDE_UNRESOLVED_MESSAGE {
+                    PublishingFailureKind::UnresolvedReference
+                } else if matches!(
+                    e.kind,
+                    XmlProcessingFailureKind::MaxSizeExceeded
+                        | XmlProcessingFailureKind::MaxDepthExceeded
+                ) {
+                    PublishingFailureKind::LimitExceeded
+                } else {
+                    PublishingFailureKind::InvalidXml
+                };
+                PublishingError::new(kind, e.to_string(), Some(options.base_uri.clone()))
+            })?;
+        let expanded_bytes = expanded_buf.as_slice().to_vec();
         let mut diagnostics = Vec::new();
 
         if options.validate_assembly_references {
@@ -175,7 +214,7 @@ impl DocBookAssemblyProcessor {
                 PublishingError::new(PublishingFailureKind::InvalidXml, e.to_string(), None)
             })?;
             if doc.root().local_name() == "assembly" {
-                validate_assembly_refs(doc.root(), &mut diagnostics)?;
+                validate_assembly_refs(doc.root(), &options.base_uri, &resolver, &mut diagnostics)?;
             }
         }
 
@@ -189,9 +228,37 @@ impl DocBookAssemblyProcessor {
         };
         let relaxng_result =
             rng.validate_bytes(&expanded_bytes, &RelaxNgValidationOptions::default());
-        let nvdl_result = options
-            .nvdl_schema
-            .map(|n| n.validate_bytes(&expanded_bytes, &NvdlValidationOptions::default()));
+        for d in &relaxng_result.diagnostics {
+            let sev = if d.severity == RelaxNgSeverity::Error {
+                PublishingDiagnosticSeverity::Error
+            } else {
+                PublishingDiagnosticSeverity::Warning
+            };
+            diagnostics.push(PublishingDiagnostic::new(
+                sev,
+                format!("DOCBOOK_RNG_{:?}", d.error_code),
+                d.message.clone(),
+                (!d.path.is_empty()).then(|| d.path.clone()),
+            ));
+        }
+
+        let nvdl_result = options.nvdl_schema.map(|n| {
+            let nr = n.validate_bytes(&expanded_bytes, &NvdlValidationOptions::default());
+            for d in &nr.diagnostics {
+                let sev = if d.severity == RelaxNgSeverity::Error {
+                    PublishingDiagnosticSeverity::Error
+                } else {
+                    PublishingDiagnosticSeverity::Warning
+                };
+                diagnostics.push(PublishingDiagnostic::new(
+                    sev,
+                    format!("DOCBOOK_NVDL_{}", d.code),
+                    d.message.clone(),
+                    (!d.path.is_empty()).then(|| d.path.clone()),
+                ));
+            }
+            nr
+        });
 
         let has_err = diagnostics
             .iter()
@@ -209,231 +276,171 @@ impl DocBookAssemblyProcessor {
     }
 }
 
-fn expand_xinclude<F>(
-    utf8_xml: &[u8],
-    base_uri: &str,
-    depth: usize,
-    resolver: &F,
-    options: &DocBookProcessOptions<'_>,
-    active: &mut HashSet<String>,
-    included_count: &mut usize,
-) -> Result<String, PublishingError>
+struct FnIncludeResolver<'a, F>(&'a F);
+
+impl<F> fmt::Debug for FnIncludeResolver<'_, F> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("FnIncludeResolver(..)")
+    }
+}
+
+impl<F> XmlIncludeResolver for FnIncludeResolver<'_, F>
 where
     F: Fn(&str) -> Option<Vec<u8>>,
 {
-    let doc_opts = XmlDocumentOptions {
-        reader_options: Utf8XmlReaderOptions {
-            allow_dtd: false,
-            max_document_bytes: options.max_output_bytes,
-            ..Utf8XmlReaderOptions::default()
-        },
-        max_document_bytes: options.max_output_bytes,
-        ..XmlDocumentOptions::default()
-    };
-    let doc = XmlDocument::parse(utf8_xml, doc_opts).map_err(|e| {
-        let kind = if e.kind == XmlProcessingFailureKind::DtdProhibited {
-            PublishingFailureKind::DtdProhibited
-        } else {
-            PublishingFailureKind::InvalidXml
-        };
-        PublishingError::new(kind, e.to_string(), Some(base_uri.to_owned()))
-    })?;
-
-    let mut out = String::new();
-    serialize_with_xinclude(
-        doc.root(),
-        base_uri,
-        depth,
-        resolver,
-        options,
-        active,
-        included_count,
-        &mut out,
-    )?;
-    if out.len() > options.max_output_bytes {
-        return Err(PublishingError::new(
-            PublishingFailureKind::LimitExceeded,
-            "Expanded DocBook document exceeded max_output_bytes.",
-            Some(base_uri.to_owned()),
-        ));
+    fn resolve(&self, request: &XmlIncludeRequest) -> Option<XmlIncludeResource> {
+        let bytes = (self.0)(&request.resolved_uri)?;
+        Some(XmlIncludeResource::from_bytes(&bytes).with_resolved_uri(request.resolved_uri.clone()))
     }
-    Ok(out)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn serialize_with_xinclude<F>(
-    el: XmlElementView<'_>,
+fn validate_assembly_refs<F>(
+    root: XmlElementView<'_>,
     base_uri: &str,
-    depth: usize,
     resolver: &F,
-    options: &DocBookProcessOptions<'_>,
-    active: &mut HashSet<String>,
-    included_count: &mut usize,
-    out: &mut String,
+    diagnostics: &mut Vec<PublishingDiagnostic>,
 ) -> Result<(), PublishingError>
 where
     F: Fn(&str) -> Option<Vec<u8>>,
 {
-    if el.namespace_uri() == XINCLUDE_NS && el.local_name() == "include" {
-        if depth >= options.max_include_depth {
-            return Err(PublishingError::new(
-                PublishingFailureKind::LimitExceeded,
-                "DocBook xi:include exceeded max_include_depth.",
-                Some(base_uri.to_owned()),
-            ));
-        }
-        let href = el
-            .attribute("href", "")
-            .filter(|h| !h.is_empty())
-            .ok_or_else(|| {
-                PublishingError::new(
-                    PublishingFailureKind::InvalidXml,
-                    "xi:include is missing required href attribute.",
-                    Some(base_uri.to_owned()),
-                )
-            })?;
-        let target = resolve_relative_uri(base_uri, href)?;
-        if !active.insert(target.clone()) {
-            return Err(PublishingError::new(
-                PublishingFailureKind::CycleDetected,
-                "Cyclic xi:include reference detected.",
-                Some(target),
-            ));
-        }
-        *included_count = included_count.saturating_add(1);
-        if *included_count > options.max_included_documents {
-            active.remove(&target);
-            return Err(PublishingError::new(
-                PublishingFailureKind::LimitExceeded,
-                "DocBook xi:include count exceeded max_included_documents.",
-                Some(target),
-            ));
-        }
-        let bytes = resolver(&target).ok_or_else(|| {
-            active.remove(&target);
-            PublishingError::new(
-                PublishingFailureKind::UnresolvedReference,
-                format!("xi:include target '{target}' could not be resolved offline."),
-                Some(target.clone()),
-            )
-        })?;
-        let sub = expand_xinclude(
-            &bytes,
-            &target,
-            depth.saturating_add(1),
-            resolver,
-            options,
-            active,
-            included_count,
-        )?;
-        active.remove(&target);
-        out.push_str(&sub);
-        return Ok(());
-    }
-
-    // If element contains no xi:include descendants, preserve its exact raw UTF-8 slice verbatim.
-    if !el
-        .descendants(false)
-        .any(|d| d.namespace_uri() == XINCLUDE_NS && d.local_name() == "include")
-        && let Ok(s) = std::str::from_utf8(el.raw_utf8_slice())
-    {
-        out.push_str(s);
-        return Ok(());
-    }
-
-    // Otherwise emit open tag, recurse children, and emit close tag.
-    let qname = if el.prefix().is_empty() {
-        el.local_name().to_owned()
-    } else {
-        format!("{}:{}", el.prefix(), el.local_name())
-    };
-    out.push('<');
-    out.push_str(&qname);
-    for ns in el.namespace_decls() {
-        if ns.prefix().is_empty() {
-            out.push_str(&format!(r#" xmlns="{}""#, ns.uri()));
-        } else {
-            out.push_str(&format!(r#" xmlns:{}="{}""#, ns.prefix(), ns.uri()));
-        }
-    }
-    for attr in el.attributes() {
-        if attr.prefix().is_empty() {
-            out.push_str(&format!(
-                r#" {}="{}""#,
-                attr.local_name(),
-                escape_attr(attr.value())
-            ));
-        } else {
-            out.push_str(&format!(
-                r#" {}:{}="{}""#,
-                attr.prefix(),
-                attr.local_name(),
-                escape_attr(attr.value())
-            ));
-        }
-    }
-    out.push('>');
-    for child in el.child_elements() {
-        serialize_with_xinclude(
-            child,
-            base_uri,
-            depth,
-            resolver,
-            options,
-            active,
-            included_count,
-            out,
-        )?;
-    }
-    out.push_str("</");
-    out.push_str(&qname);
-    out.push('>');
-    Ok(())
-}
-
-fn validate_assembly_refs(
-    root: XmlElementView<'_>,
-    diagnostics: &mut Vec<PublishingDiagnostic>,
-) -> Result<(), PublishingError> {
     let mut resource_ids = HashSet::new();
     let mut seen_xml_ids = HashSet::new();
 
     for el in root.descendants(true) {
         if let Some(xml_id) = el.attribute("id", XML_NS_URI)
             && !xml_id.is_empty()
+            && !seen_xml_ids.insert(xml_id.to_owned())
         {
-            if !seen_xml_ids.insert(xml_id.to_owned()) {
-                return Err(PublishingError::new(
-                    PublishingFailureKind::DuplicateDefinition,
-                    format!("Duplicate xml:id '{xml_id}' in DocBook assembly."),
-                    Some(xml_id.to_owned()),
-                ));
+            return Err(PublishingError::new(
+                PublishingFailureKind::DuplicateDefinition,
+                format!("Duplicate xml:id '{xml_id}' in DocBook assembly."),
+                Some(xml_id.to_owned()),
+            ));
+        }
+    }
+
+    for resources_el in root.child_elements() {
+        if resources_el.local_name() != "resources"
+            || resources_el.namespace_uri() != DOCBOOK_NAMESPACE
+        {
+            continue;
+        }
+        for res in resources_el.child_elements() {
+            if res.local_name() != "resource" || res.namespace_uri() != DOCBOOK_NAMESPACE {
+                continue;
             }
-            if el.local_name() == "resource" {
-                resource_ids.insert(xml_id.to_owned());
+            let Some(xml_id) = res
+                .attribute("id", XML_NS_URI)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                diagnostics.push(PublishingDiagnostic::new(
+                    PublishingDiagnosticSeverity::Error,
+                    "DOCBOOK_ASSEMBLY_MISSING_ID",
+                    "Assembly <resource> is missing required xml:id.",
+                    None,
+                ));
+                continue;
+            };
+            resource_ids.insert(xml_id.to_owned());
+
+            if let Some(fileref) = res
+                .attribute("fileref", "")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                match resolve_virtual_reference(Some(base_uri), fileref) {
+                    Ok((norm, _)) => {
+                        if resolver(&norm).is_none() {
+                            diagnostics.push(PublishingDiagnostic::new(
+                                PublishingDiagnosticSeverity::Error,
+                                "DOCBOOK_ASSEMBLY_MISSING_RESOURCE",
+                                format!(
+                                    "Assembly resource '{xml_id}' fileref '{fileref}' could not be resolved offline."
+                                ),
+                                Some(xml_id.to_owned()),
+                            ));
+                        }
+                    }
+                    Err(e) => {
+                        diagnostics.push(PublishingDiagnostic::new(
+                            PublishingDiagnosticSeverity::Error,
+                            format!("DOCBOOK_ASSEMBLY_{:?}", e.kind),
+                            format!("Invalid resource fileref '{fileref}': {}", e.message),
+                            Some(xml_id.to_owned()),
+                        ));
+                    }
+                }
             }
         }
     }
 
-    for el in root.descendants(false) {
-        if (el.local_name() == "structure" || el.local_name() == "module")
-            && let Some(rref) = el.attribute("resourceref", "")
-            && !resource_ids.contains(rref)
-        {
+    for structure in root.child_elements() {
+        if structure.local_name() != "structure" || structure.namespace_uri() != DOCBOOK_NAMESPACE {
+            continue;
+        }
+        let mut active_stack = HashSet::new();
+        validate_module_refs(structure, &resource_ids, &mut active_stack, 0, diagnostics);
+    }
+    Ok(())
+}
+
+fn validate_module_refs(
+    parent: XmlElementView<'_>,
+    resource_ids: &HashSet<String>,
+    active_stack: &mut HashSet<String>,
+    depth: usize,
+    diagnostics: &mut Vec<PublishingDiagnostic>,
+) {
+    if depth > 64 {
+        diagnostics.push(PublishingDiagnostic::new(
+            PublishingDiagnosticSeverity::Error,
+            "DOCBOOK_ASSEMBLY_DEPTH",
+            "Assembly <module> nesting exceeded depth 64.",
+            None,
+        ));
+        return;
+    }
+
+    let res_ref = parent
+        .attribute("resourceref", "")
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let mut pushed = false;
+    if let Some(rref) = res_ref {
+        if !resource_ids.contains(rref) {
             diagnostics.push(PublishingDiagnostic::new(
                 PublishingDiagnosticSeverity::Error,
                 "DOCBOOK_UNRESOLVED_RESOURCEREF",
                 format!("Assembly resourceref '{rref}' does not match any <resource xml:id>."),
                 Some(rref.to_owned()),
             ));
+        } else if !active_stack.insert(rref.to_owned()) {
+            diagnostics.push(PublishingDiagnostic::new(
+                PublishingDiagnosticSeverity::Error,
+                "DOCBOOK_ASSEMBLY_CYCLE",
+                format!("Cyclic assembly resourceref involving '{rref}'."),
+                Some(rref.to_owned()),
+            ));
+            return;
+        } else {
+            pushed = true;
         }
     }
-    Ok(())
-}
 
-fn escape_attr(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
+    for child in parent.child_elements() {
+        if child.local_name() == "module" && child.namespace_uri() == DOCBOOK_NAMESPACE {
+            validate_module_refs(
+                child,
+                resource_ids,
+                active_stack,
+                depth.saturating_add(1),
+                diagnostics,
+            );
+        }
+    }
+
+    if pushed && let Some(rref) = res_ref {
+        active_stack.remove(rref);
+    }
 }

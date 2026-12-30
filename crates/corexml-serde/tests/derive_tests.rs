@@ -329,3 +329,165 @@ fn rejects_dtd_pi_nil_violations_duplicates_unknowns_and_bad_polymorphic() {
         XmlSerdeErrorKind::LimitExceeded
     );
 }
+
+#[test]
+fn tier1_fast_path_handles_namespaces_prolog_and_declines_xml_space() {
+    use corexml_serde::{FastXmlReader, FastXmlWriter};
+
+    #[derive(Debug, Clone, PartialEq, Eq, XmlSerialize, XmlDeserialize)]
+    #[xml(root = "Flat")]
+    struct Flat {
+        #[xml(rename = "Id")]
+        id: i32,
+        #[xml(rename = "Name")]
+        name: String,
+        #[xml(rename = "Active")]
+        active: bool,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, XmlSerialize, XmlDeserialize)]
+    #[xml(root = "record", namespace = "urn:root")]
+    struct MixedNs {
+        #[xml(attr, rename = "id")]
+        id: i32,
+        #[xml(rename = "Same", namespace = "urn:root")]
+        same: i32,
+        #[xml(rename = "Other", namespace = "urn:other")]
+        other: String,
+        #[xml(rename = "Plain", namespace = "")]
+        plain: bool,
+        #[xml(rename = "Again", namespace = "urn:root")]
+        again: String,
+    }
+
+    let opts = XmlSerdeOptions::default();
+
+    let flat = Flat {
+        id: 42,
+        name: "Ω & Co".to_owned(),
+        active: true,
+    };
+    let mut fw = FastXmlWriter::with_capacity(128, &opts);
+    assert!(
+        flat.serialize_xml_fast(&mut fw, "Flat", None, None)
+            .unwrap()
+    );
+    let flat_bytes = fw.finish().unwrap();
+    assert_eq!(
+        flat_bytes.as_slice(),
+        b"<Flat><Id>42</Id><Name>\xCE\xA9 &amp; Co</Name><Active>true</Active></Flat>"
+    );
+
+    let mut fr = FastXmlReader::new(flat_bytes.as_slice(), &opts).unwrap();
+    assert_eq!(
+        Flat::deserialize_xml_fast(&mut fr, Some("Flat"), None).unwrap(),
+        Some(flat.clone())
+    );
+
+    let prolog = b"<?xml version=\"1.0\" encoding=\"UTF-8\"?><Flat><Id>42</Id><Name>\xCE\xA9 &amp; Co</Name><Active>true</Active></Flat>";
+    let mut fr_p = FastXmlReader::new(prolog, &opts).unwrap();
+    assert_eq!(
+        Flat::deserialize_xml_fast(&mut fr_p, Some("Flat"), None).unwrap(),
+        Some(flat.clone())
+    );
+
+    // xml:space must decline cleanly from Tier 1 and succeed on Tier 2 via from_xml_str.
+    let xml_space = b"<Flat xml:space=\"preserve\"><Id>42</Id><Name>\xCE\xA9 &amp; Co</Name><Active>true</Active></Flat>";
+    let mut fr_s = FastXmlReader::new(xml_space, &opts).unwrap();
+    assert_eq!(
+        Flat::deserialize_xml_fast(&mut fr_s, Some("Flat"), None).unwrap(),
+        None
+    );
+    assert_eq!(
+        corexml_serde::from_xml_bytes::<Flat>(xml_space, &opts).unwrap(),
+        flat
+    );
+
+    // Mixed namespace with explicit empty namespace (`xmlns=""`).
+    let mix = MixedNs {
+        id: 7,
+        same: 42,
+        other: "W & D".to_owned(),
+        plain: false,
+        again: "last".to_owned(),
+    };
+    let mut mw = FastXmlWriter::with_capacity(256, &opts);
+    assert!(
+        mix.serialize_xml_fast(&mut mw, "record", Some("urn:root"), None)
+            .unwrap()
+    );
+    let mix_bytes = mw.finish().unwrap();
+    assert_eq!(
+        mix_bytes.as_slice(),
+        b"<record xmlns=\"urn:root\" id=\"7\"><Same>42</Same><Other xmlns=\"urn:other\">W &amp; D</Other><Plain xmlns=\"\">false</Plain><Again>last</Again></record>"
+    );
+    let mut mr = FastXmlReader::new(mix_bytes.as_slice(), &opts).unwrap();
+    assert_eq!(
+        MixedNs::deserialize_xml_fast(&mut mr, Some("record"), Some("urn:root")).unwrap(),
+        Some(mix)
+    );
+}
+
+#[test]
+fn pass2_tier2_session_borrowed_and_single_pass_escaped_text() {
+    #[derive(Debug, Clone, PartialEq, Eq, XmlSerialize, XmlDeserialize)]
+    #[xml(root = "TextBox")]
+    struct TextBox {
+        #[xml(rename = "Val")]
+        val: String,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, XmlSerialize, XmlDeserialize)]
+    #[xml(root = "Doc")]
+    struct Doc {
+        #[xml(attr, rename = "id")]
+        id: i32,
+        #[xml(rename = "Val")]
+        val: String,
+        #[xml(rename = "Flag")]
+        flag: bool,
+    }
+
+    let opts = XmlSerdeOptions::default();
+
+    // Long escaped text crossing the 512-byte stack stage, including multi-byte UTF-8, CRLF, and `]]&gt;`.
+    let wire_val = format!(
+        "{}]]&gt;Ω😀\r\n&apos;&quot;&lt;&gt;&amp;",
+        "a&amp;&lt;z".repeat(300)
+    );
+    let expected_val = format!("{}]]>Ω😀\n'\"<>&", "a&<z".repeat(300));
+    let wire = format!("<TextBox><Val>{wire_val}</Val></TextBox>");
+    let parsed: TextBox = from_xml_str(&wire, &opts).unwrap();
+    assert_eq!(parsed.val, expected_val);
+
+    // Literal `]]>` must fail closed on Tier 1 single-pass decoder.
+    assert!(from_xml_str::<TextBox>("<TextBox><Val>a&amp;b]]>c</Val></TextBox>", &opts).is_err());
+
+    // Numeric char ref declines cleanly to Tier 2 borrowed session and decodes accurately.
+    let num_ref: TextBox =
+        from_xml_str("<TextBox><Val>a&amp;&#65;b</Val></TextBox>", &opts).unwrap();
+    assert_eq!(num_ref.val, "a&Ab");
+
+    // Enforces max_text_bytes during staged flushing.
+    let tight = XmlSerdeOptions {
+        max_text_bytes: 100,
+        ..XmlSerdeOptions::default()
+    };
+    assert_eq!(
+        from_xml_str::<TextBox>(&wire, &tight).unwrap_err().kind,
+        XmlSerdeErrorKind::LimitExceeded
+    );
+
+    // Tier-2 borrowed session handles `xml:space="preserve"` with attributes and escaped scalars.
+    let xml_space =
+        "<Doc xml:space=\"preserve\" id=\"7\"><Val>Ω &amp; Co</Val><Flag>true</Flag></Doc>";
+    let doc: Doc = from_xml_str(xml_space, &opts).unwrap();
+    assert_eq!(
+        doc,
+        Doc {
+            id: 7,
+            val: "Ω & Co".to_owned(),
+            flag: true,
+        }
+    );
+}

@@ -1,0 +1,50 @@
+# cargo-deny configuration for corexml-rs
+# Enforces supply-chain security, license hygiene, zero-OpenSSL, and zero third-party XML parsers.
+
+[graph]
+all-features = false
+no-default-features = false
+
+[advisories]
+version = 2
+ignore = []
+
+[licenses]
+version = 2
+allow = [
+    "Apache-2.0",
+    "MIT",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-3.0",
+    "Zlib",
+    "0BSD",
+    "CC0-1.0",
+    "MIT-0",
+    "BSL-1.0",
+    "Unlicense",
+    "CDLA-Permissive-2.0",
+]
+confidence-threshold = 0.8
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+highlight = "all"
+deny = [
+    # Enforce zero OpenSSL / native-tls (use rustls + aws-lc-rs FIPS 140-3 instead).
+    { name = "openssl", reason = "Use rustls + aws-lc-rs (FIPS 140-3) instead of OpenSSL" },
+    { name = "openssl-sys", reason = "Use rustls + aws-lc-rs (FIPS 140-3) instead of OpenSSL" },
+    { name = "native-tls", reason = "Use rustls + aws-lc-rs instead of native-tls" },
+    # Enforce zero third-party XML/XMLDSig parsers in corexml-rs.
+    { name = "quick-xml", reason = "corexml-rs replaces quick-xml with zero-unsafe, zero-on-reuse XML parsing" },
+    { name = "uppsala", reason = "corexml-rs replaces uppsala with corexml-dom and corexml-schema" },
+    { name = "bergshamra", reason = "corexml-rs replaces bergshamra with corexml-c14n and corexml-crypto" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

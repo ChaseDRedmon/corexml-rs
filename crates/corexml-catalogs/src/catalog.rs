@@ -1,7 +1,9 @@
-//! OASIS XML Catalogs 1.1 parser, identifier normalization, and precedence resolver.
+//! OASIS XML Catalogs 1.1 parser, RFC 3151 identifier normalization, in-order `<group>`
+//! compilation, and spec-compliant §7.1 / §7.2 precedence & exclusive delegation resolver.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io::Read;
 use std::path::Path;
 
 use corexml_core::{
@@ -15,6 +17,8 @@ use crate::path_guard::{confine_filesystem_path, read_bounded_file, resolve_rela
 
 /// Normative OASIS XML Catalogs 1.1 XML namespace URI.
 pub const CATALOG_NAMESPACE: &str = "urn:oasis:names:tc:entity:xmlns:xml:catalog";
+
+const URN_PUBLICID_PREFIX: &str = "urn:publicid:";
 
 /// Compiled, immutable, thread-safe OASIS XML Catalogs 1.1 lookup graph.
 #[derive(Debug, Clone)]
@@ -33,7 +37,7 @@ pub struct XmlCatalog {
     uri_suffixes: Vec<(String, String)>,
     delegate_uri: Vec<(String, XmlCatalog)>,
     next_catalogs: Vec<XmlCatalog>,
-    /// Public entries tagged with `prefer="public"` vs `prefer="system"` (for external lookups).
+    /// Public entries tagged with `prefer="public"` (for external lookups with `systemId`).
     public_exact_prefer_public: HashMap<String, String>,
     delegate_public_prefer_public: Vec<(String, XmlCatalog)>,
 }
@@ -91,6 +95,50 @@ impl XmlCatalog {
         base_uri: Option<&str>,
     ) -> Result<Self, XmlCatalogError> {
         Self::parse_with_loader(utf8_xml, options, base_uri, &|_| None)
+    }
+
+    /// Parses an OASIS XML Catalogs 1.1 document from a UTF-8 string slice.
+    pub fn parse_str(
+        xml: &str,
+        options: &XmlCatalogOptions,
+        base_uri: Option<&str>,
+    ) -> Result<Self, XmlCatalogError> {
+        Self::parse(xml.as_bytes(), options, base_uri)
+    }
+
+    /// Parses an OASIS XML Catalogs 1.1 document from a stream enforcing `max_catalog_bytes`.
+    pub fn parse_reader<R: Read>(
+        mut reader: R,
+        options: &XmlCatalogOptions,
+        base_uri: Option<&str>,
+    ) -> Result<Self, XmlCatalogError> {
+        let mut buf = ScrubbedBuf::with_capacity(4096.min(options.max_catalog_bytes));
+        let mut chunk = [0u8; 8192];
+        loop {
+            let n = reader.read(&mut chunk).map_err(|_| {
+                XmlCatalogError::with_uri(
+                    XmlCatalogFailureKind::IoError,
+                    "CXML_CAT_IO_READ",
+                    "Failed to read catalog stream.",
+                    options.sanitize_uri(base_uri),
+                )
+            })?;
+            if n == 0 {
+                break;
+            }
+            if buf.len().saturating_add(n) > options.max_catalog_bytes {
+                return Err(XmlCatalogError::with_uri(
+                    XmlCatalogFailureKind::LimitExceeded,
+                    "CXML_CAT_LIMIT_BYTES",
+                    "Catalog stream exceeds max_catalog_bytes.",
+                    options.sanitize_uri(base_uri),
+                ));
+            }
+            if let Some(slice) = chunk.get(..n) {
+                buf.extend_from_slice(slice);
+            }
+        }
+        Self::parse(buf.as_slice(), options, base_uri)
     }
 
     /// Parses an OASIS XML Catalogs 1.1 document using a caller-supplied offline catalog loader
@@ -216,170 +264,23 @@ impl XmlCatalog {
         let mut catalog = Self::empty_with_options(*options, catalog_base.clone());
         catalog.default_prefer = root_prefer;
 
-        let mut stack: Vec<(XmlElementView<'_>, XmlCatalogPrefer, String)> =
-            vec![(root, root_prefer, catalog_base)];
-        while let Some((container, prefer, cur_base)) = stack.pop() {
-            for child in container.child_elements() {
-                if child.namespace_uri() != CATALOG_NAMESPACE {
-                    continue;
-                }
-                let entry_base = match child.attribute("base", XML_NS_URI) {
-                    Some(b) => resolve_relative_uri(Some(cur_base.as_str()), b)?,
-                    None => cur_base.clone(),
-                };
-                match child.local_name() {
-                    "group" => {
-                        let g_prefer = parse_prefer(child.attribute("prefer", ""), prefer)?;
-                        stack.push((child, g_prefer, entry_base));
-                    }
-                    "public" => {
-                        charge_entry(total_entries, options.max_entries)?;
-                        let pub_id = normalize_public_id(req_attr(child, "publicId")?);
-                        let target = resolve_relative_uri(
-                            Some(entry_base.as_str()),
-                            req_attr(child, "uri")?,
-                        )?;
-                        catalog
-                            .public_exact
-                            .entry(pub_id.clone())
-                            .or_insert_with(|| target.clone());
-                        if prefer == XmlCatalogPrefer::Public {
-                            catalog
-                                .public_exact_prefer_public
-                                .entry(pub_id)
-                                .or_insert(target);
-                        }
-                    }
-                    "system" => {
-                        charge_entry(total_entries, options.max_entries)?;
-                        let sys_id = normalize_uri(req_attr(child, "systemId")?);
-                        let target = resolve_relative_uri(
-                            Some(entry_base.as_str()),
-                            req_attr(child, "uri")?,
-                        )?;
-                        catalog.system_exact.entry(sys_id).or_insert(target);
-                    }
-                    "rewriteSystem" => {
-                        charge_entry(total_entries, options.max_entries)?;
-                        let prefix = normalize_uri(req_attr(child, "systemIdStartString")?);
-                        let rewrite = resolve_relative_uri(
-                            Some(entry_base.as_str()),
-                            req_attr(child, "rewritePrefix")?,
-                        )?;
-                        catalog.system_rewrites.push((prefix, rewrite));
-                    }
-                    "systemSuffix" => {
-                        charge_entry(total_entries, options.max_entries)?;
-                        let suffix = normalize_uri(req_attr(child, "systemIdSuffix")?);
-                        let target = resolve_relative_uri(
-                            Some(entry_base.as_str()),
-                            req_attr(child, "uri")?,
-                        )?;
-                        catalog.system_suffixes.push((suffix, target));
-                    }
-                    "uri" => {
-                        charge_entry(total_entries, options.max_entries)?;
-                        let name = normalize_uri(req_attr(child, "name")?);
-                        let target = resolve_relative_uri(
-                            Some(entry_base.as_str()),
-                            req_attr(child, "uri")?,
-                        )?;
-                        catalog.uri_exact.entry(name).or_insert(target);
-                    }
-                    "rewriteURI" => {
-                        charge_entry(total_entries, options.max_entries)?;
-                        let prefix = normalize_uri(req_attr(child, "uriStartString")?);
-                        let rewrite = resolve_relative_uri(
-                            Some(entry_base.as_str()),
-                            req_attr(child, "rewritePrefix")?,
-                        )?;
-                        catalog.uri_rewrites.push((prefix, rewrite));
-                    }
-                    "uriSuffix" => {
-                        charge_entry(total_entries, options.max_entries)?;
-                        let suffix = normalize_uri(req_attr(child, "uriSuffix")?);
-                        let target = resolve_relative_uri(
-                            Some(entry_base.as_str()),
-                            req_attr(child, "uri")?,
-                        )?;
-                        catalog.uri_suffixes.push((suffix, target));
-                    }
-                    "delegatePublic" | "delegateSystem" | "delegateURI" => {
-                        charge_entry(total_entries, options.max_entries)?;
-                        let next_del = delegation_depth.saturating_add(1);
-                        if next_del > options.max_delegation_depth {
-                            return Err(XmlCatalogError::new(
-                                XmlCatalogFailureKind::MaxDelegationDepthExceeded,
-                                "CXML_CAT_LIMIT_DELEGATION",
-                                "Maximum catalog delegation depth exceeded.",
-                            ));
-                        }
-                        let start_attr = match child.local_name() {
-                            "delegatePublic" => "publicIdStartString",
-                            "delegateSystem" => "systemIdStartString",
-                            _ => "uriStartString",
-                        };
-                        let raw_prefix = req_attr(child, start_attr)?;
-                        let prefix = if child.local_name() == "delegatePublic" {
-                            normalize_public_id(raw_prefix)
-                        } else {
-                            normalize_uri(raw_prefix)
-                        };
-                        let target = resolve_relative_uri(
-                            Some(entry_base.as_str()),
-                            req_attr(child, "catalog")?,
-                        )?;
-                        let sub = load_child_catalog(
-                            &target,
-                            options,
-                            loader,
-                            active_chain,
-                            next_del,
-                            next_depth,
-                            total_entries,
-                        )?;
-                        match child.local_name() {
-                            "delegatePublic" => {
-                                catalog.delegate_public.push((prefix.clone(), sub.clone()));
-                                if prefer == XmlCatalogPrefer::Public {
-                                    catalog.delegate_public_prefer_public.push((prefix, sub));
-                                }
-                            }
-                            "delegateSystem" => catalog.delegate_system.push((prefix, sub)),
-                            _ => catalog.delegate_uri.push((prefix, sub)),
-                        }
-                    }
-                    "nextCatalog" => {
-                        charge_entry(total_entries, options.max_entries)?;
-                        let next_n = next_depth.saturating_add(1);
-                        if next_n > options.max_next_catalog_depth {
-                            return Err(XmlCatalogError::new(
-                                XmlCatalogFailureKind::MaxNextCatalogDepthExceeded,
-                                "CXML_CAT_LIMIT_NEXT_CATALOG",
-                                "Maximum nextCatalog depth exceeded.",
-                            ));
-                        }
-                        let target = resolve_relative_uri(
-                            Some(entry_base.as_str()),
-                            req_attr(child, "catalog")?,
-                        )?;
-                        let sub = load_child_catalog(
-                            &target,
-                            options,
-                            loader,
-                            active_chain,
-                            delegation_depth,
-                            next_n,
-                            total_entries,
-                        )?;
-                        catalog.next_catalogs.push(sub);
-                    }
-                    _ => {}
-                }
-            }
-        }
+        // Exact in-order document traversal so `<group>` entries preserve XML document order
+        // for first-entry-wins, tie-breaking, and `<nextCatalog>` order.
+        Self::process_container(
+            &mut catalog,
+            root,
+            root_prefer,
+            &catalog_base,
+            options,
+            loader,
+            active_chain,
+            delegation_depth,
+            next_depth,
+            total_entries,
+        )?;
 
-        // Longest prefix/suffix wins per OASIS XML Catalogs 1.1 §7.1–§7.2.
+        // Longest prefix/suffix wins per OASIS XML Catalogs 1.1 §7.1–§7.2 (stable sort preserves
+        // exact document order for equal-length ties).
         catalog
             .system_rewrites
             .sort_by_key(|a| std::cmp::Reverse(a.0.len()));
@@ -409,87 +310,335 @@ impl XmlCatalog {
         Ok(catalog)
     }
 
-    /// Resolves an external identifier pair `(public_id, system_id)` per OASIS §7.1.
+    #[allow(clippy::too_many_arguments)]
+    fn process_container(
+        catalog: &mut Self,
+        container: XmlElementView<'_>,
+        prefer: XmlCatalogPrefer,
+        cur_base: &str,
+        options: &XmlCatalogOptions,
+        loader: &dyn Fn(&str) -> Option<ScrubbedBuf>,
+        active_chain: &mut HashSet<String>,
+        delegation_depth: usize,
+        next_depth: usize,
+        total_entries: &mut usize,
+    ) -> Result<(), XmlCatalogError> {
+        for child in container.child_elements() {
+            if child.namespace_uri() != CATALOG_NAMESPACE {
+                continue;
+            }
+            let entry_base = match child.attribute("base", XML_NS_URI) {
+                Some(b) => resolve_relative_uri(Some(cur_base), b)?,
+                None => cur_base.to_owned(),
+            };
+            match child.local_name() {
+                "group" => {
+                    let g_prefer = parse_prefer(child.attribute("prefer", ""), prefer)?;
+                    Self::process_container(
+                        catalog,
+                        child,
+                        g_prefer,
+                        &entry_base,
+                        options,
+                        loader,
+                        active_chain,
+                        delegation_depth,
+                        next_depth,
+                        total_entries,
+                    )?;
+                }
+                "public" => {
+                    charge_entry(total_entries, options.max_entries)?;
+                    let pub_id = normalize_public_id(req_attr(child, "publicId")?);
+                    let target =
+                        resolve_relative_uri(Some(entry_base.as_str()), req_attr(child, "uri")?)?;
+                    catalog
+                        .public_exact
+                        .entry(pub_id.clone())
+                        .or_insert_with(|| target.clone());
+                    if prefer == XmlCatalogPrefer::Public {
+                        catalog
+                            .public_exact_prefer_public
+                            .entry(pub_id)
+                            .or_insert(target);
+                    }
+                }
+                "system" => {
+                    charge_entry(total_entries, options.max_entries)?;
+                    let sys_id = normalize_uri(req_attr(child, "systemId")?);
+                    let target =
+                        resolve_relative_uri(Some(entry_base.as_str()), req_attr(child, "uri")?)?;
+                    catalog.system_exact.entry(sys_id).or_insert(target);
+                }
+                "rewriteSystem" => {
+                    charge_entry(total_entries, options.max_entries)?;
+                    let prefix = normalize_uri(req_attr(child, "systemIdStartString")?);
+                    let rewrite = resolve_relative_uri(
+                        Some(entry_base.as_str()),
+                        req_attr(child, "rewritePrefix")?,
+                    )?;
+                    catalog.system_rewrites.push((prefix, rewrite));
+                }
+                "systemSuffix" => {
+                    charge_entry(total_entries, options.max_entries)?;
+                    let suffix = normalize_uri(req_attr(child, "systemIdSuffix")?);
+                    let target =
+                        resolve_relative_uri(Some(entry_base.as_str()), req_attr(child, "uri")?)?;
+                    catalog.system_suffixes.push((suffix, target));
+                }
+                "uri" => {
+                    charge_entry(total_entries, options.max_entries)?;
+                    let name = normalize_uri(req_attr(child, "name")?);
+                    let target =
+                        resolve_relative_uri(Some(entry_base.as_str()), req_attr(child, "uri")?)?;
+                    catalog.uri_exact.entry(name).or_insert(target);
+                }
+                "rewriteURI" => {
+                    charge_entry(total_entries, options.max_entries)?;
+                    let prefix = normalize_uri(req_attr(child, "uriStartString")?);
+                    let rewrite = resolve_relative_uri(
+                        Some(entry_base.as_str()),
+                        req_attr(child, "rewritePrefix")?,
+                    )?;
+                    catalog.uri_rewrites.push((prefix, rewrite));
+                }
+                "uriSuffix" => {
+                    charge_entry(total_entries, options.max_entries)?;
+                    let suffix = normalize_uri(req_attr(child, "uriSuffix")?);
+                    let target =
+                        resolve_relative_uri(Some(entry_base.as_str()), req_attr(child, "uri")?)?;
+                    catalog.uri_suffixes.push((suffix, target));
+                }
+                "delegatePublic" | "delegateSystem" | "delegateURI" => {
+                    charge_entry(total_entries, options.max_entries)?;
+                    let next_del = delegation_depth.saturating_add(1);
+                    if next_del > options.max_delegation_depth {
+                        return Err(XmlCatalogError::new(
+                            XmlCatalogFailureKind::MaxDelegationDepthExceeded,
+                            "CXML_CAT_LIMIT_DELEGATION",
+                            "Maximum catalog delegation depth exceeded.",
+                        ));
+                    }
+                    let start_attr = match child.local_name() {
+                        "delegatePublic" => "publicIdStartString",
+                        "delegateSystem" => "systemIdStartString",
+                        _ => "uriStartString",
+                    };
+                    let raw_prefix = req_attr(child, start_attr)?;
+                    let prefix = if child.local_name() == "delegatePublic" {
+                        normalize_public_id(raw_prefix)
+                    } else {
+                        normalize_uri(raw_prefix)
+                    };
+                    let target = resolve_relative_uri(
+                        Some(entry_base.as_str()),
+                        req_attr(child, "catalog")?,
+                    )?;
+                    let sub = load_child_catalog(
+                        &target,
+                        options,
+                        loader,
+                        active_chain,
+                        next_del,
+                        next_depth,
+                        total_entries,
+                    )?;
+                    match child.local_name() {
+                        "delegatePublic" => {
+                            catalog.delegate_public.push((prefix.clone(), sub.clone()));
+                            if prefer == XmlCatalogPrefer::Public {
+                                catalog.delegate_public_prefer_public.push((prefix, sub));
+                            }
+                        }
+                        "delegateSystem" => catalog.delegate_system.push((prefix, sub)),
+                        _ => catalog.delegate_uri.push((prefix, sub)),
+                    }
+                }
+                "nextCatalog" => {
+                    charge_entry(total_entries, options.max_entries)?;
+                    let next_n = next_depth.saturating_add(1);
+                    if next_n > options.max_next_catalog_depth {
+                        return Err(XmlCatalogError::new(
+                            XmlCatalogFailureKind::MaxNextCatalogDepthExceeded,
+                            "CXML_CAT_LIMIT_NEXT_CATALOG",
+                            "Maximum nextCatalog depth exceeded.",
+                        ));
+                    }
+                    let target = resolve_relative_uri(
+                        Some(entry_base.as_str()),
+                        req_attr(child, "catalog")?,
+                    )?;
+                    let sub = load_child_catalog(
+                        &target,
+                        options,
+                        loader,
+                        active_chain,
+                        delegation_depth,
+                        next_n,
+                        total_entries,
+                    )?;
+                    catalog.next_catalogs.push(sub);
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Resolves an external identifier pair `(public_id, system_id)` per OASIS §7.1.2.
     #[must_use]
     pub fn resolve_external(
         &self,
         public_id: Option<&str>,
         system_id: Option<&str>,
     ) -> Option<String> {
-        let norm_sys = system_id.map(normalize_uri);
-        let norm_pub = public_id.map(normalize_public_id);
+        let mut norm_sys = system_id.map(normalize_uri).filter(|s| !s.is_empty());
+        let mut norm_pub = public_id.map(normalize_public_id).filter(|s| !s.is_empty());
 
-        if let Some(sys) = norm_sys.as_deref()
-            && let Some(hit) = self.resolve_system_local(sys)
+        // OASIS §7.1.2 step 1: unwrap `urn:publicid:` systemId into publicId and clear systemId.
+        if let Some(ref sys) = norm_sys
+            && is_urn_publicid(sys)
         {
-            return Some(hit);
+            if norm_pub.is_none() {
+                norm_pub = Some(normalize_public_id(sys));
+            }
+            norm_sys = None;
         }
-        if let Some(pub_id) = norm_pub.as_deref() {
-            let hit = if norm_sys.is_some() {
-                self.resolve_public_local_with_system(pub_id)
-            } else {
-                self.resolve_public_local(pub_id)
-            };
+
+        self.resolve_external_normalized(norm_pub.as_deref(), norm_sys.as_deref())
+    }
+
+    fn resolve_external_normalized(
+        &self,
+        norm_pub: Option<&str>,
+        norm_sys: Option<&str>,
+    ) -> Option<String> {
+        let has_system = norm_sys.is_some();
+
+        // Step 2: consult system entries first. If any `delegateSystem` matches, exclusive
+        // delegation suppresses BOTH public entries AND nextCatalog in this catalog.
+        if let Some(sys) = norm_sys {
+            let (hit, delegated) = self.resolve_system_local(sys);
             if hit.is_some() {
                 return hit;
             }
+            if delegated {
+                return None;
+            }
         }
+
+        // Step 3: consult public entries. If any `delegatePublic` matches, exclusive delegation
+        // suppresses nextCatalog in this catalog.
+        if let Some(pub_id) = norm_pub {
+            let (hit, delegated) = self.resolve_public_local(pub_id, has_system);
+            if hit.is_some() {
+                return hit;
+            }
+            if delegated {
+                return None;
+            }
+        }
+
+        // Step 4: consult nextCatalog chain in document order.
         for next in &self.next_catalogs {
-            if let Some(hit) = next.resolve_external(public_id, system_id) {
+            if let Some(hit) = next.resolve_external_normalized(norm_pub, norm_sys) {
                 return Some(hit);
             }
         }
         None
     }
 
-    /// Resolves a `systemId` per OASIS §7.1.
+    /// Resolves a `systemId` per OASIS §7.1.2.
     #[must_use]
     pub fn resolve_system(&self, system_id: &str) -> Option<String> {
         let norm = normalize_uri(system_id);
-        if let Some(hit) = self.resolve_system_local(&norm) {
-            return Some(hit);
+        if norm.is_empty() {
+            return None;
+        }
+        if is_urn_publicid(&norm) {
+            return self.resolve_public(&norm);
+        }
+        self.resolve_system_normalized(&norm)
+    }
+
+    fn resolve_system_normalized(&self, norm_sys: &str) -> Option<String> {
+        let (hit, delegated) = self.resolve_system_local(norm_sys);
+        if hit.is_some() {
+            return hit;
+        }
+        if delegated {
+            return None;
         }
         for next in &self.next_catalogs {
-            if let Some(hit) = next.resolve_system(system_id) {
+            if let Some(hit) = next.resolve_system_normalized(norm_sys) {
                 return Some(hit);
             }
         }
         None
     }
 
-    /// Resolves a `publicId` per OASIS §7.1.
+    /// Resolves a `publicId` per OASIS §7.1.2 (with no `systemId`).
     #[must_use]
     pub fn resolve_public(&self, public_id: &str) -> Option<String> {
         let norm = normalize_public_id(public_id);
-        if let Some(hit) = self.resolve_public_local(&norm) {
-            return Some(hit);
+        if norm.is_empty() {
+            return None;
+        }
+        self.resolve_public_normalized(&norm, false)
+    }
+
+    fn resolve_public_normalized(
+        &self,
+        norm_pub: &str,
+        require_prefer_public: bool,
+    ) -> Option<String> {
+        let (hit, delegated) = self.resolve_public_local(norm_pub, require_prefer_public);
+        if hit.is_some() {
+            return hit;
+        }
+        if delegated {
+            return None;
         }
         for next in &self.next_catalogs {
-            if let Some(hit) = next.resolve_public(public_id) {
+            if let Some(hit) = next.resolve_public_normalized(norm_pub, require_prefer_public) {
                 return Some(hit);
             }
         }
         None
     }
 
-    /// Resolves a URI reference per OASIS §7.2.
+    /// Resolves a URI reference per OASIS §7.2.2.
     #[must_use]
     pub fn resolve_uri(&self, uri: &str) -> Option<String> {
         let norm = normalize_uri(uri);
-        if let Some(hit) = self.resolve_uri_local(&norm) {
-            return Some(hit);
+        if norm.is_empty() {
+            return None;
+        }
+        if is_urn_publicid(&norm) {
+            return self.resolve_public(&norm);
+        }
+        self.resolve_uri_normalized(&norm)
+    }
+
+    fn resolve_uri_normalized(&self, norm_uri: &str) -> Option<String> {
+        let (hit, delegated) = self.resolve_uri_local(norm_uri);
+        if hit.is_some() {
+            return hit;
+        }
+        if delegated {
+            return None;
         }
         for next in &self.next_catalogs {
-            if let Some(hit) = next.resolve_uri(uri) {
+            if let Some(hit) = next.resolve_uri_normalized(norm_uri) {
                 return Some(hit);
             }
         }
         None
     }
 
-    fn resolve_system_local(&self, sys: &str) -> Option<String> {
+    fn resolve_system_local(&self, sys: &str) -> (Option<String>, bool) {
         if let Some(target) = self.system_exact.get(sys) {
-            return Some(target.clone());
+            return (Some(target.clone()), false);
         }
         if let Some((prefix, rewrite)) = self
             .system_rewrites
@@ -497,51 +646,62 @@ impl XmlCatalog {
             .find(|(p, _)| sys.starts_with(p.as_str()))
         {
             let rest = sys.get(prefix.len()..).unwrap_or("");
-            return Some(format!("{rewrite}{rest}"));
+            return (Some(format!("{rewrite}{rest}")), false);
         }
         if let Some((_, target)) = self
             .system_suffixes
             .iter()
             .find(|(s, _)| sys.ends_with(s.as_str()))
         {
-            return Some(target.clone());
+            return (Some(target.clone()), false);
         }
-        // Per OASIS §7.1.2, matching delegates stop fallback to sibling entries.
+        // Per OASIS §7.1.2, try ALL matching delegates in longest-prefix-first order.
+        // If ANY matched, exclusive delegation suppresses sibling public & nextCatalog entries.
+        let mut matched_any = false;
         for (prefix, sub) in &self.delegate_system {
             if sys.starts_with(prefix.as_str()) {
-                return sub.resolve_system(sys);
+                matched_any = true;
+                if let Some(hit) = sub.resolve_system_normalized(sys) {
+                    return (Some(hit), true);
+                }
             }
         }
-        None
+        (None, matched_any)
     }
 
-    fn resolve_public_local(&self, pub_id: &str) -> Option<String> {
-        if let Some(target) = self.public_exact.get(pub_id) {
-            return Some(target.clone());
+    fn resolve_public_local(
+        &self,
+        pub_id: &str,
+        require_prefer_public: bool,
+    ) -> (Option<String>, bool) {
+        let exact = if require_prefer_public {
+            &self.public_exact_prefer_public
+        } else {
+            &self.public_exact
+        };
+        if let Some(target) = exact.get(pub_id) {
+            return (Some(target.clone()), false);
         }
-        for (prefix, sub) in &self.delegate_public {
+        let delegates = if require_prefer_public {
+            &self.delegate_public_prefer_public
+        } else {
+            &self.delegate_public
+        };
+        let mut matched_any = false;
+        for (prefix, sub) in delegates {
             if pub_id.starts_with(prefix.as_str()) {
-                return sub.resolve_public(pub_id);
+                matched_any = true;
+                if let Some(hit) = sub.resolve_public_normalized(pub_id, require_prefer_public) {
+                    return (Some(hit), true);
+                }
             }
         }
-        None
+        (None, matched_any)
     }
 
-    fn resolve_public_local_with_system(&self, pub_id: &str) -> Option<String> {
-        if let Some(target) = self.public_exact_prefer_public.get(pub_id) {
-            return Some(target.clone());
-        }
-        for (prefix, sub) in &self.delegate_public_prefer_public {
-            if pub_id.starts_with(prefix.as_str()) {
-                return sub.resolve_public(pub_id);
-            }
-        }
-        None
-    }
-
-    fn resolve_uri_local(&self, uri: &str) -> Option<String> {
+    fn resolve_uri_local(&self, uri: &str) -> (Option<String>, bool) {
         if let Some(target) = self.uri_exact.get(uri) {
-            return Some(target.clone());
+            return (Some(target.clone()), false);
         }
         if let Some((prefix, rewrite)) = self
             .uri_rewrites
@@ -549,21 +709,25 @@ impl XmlCatalog {
             .find(|(p, _)| uri.starts_with(p.as_str()))
         {
             let rest = uri.get(prefix.len()..).unwrap_or("");
-            return Some(format!("{rewrite}{rest}"));
+            return (Some(format!("{rewrite}{rest}")), false);
         }
         if let Some((_, target)) = self
             .uri_suffixes
             .iter()
             .find(|(s, _)| uri.ends_with(s.as_str()))
         {
-            return Some(target.clone());
+            return (Some(target.clone()), false);
         }
+        let mut matched_any = false;
         for (prefix, sub) in &self.delegate_uri {
             if uri.starts_with(prefix.as_str()) {
-                return sub.resolve_uri(uri);
+                matched_any = true;
+                if let Some(hit) = sub.resolve_uri_normalized(uri) {
+                    return (Some(hit), true);
+                }
             }
         }
-        None
+        (None, matched_any)
     }
 }
 
@@ -646,11 +810,19 @@ fn charge_entry(count: &mut usize, max: usize) -> Result<(), XmlCatalogError> {
     Ok(())
 }
 
-/// Normalizes an OASIS public identifier (collapsing XML whitespace and unwrapping `urn:publicid:`).
+fn is_urn_publicid(value: &str) -> bool {
+    value
+        .get(..URN_PUBLICID_PREFIX.len())
+        .is_some_and(|p| p.eq_ignore_ascii_case(URN_PUBLICID_PREFIX))
+}
+
+/// Normalizes an OASIS public identifier (collapsing XML whitespace and single-pass RFC 3151
+/// unwrapping of `urn:publicid:`, ASCII case-insensitive).
 #[must_use]
 pub fn normalize_public_id(raw: &str) -> String {
-    let unwrapped = if let Some(rest) = raw.strip_prefix("urn:publicid:") {
-        unwrap_urn_publicid(rest)
+    let unwrapped = if is_urn_publicid(raw) {
+        let body = raw.get(URN_PUBLICID_PREFIX.len()..).unwrap_or("");
+        unwrap_urn_publicid(body)
     } else {
         raw.to_owned()
     };
@@ -675,18 +847,58 @@ pub fn normalize_public_id(raw: &str) -> String {
     out
 }
 
+/// Single-pass left-to-right RFC 3151 `urn:publicid:` decoder (handles `+`, `:`, `;`, uppercase
+/// and lowercase `%XX`, multi-byte UTF-8 percent sequences, and prevents `%253A` double-decoding).
 fn unwrap_urn_publicid(body: &str) -> String {
-    body.replace('+', " ")
-        .replace(':', "//")
-        .replace(';', "::")
-        .replace("%2B", "+")
-        .replace("%3A", ":")
-        .replace("%2F", "/")
-        .replace("%3B", ";")
-        .replace("%27", "'")
-        .replace("%3F", "?")
-        .replace("%23", "#")
-        .replace("%25", "%")
+    let bytes = body.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len().saturating_mul(2));
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let Some(&b) = bytes.get(i) else {
+            break;
+        };
+        match b {
+            b'+' => {
+                out.push(b' ');
+                i = i.saturating_add(1);
+            }
+            b':' => {
+                out.extend_from_slice(b"//");
+                i = i.saturating_add(1);
+            }
+            b';' => {
+                out.extend_from_slice(b"::");
+                i = i.saturating_add(1);
+            }
+            b'%' => {
+                if let (Some(&hi), Some(&lo)) = (
+                    bytes.get(i.saturating_add(1)),
+                    bytes.get(i.saturating_add(2)),
+                ) && let (Some(h), Some(l)) = (hex_nibble(hi), hex_nibble(lo))
+                {
+                    out.push((h << 4) | l);
+                    i = i.saturating_add(3);
+                } else {
+                    out.push(b'%');
+                    i = i.saturating_add(1);
+                }
+            }
+            _ => {
+                out.push(b);
+                i = i.saturating_add(1);
+            }
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|_| body.to_owned())
+}
+
+const fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        _ => None,
+    }
 }
 
 /// Normalizes a URI identifier by trimming surrounding XML whitespace.

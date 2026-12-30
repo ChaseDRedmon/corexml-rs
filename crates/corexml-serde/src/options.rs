@@ -43,6 +43,11 @@ pub struct XmlSerdeOptions {
     pub emit_xml_declaration: bool,
     /// Emit `<field xsi:nil="true"/>` for non-nillable `Option::None` fields (default `false`).
     pub write_nil_for_none: bool,
+    /// Preserve shared [`crate::XmlRef`] object identity using DataContract-style `z:Id` / `z:Ref`
+    /// attributes (default `false`).
+    pub preserve_references: bool,
+    /// Maximum number of tracked object references when `preserve_references` is enabled (`4_096`).
+    pub max_references: usize,
     /// Zero internal scratch and output buffers on drop (default `true`).
     pub zero_buffers_on_drop: bool,
     /// Optional explicit root element name override.
@@ -68,6 +73,8 @@ impl Default for XmlSerdeOptions {
             unmapped_member_handling: XmlUnmappedMemberHandling::Skip,
             emit_xml_declaration: false,
             write_nil_for_none: false,
+            preserve_references: false,
+            max_references: 4_096,
             zero_buffers_on_drop: true,
             root_name: None,
             root_namespace: None,

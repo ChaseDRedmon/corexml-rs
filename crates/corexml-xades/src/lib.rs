@@ -2,8 +2,8 @@
 //! `CoreXml.Cryptography.XAdES`.
 //!
 //! Supports `B-B`, `B-T`, `B-LT` (embedded X.509 CRL & RFC 6960 OCSP DER validation with zero
-//! network calls), and `B-LTA` (`xades141:ArchiveTimeStamp`) across `Enveloped`, `Enveloping`,
-//! and `Detached` packaging modes.
+//! network calls and strict freshness enforcement), and `B-LTA` (`xades141:ArchiveTimeStamp`
+//! chains and cover ordering) across `Enveloped`, `Enveloping`, and `Detached` packaging modes.
 
 #![forbid(unsafe_code)]
 
@@ -23,18 +23,24 @@ pub use constants::{
 };
 pub use models::{
     XadesArchiveTimestampSpec, XadesBoxFuture, XadesDataObjectFormat,
-    XadesDetachedBinarySignatureInfo, XadesDetachedContentKind, XadesDetachedResource,
-    XadesDetachedTargetReference, XadesLevel, XadesLimits, XadesPackaging, XadesRevocationMaterial,
-    XadesRevocationProvider, XadesSigningOptions, XadesTimestampInfo, XadesTimestampProvider,
-    XadesTimestampRequest, XadesVerificationOptions, XadesVerificationResult,
+    XadesDetachedBinarySignatureInfo, XadesDetachedContentKind, XadesDetachedReferenceDigest,
+    XadesDetachedResource, XadesDetachedTargetReference, XadesLevel, XadesLimits, XadesPackaging,
+    XadesRevocationMaterial, XadesRevocationProvider, XadesSigningOptions, XadesTimestampInfo,
+    XadesTimestampProvider, XadesTimestampRequest, XadesVerificationOptions,
+    XadesVerificationResult,
 };
 pub use revocation::{
-    CrlValidationOutcome, OcspCertStatus, OcspValidationOutcome, create_synthetic_crl_der,
-    create_synthetic_ocsp_response_der, validate_crl_der, validate_ocsp_response_der,
+    CrlValidationOutcome, DetailedCrlValidationOutcome, DetailedOcspValidationOutcome,
+    OcspCertStatus, OcspValidationOutcome, create_synthetic_crl_der,
+    create_synthetic_ocsp_response_der, validate_crl_der, validate_crl_der_detailed,
+    validate_ocsp_response_der, validate_ocsp_response_der_detailed,
 };
-pub use signer::{sign_xades, sign_xades_detached};
+pub use signer::{append_archive_timestamp, sign_xades, sign_xades_detached};
 pub use timestamp::{
     create_synthetic_timestamp_token, encode_issuer_serial_v2, parse_and_validate_timestamp_token,
     parse_timestamp_token, verify_issuer_serial_v2_matches,
 };
-pub use verifier::{inspect_detached_binary_signature, verify_xades, verify_xades_detached};
+pub use verifier::{
+    inspect_detached_binary_signature, verify_xades, verify_xades_detached,
+    verify_xades_detached_binary_prehashed,
+};

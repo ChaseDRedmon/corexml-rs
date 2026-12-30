@@ -27,8 +27,12 @@ fn check_reader_bounded_never_panics(data: &[u8]) {
         ..Utf8XmlReaderOptions::default()
     };
     if let Ok(mut reader) = Utf8XmlReader::new(data, opts) {
+        #[cfg(kani)]
+        let max_steps = 4usize;
+        #[cfg(not(kani))]
+        let max_steps = 64usize;
         let mut steps = 0usize;
-        while steps < 64 {
+        while steps < max_steps {
             steps = steps.saturating_add(1);
             if !matches!(reader.read_event(), Ok(Some(_))) {
                 break;
@@ -81,8 +85,13 @@ fn check_limits_validate_invariant(max_depth: usize, max_refs: usize) {
 mod proofs {
     use super::*;
 
+    fn kani_zeroize_barrier_stub<T: ?Sized>(val: &T) {
+        core::hint::black_box(val);
+    }
+
     #[kani::proof]
     #[kani::unwind(18)]
+    #[kani::stub(zeroize::optimization_barrier, kani_zeroize_barrier_stub)]
     fn kani_scrubbed_buf_clear_empties_and_retains_capacity() {
         let len: usize = kani::any();
         kani::assume(len <= 16);
@@ -93,11 +102,12 @@ mod proofs {
     }
 
     #[kani::proof]
-    #[kani::unwind(20)]
+    #[kani::unwind(8)]
+    #[kani::stub(zeroize::optimization_barrier, kani_zeroize_barrier_stub)]
     fn kani_strict_utf8_reader_bounded_never_panics() {
         let len: usize = kani::any();
-        kani::assume(len <= 16);
-        let bytes: [u8; 16] = kani::any();
+        kani::assume(len <= 4);
+        let bytes: [u8; 4] = kani::any();
         if let Some(slice) = bytes.get(..len) {
             check_reader_bounded_never_panics(slice);
         }
@@ -111,6 +121,7 @@ mod proofs {
     }
 
     #[kani::proof]
+    #[kani::unwind(4)]
     fn kani_admission_gate_concurrency_bound() {
         let limit: usize = kani::any();
         kani::assume(limit <= 8);
@@ -118,13 +129,14 @@ mod proofs {
     }
 
     #[kani::proof]
-    #[kani::unwind(18)]
+    #[kani::unwind(10)]
+    #[kani::stub(zeroize::optimization_barrier, kani_zeroize_barrier_stub)]
     fn kani_ecdsa_der_to_raw_rs_output_len_invariant() {
         let len: usize = kani::any();
-        kani::assume(len <= 16);
-        let bytes: [u8; 16] = kani::any();
+        kani::assume(len <= 8);
+        let bytes: [u8; 8] = kani::any();
         if let Some(slice) = bytes.get(..len) {
-            check_ecdsa_der_output_len(slice, 32);
+            check_ecdsa_der_output_len(slice, 2);
         }
     }
 

@@ -6,6 +6,12 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+readme = "../../README.md"
+keywords = ["xml", "s1000d", "brex", "csdb", "aerospace"]
+categories = ["aerospace", "parser-implementations"]
+
+[package.metadata.docs.rs]
+rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
 corexml-catalogs.workspace = true

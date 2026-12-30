@@ -10,6 +10,12 @@ exclude = [
     "tests/w3c_20130923_dtd_corpus.rs",
     "corpus/**",
 ]
+readme = "../../README.md"
+keywords = ["xml", "dtd", "entities", "mathml", "jats"]
+categories = ["parser-implementations", "encoding"]
+
+[package.metadata.docs.rs]
+rustdoc-args = ["--cfg", "docsrs"]
 
 [lints]
 workspace = true

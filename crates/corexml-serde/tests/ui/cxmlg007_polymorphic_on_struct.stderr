@@ -1,0 +1,8 @@
+error: CXMLG007: `#[xml(polymorphic)]` and `#[xml(choice)]` are only valid on enums
+ --> tests/ui/cxmlg007_polymorphic_on_struct.rs:4:1
+  |
+4 | / #[xml(polymorphic)]
+5 | | struct BadPolymorphicStruct {
+6 | |     value: String,
+7 | | }
+  | |_^

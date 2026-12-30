@@ -3,13 +3,18 @@
 
 use std::collections::HashSet;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use corexml_core::ScrubbedBuf;
 use http_body::Body;
 use memchr::memmem;
 
 use crate::body::collect_bounded_body;
 use crate::error::{HttpXmlError, HttpXmlFailureKind};
-use crate::media_type::{is_valid_boundary, normalize_cid_str, parse_mtom_content_type};
+use crate::media_type::{
+    is_valid_boundary, normalize_cid_str, parse_mtom_content_type,
+    parse_multipart_related_content_type,
+};
 
 /// Security and DoS-prevention bounds for MTOM/XOP multipart framing.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -424,4 +429,533 @@ fn parse_part_headers(hdr_bytes: &[u8]) -> Result<(String, String), HttpXmlError
         )
     })?;
     Ok((ct, cid))
+}
+
+/// Supported MIME `Content-Transfer-Encoding` values for SOAP-with-Attachments (SwA) and MTOM/XOP.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum MimeTransferEncoding {
+    /// Raw binary octets (`binary`, default).
+    #[default]
+    Binary,
+    /// 8-bit text/XML octets (`8bit`).
+    EightBit,
+    /// 7-bit ASCII octets (`7bit`).
+    SevenBit,
+    /// RFC 2045 Base64-encoded attachment part (`base64`), decoded on receive and encoded on send.
+    Base64,
+}
+
+impl MimeTransferEncoding {
+    /// Returns the normative MIME `Content-Transfer-Encoding` header token.
+    #[must_use]
+    pub const fn as_header_value(self) -> &'static str {
+        match self {
+            Self::Binary => "binary",
+            Self::EightBit => "8bit",
+            Self::SevenBit => "7bit",
+            Self::Base64 => "base64",
+        }
+    }
+
+    /// Parses a MIME `Content-Transfer-Encoding` value, failing closed on unsupported encodings.
+    pub fn from_header_value(raw: &str) -> Result<Self, HttpXmlError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "binary" => Ok(Self::Binary),
+            "8bit" => Ok(Self::EightBit),
+            "7bit" => Ok(Self::SevenBit),
+            "base64" => Ok(Self::Base64),
+            _ => Err(HttpXmlError::new(
+                HttpXmlFailureKind::InvalidMultipart,
+                "CXML_HTTP_UNSUPPORTED_TRANSFER_ENCODING",
+            )),
+        }
+    }
+}
+
+/// Header-preserving MIME part inside a [`MultipartRelatedPackage`] (SwA 1.1.1 & MTOM/XOP).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MimeMultipartPart {
+    /// Normalized Content-ID (without angle brackets or `cid:`).
+    pub content_id: String,
+    /// Part `Content-Type` header value.
+    pub content_type: String,
+    /// Part `Content-Transfer-Encoding`.
+    pub transfer_encoding: MimeTransferEncoding,
+    /// All preserved MIME headers (case preserved, CR/LF-validated).
+    pub headers: Vec<(String, String)>,
+    /// Decoded attachment payload bytes in zero-on-drop memory.
+    pub body: ScrubbedBuf,
+}
+
+/// Header-preserving `multipart/related` package supporting both MTOM/XOP (`application/xop+xml`)
+/// and SOAP-with-Attachments (`application/soap+xml` / `text/xml`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MultipartRelatedPackage {
+    /// MIME boundary token.
+    pub boundary: String,
+    /// Root part media type (`"application/xop+xml"` or `"application/soap+xml"`).
+    pub root_part_content_type: String,
+    /// Content-ID of the root SOAP XML part.
+    pub start_cid: String,
+    /// Logical `start-info` media type (e.g., `"application/soap+xml"`).
+    pub start_info: String,
+    /// Root SOAP XML bytes in zero-on-drop memory.
+    pub root_xml: ScrubbedBuf,
+    /// Attached MIME parts with full header lists.
+    pub parts: Vec<MimeMultipartPart>,
+}
+
+impl MultipartRelatedPackage {
+    /// Looks up a MIME attachment part by raw or `cid:`-prefixed Content-ID.
+    #[must_use]
+    pub fn find_part(&self, href: &str) -> Option<&MimeMultipartPart> {
+        let target = normalize_cid_str(href);
+        self.parts
+            .iter()
+            .find(|p| normalize_cid_str(&p.content_id) == target)
+    }
+}
+
+/// Formats a [`MultipartRelatedPackage`] returning `(content_type_header, body_bytes)`.
+///
+/// Enforces boundary syntax, duplicate/empty Content-IDs, header CRLF-injection guards,
+/// Base64 transfer encoding when requested, and all [`MtomLimits`].
+pub fn write_multipart_related_package(
+    package: &MultipartRelatedPackage,
+    limits: &MtomLimits,
+) -> Result<(String, ScrubbedBuf), HttpXmlError> {
+    limits.validate()?;
+    if !is_valid_boundary(&package.boundary) {
+        return Err(HttpXmlError::new(
+            HttpXmlFailureKind::InvalidMediaType,
+            "CXML_HTTP_BAD_BOUNDARY",
+        ));
+    }
+    let total_parts = package.parts.len().saturating_add(1);
+    if total_parts > limits.max_parts {
+        return Err(HttpXmlError::new(
+            HttpXmlFailureKind::LimitExceeded,
+            "CXML_HTTP_LIMIT_PARTS",
+        ));
+    }
+    if package.root_xml.len() > limits.max_root_xml_bytes {
+        return Err(HttpXmlError::new(
+            HttpXmlFailureKind::LimitExceeded,
+            "CXML_HTTP_LIMIT_ROOT",
+        ));
+    }
+    let start_cid = normalize_cid_str(&package.start_cid);
+    if start_cid.is_empty() || contains_crlf_or_nul(&start_cid) {
+        return Err(HttpXmlError::new(
+            HttpXmlFailureKind::InvalidMultipart,
+            "CXML_HTTP_EMPTY_CID",
+        ));
+    }
+    if contains_crlf_or_nul(&package.root_part_content_type)
+        || contains_crlf_or_nul(&package.start_info)
+    {
+        return Err(HttpXmlError::new(
+            HttpXmlFailureKind::InvalidMultipart,
+            "CXML_HTTP_HEADER_INJECTION",
+        ));
+    }
+    let mut seen = HashSet::new();
+    seen.insert(start_cid.clone());
+
+    let root_ct_hdr = if package
+        .root_part_content_type
+        .eq_ignore_ascii_case("application/xop+xml")
+    {
+        format!(
+            "application/xop+xml; charset=utf-8; type=\"{}\"",
+            package.start_info
+        )
+    } else {
+        format!("{}; charset=utf-8", package.root_part_content_type)
+    };
+
+    let mut out = ScrubbedBuf::with_capacity(package.root_xml.len().saturating_add(512));
+    write_part(
+        &mut out,
+        &package.boundary,
+        &root_ct_hdr,
+        &start_cid,
+        package.root_xml.as_slice(),
+    );
+
+    for part in &package.parts {
+        let cid = normalize_cid_str(&part.content_id);
+        if cid.is_empty() || contains_crlf_or_nul(&cid) || !seen.insert(cid.clone()) {
+            return Err(HttpXmlError::new(
+                HttpXmlFailureKind::InvalidMultipart,
+                "CXML_HTTP_DUP_OR_EMPTY_CID",
+            ));
+        }
+        if contains_crlf_or_nul(&part.content_type) {
+            return Err(HttpXmlError::new(
+                HttpXmlFailureKind::InvalidMultipart,
+                "CXML_HTTP_HEADER_INJECTION",
+            ));
+        }
+        if part.body.len() > limits.max_part_bytes {
+            return Err(HttpXmlError::new(
+                HttpXmlFailureKind::LimitExceeded,
+                "CXML_HTTP_LIMIT_PART",
+            ));
+        }
+
+        out.extend_from_slice(b"--");
+        out.extend_from_slice(package.boundary.as_bytes());
+        out.extend_from_slice(b"\r\n");
+
+        let mut wrote_ct = false;
+        let mut wrote_cid = false;
+        let mut wrote_cte = false;
+        for (name, val) in &part.headers {
+            if name.trim().is_empty()
+                || contains_crlf_or_nul(name)
+                || contains_crlf_or_nul(val)
+                || name.contains(':')
+            {
+                return Err(HttpXmlError::new(
+                    HttpXmlFailureKind::InvalidMultipart,
+                    "CXML_HTTP_HEADER_INJECTION",
+                ));
+            }
+            if name.eq_ignore_ascii_case("content-type") {
+                wrote_ct = true;
+            } else if name.eq_ignore_ascii_case("content-id") {
+                wrote_cid = true;
+            } else if name.eq_ignore_ascii_case("content-transfer-encoding") {
+                wrote_cte = true;
+                out.extend_from_slice(b"Content-Transfer-Encoding: ");
+                out.extend_from_slice(part.transfer_encoding.as_header_value().as_bytes());
+                out.extend_from_slice(b"\r\n");
+                continue;
+            }
+            out.extend_from_slice(name.trim().as_bytes());
+            out.extend_from_slice(b": ");
+            out.extend_from_slice(val.trim().as_bytes());
+            out.extend_from_slice(b"\r\n");
+        }
+        if !wrote_ct {
+            out.extend_from_slice(b"Content-Type: ");
+            out.extend_from_slice(part.content_type.as_bytes());
+            out.extend_from_slice(b"\r\n");
+        }
+        if !wrote_cid {
+            out.extend_from_slice(b"Content-ID: <");
+            out.extend_from_slice(cid.as_bytes());
+            out.extend_from_slice(b">\r\n");
+        }
+        if !wrote_cte {
+            out.extend_from_slice(b"Content-Transfer-Encoding: ");
+            out.extend_from_slice(part.transfer_encoding.as_header_value().as_bytes());
+            out.extend_from_slice(b"\r\n");
+        }
+        out.extend_from_slice(b"\r\n");
+
+        match part.transfer_encoding {
+            MimeTransferEncoding::Base64 => {
+                let encoded = BASE64_STD.encode(part.body.as_slice());
+                out.extend_from_slice(encoded.as_bytes());
+            }
+            MimeTransferEncoding::Binary
+            | MimeTransferEncoding::EightBit
+            | MimeTransferEncoding::SevenBit => {
+                out.extend_from_slice(part.body.as_slice());
+            }
+        }
+        out.extend_from_slice(b"\r\n");
+        if out.len() > limits.max_total_bytes {
+            return Err(HttpXmlError::new(
+                HttpXmlFailureKind::LimitExceeded,
+                "CXML_HTTP_LIMIT_TOTAL",
+            ));
+        }
+    }
+
+    out.extend_from_slice(b"--");
+    out.extend_from_slice(package.boundary.as_bytes());
+    out.extend_from_slice(b"--\r\n");
+    if out.len() > limits.max_total_bytes {
+        return Err(HttpXmlError::new(
+            HttpXmlFailureKind::LimitExceeded,
+            "CXML_HTTP_LIMIT_TOTAL",
+        ));
+    }
+
+    let ct = if package
+        .root_part_content_type
+        .eq_ignore_ascii_case("application/xop+xml")
+    {
+        format!(
+            "multipart/related; type=\"application/xop+xml\"; boundary=\"{}\"; start=\"<{start_cid}>\"; start-info=\"{}\"",
+            package.boundary, package.start_info
+        )
+    } else {
+        format!(
+            "multipart/related; type=\"{}\"; boundary=\"{}\"; start=\"<{start_cid}>\"",
+            package.root_part_content_type, package.boundary
+        )
+    };
+    Ok((ct, out))
+}
+
+/// Parses a `multipart/related` package (MTOM/XOP or SwA) preserving all MIME headers per part
+/// and decoding `Content-Transfer-Encoding: base64` strictly under `limits`.
+pub fn parse_multipart_related_package(
+    content_type: &str,
+    raw: &[u8],
+    limits: &MtomLimits,
+    max_headers_per_part: usize,
+) -> Result<MultipartRelatedPackage, HttpXmlError> {
+    limits.validate()?;
+    if max_headers_per_part == 0 {
+        return Err(HttpXmlError::new(
+            HttpXmlFailureKind::LimitExceeded,
+            "CXML_HTTP_INVALID_MTOM_LIMIT",
+        ));
+    }
+    if raw.len() > limits.max_total_bytes {
+        return Err(HttpXmlError::new(
+            HttpXmlFailureKind::LimitExceeded,
+            "CXML_HTTP_LIMIT_TOTAL",
+        ));
+    }
+    let mp_ct = parse_multipart_related_content_type(content_type)?;
+    let delim = format!("--{}", mp_ct.boundary);
+    let finder = memmem::Finder::new(delim.as_bytes());
+    let positions: Vec<usize> = finder.find_iter(raw).collect();
+    if positions.len() < 2 {
+        return Err(HttpXmlError::new(
+            HttpXmlFailureKind::InvalidMultipart,
+            "CXML_HTTP_BAD_BOUNDARY_FRAMING",
+        ));
+    }
+
+    let mut seen_cids: HashSet<String> = HashSet::new();
+    let mut parsed_parts: Vec<MimeMultipartPart> = Vec::new();
+    let mut saw_closing = false;
+
+    for pair in positions.windows(2) {
+        let (Some(&start), Some(&next)) = (pair.first(), pair.get(1)) else {
+            continue;
+        };
+        let mut cursor = start.saturating_add(delim.len());
+        if raw.get(cursor..cursor.saturating_add(2)) == Some(b"--") {
+            saw_closing = true;
+            break;
+        }
+        if raw.get(cursor..cursor.saturating_add(2)) == Some(b"\r\n") {
+            cursor = cursor.saturating_add(2);
+        } else if raw.get(cursor) == Some(&b'\n') {
+            cursor = cursor.saturating_add(1);
+        } else {
+            return Err(HttpXmlError::new(
+                HttpXmlFailureKind::InvalidMultipart,
+                "CXML_HTTP_BAD_PART_PREFIX",
+            ));
+        }
+        let body_end = if next >= 2 && raw.get(next - 2..next) == Some(b"\r\n") {
+            next - 2
+        } else if next >= 1 && raw.get(next - 1) == Some(&b'\n') {
+            next - 1
+        } else {
+            next
+        };
+        if cursor > body_end {
+            return Err(HttpXmlError::new(
+                HttpXmlFailureKind::InvalidMultipart,
+                "CXML_HTTP_BAD_PART_BOUNDS",
+            ));
+        }
+        if parsed_parts.len() >= limits.max_parts {
+            return Err(HttpXmlError::new(
+                HttpXmlFailureKind::LimitExceeded,
+                "CXML_HTTP_LIMIT_PARTS",
+            ));
+        }
+        let part_slice = raw.get(cursor..body_end).unwrap_or(&[]);
+        let (hdr_bytes, payload_bytes) =
+            split_headers_and_body(part_slice, limits.max_header_bytes)?;
+        let (ct, cid, cte, headers) = parse_part_headers_full(hdr_bytes, max_headers_per_part)?;
+        if !seen_cids.insert(cid.clone()) {
+            return Err(HttpXmlError::new(
+                HttpXmlFailureKind::InvalidMultipart,
+                "CXML_HTTP_DUP_CID",
+            ));
+        }
+        let body = match cte {
+            MimeTransferEncoding::Base64 => {
+                let compact: Vec<u8> = payload_bytes
+                    .iter()
+                    .copied()
+                    .filter(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+                    .collect();
+                let decoded = BASE64_STD.decode(&compact).map_err(|_| {
+                    HttpXmlError::new(
+                        HttpXmlFailureKind::InvalidMultipart,
+                        "CXML_HTTP_BAD_BASE64_PART",
+                    )
+                })?;
+                if decoded.len() > limits.max_part_bytes {
+                    return Err(HttpXmlError::new(
+                        HttpXmlFailureKind::LimitExceeded,
+                        "CXML_HTTP_LIMIT_PART",
+                    ));
+                }
+                let mut buf = ScrubbedBuf::with_capacity(decoded.len());
+                buf.extend_from_slice(&decoded);
+                buf
+            }
+            MimeTransferEncoding::Binary
+            | MimeTransferEncoding::EightBit
+            | MimeTransferEncoding::SevenBit => {
+                if payload_bytes.len() > limits.max_part_bytes {
+                    return Err(HttpXmlError::new(
+                        HttpXmlFailureKind::LimitExceeded,
+                        "CXML_HTTP_LIMIT_PART",
+                    ));
+                }
+                let mut buf = ScrubbedBuf::with_capacity(payload_bytes.len());
+                buf.extend_from_slice(payload_bytes);
+                buf
+            }
+        };
+        parsed_parts.push(MimeMultipartPart {
+            content_id: cid,
+            content_type: ct,
+            transfer_encoding: cte,
+            headers,
+            body,
+        });
+        if raw.get(next.saturating_add(delim.len())..next.saturating_add(delim.len() + 2))
+            == Some(b"--")
+        {
+            saw_closing = true;
+            break;
+        }
+    }
+    if !saw_closing || parsed_parts.is_empty() {
+        return Err(HttpXmlError::new(
+            HttpXmlFailureKind::InvalidMultipart,
+            "CXML_HTTP_MISSING_CLOSING_BOUNDARY",
+        ));
+    }
+
+    let start_idx = if let Some(ref wanted) = mp_ct.start {
+        parsed_parts
+            .iter()
+            .position(|p| &p.content_id == wanted)
+            .ok_or_else(|| {
+                HttpXmlError::new(
+                    HttpXmlFailureKind::MissingStartPart,
+                    "CXML_HTTP_MISSING_START_PART",
+                )
+            })?
+    } else {
+        0
+    };
+
+    let mut root_xml = ScrubbedBuf::new();
+    let mut start_cid = String::new();
+    let mut attachments = Vec::with_capacity(parsed_parts.len().saturating_sub(1));
+    for (idx, part) in parsed_parts.into_iter().enumerate() {
+        if idx == start_idx {
+            if part.body.len() > limits.max_root_xml_bytes {
+                return Err(HttpXmlError::new(
+                    HttpXmlFailureKind::LimitExceeded,
+                    "CXML_HTTP_LIMIT_ROOT",
+                ));
+            }
+            start_cid = part.content_id;
+            root_xml = part.body;
+        } else {
+            attachments.push(part);
+        }
+    }
+
+    let start_info = mp_ct
+        .start_info
+        .unwrap_or_else(|| "application/soap+xml".to_owned());
+    Ok(MultipartRelatedPackage {
+        boundary: mp_ct.boundary,
+        root_part_content_type: mp_ct.root_type,
+        start_cid,
+        start_info,
+        root_xml,
+        parts: attachments,
+    })
+}
+
+fn contains_crlf_or_nul(s: &str) -> bool {
+    s.bytes().any(|b| matches!(b, b'\r' | b'\n' | 0))
+}
+
+#[allow(clippy::type_complexity)]
+fn parse_part_headers_full(
+    hdr_bytes: &[u8],
+    max_headers_per_part: usize,
+) -> Result<(String, String, MimeTransferEncoding, Vec<(String, String)>), HttpXmlError> {
+    let hdr_str = std::str::from_utf8(hdr_bytes).map_err(|_| {
+        HttpXmlError::new(
+            HttpXmlFailureKind::InvalidMultipart,
+            "CXML_HTTP_BAD_HEADER_UTF8",
+        )
+    })?;
+    let mut content_type = None;
+    let mut content_id = None;
+    let mut transfer_encoding = MimeTransferEncoding::Binary;
+    let mut headers: Vec<(String, String)> = Vec::new();
+
+    for line in hdr_str.lines() {
+        if line.is_empty() {
+            continue;
+        }
+        // RFC 2822 header folding continuation line
+        if (line.starts_with(' ') || line.starts_with('\t'))
+            && let Some((_, prev_val)) = headers.last_mut()
+        {
+            prev_val.push(' ');
+            prev_val.push_str(line.trim());
+            continue;
+        }
+        if headers.len() >= max_headers_per_part {
+            return Err(HttpXmlError::new(
+                HttpXmlFailureKind::LimitExceeded,
+                "CXML_HTTP_LIMIT_HEADERS",
+            ));
+        }
+        let Some((name, val)) = line.split_once(':') else {
+            return Err(HttpXmlError::new(
+                HttpXmlFailureKind::InvalidMultipart,
+                "CXML_HTTP_BAD_HEADER_LINE",
+            ));
+        };
+        let n = name.trim();
+        let v = val.trim();
+        if n.is_empty() {
+            return Err(HttpXmlError::new(
+                HttpXmlFailureKind::InvalidMultipart,
+                "CXML_HTTP_BAD_HEADER_LINE",
+            ));
+        }
+        if n.eq_ignore_ascii_case("content-type") {
+            content_type = Some(v.to_owned());
+        } else if n.eq_ignore_ascii_case("content-id") {
+            content_id = Some(normalize_cid_str(v));
+        } else if n.eq_ignore_ascii_case("content-transfer-encoding") {
+            transfer_encoding = MimeTransferEncoding::from_header_value(v)?;
+        }
+        headers.push((n.to_owned(), v.to_owned()));
+    }
+    let ct = content_type.unwrap_or_else(|| "application/octet-stream".to_owned());
+    let cid = content_id.filter(|c| !c.is_empty()).ok_or_else(|| {
+        HttpXmlError::new(
+            HttpXmlFailureKind::InvalidMultipart,
+            "CXML_HTTP_MISSING_CID",
+        )
+    })?;
+    Ok((ct, cid, transfer_encoding, headers))
 }

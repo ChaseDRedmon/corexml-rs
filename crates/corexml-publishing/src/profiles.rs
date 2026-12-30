@@ -2,23 +2,27 @@
 //! Crossref 5.5.0, and DataCite 4.6 over `corexml-schematron`, `corexml-xpath2`, and opt-in
 //! `corexml-dtd-infoset`.
 
+use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
 
 use corexml_core::{Utf8XmlReaderOptions, XmlProcessingFailureKind};
-use corexml_dom::{XmlDocument, XmlDocumentOptions};
+use corexml_dom::{XmlDocument, XmlDocumentOptions, XmlElementView};
 use corexml_dtd_infoset::{
     CatalogJailedDtdResolver, DtdInfosetOptions, DtdInfosetReader, DtdNamedEntityTable,
     ExternalDtdResolver,
 };
 use corexml_schematron::{
-    SchematronCompilationOptions, SchematronReport, SchematronSchema, SchematronSeverity,
-    SchematronValidationOptions,
+    SchematronCompilationOptions, SchematronFindingKind, SchematronReport, SchematronSchema,
+    SchematronSeverity, SchematronValidationOptions,
 };
 use corexml_xpath2::XPath2SchematronQueryBinding;
 
 use crate::error::{
     PublishingDiagnostic, PublishingDiagnosticSeverity, PublishingError, PublishingFailureKind,
 };
+
+const CROSSREF_NS: &str = "http://www.crossref.org/schema/5.5.0";
+const DATACITE_NS: &str = "http://datacite.org/schema/kernel-4";
 
 const JATS_14_SCH: &str = r#"<schema xmlns="http://purl.oclc.org/dsdl/schematron" queryBinding="xpath2">
   <pattern id="jats-1-4-core">
@@ -66,7 +70,7 @@ const DATACITE_46_SCH: &str = r#"<schema xmlns="http://purl.oclc.org/dsdl/schema
       <assert id="dc-creator" test="exists(dc:creators/dc:creator[normalize-space(string(dc:creatorName)) ne ''])">DataCite resource requires at least one creatorName.</assert>
       <assert id="dc-title" test="exists(dc:titles/dc:title[normalize-space(string(.)) ne ''])">DataCite resource requires at least one non-empty title.</assert>
       <assert id="dc-publisher" test="normalize-space(string(dc:publisher)) ne ''">DataCite resource requires a non-empty publisher.</assert>
-      <assert id="dc-pubyear" test="matches(normalize-space(string(dc:publicationYear)), '^[0-9]{4}$')">DataCite publicationYear must be a valid 4-digit year.</assert>
+      <assert id="dc-pubyear" test="matches(normalize-space(string(dc:publicationYear)), '^[1-9][0-9]{3}$')">DataCite publicationYear must be a valid 4-digit year (1000-9999).</assert>
       <assert id="dc-restype" test="normalize-space(string(dc:resourceType/@resourceTypeGeneral)) ne ''">DataCite resourceType/@resourceTypeGeneral is required.</assert>
     </rule>
   </pattern>
@@ -132,12 +136,76 @@ impl PublishingProfileValidator {
         Self::validate_document(&doc, profile, override_schematron)
     }
 
-    /// Validates an already-parsed [`XmlDocument`] against `profile`.
+    /// Validates an already-parsed [`XmlDocument`] against `profile`, enforcing expected root
+    /// element/namespace and duplicate-ID/DOI checks before running Schematron assertions.
     pub fn validate_document(
         document: &XmlDocument,
         profile: PublishingProfileKind,
         override_schematron: Option<&SchematronSchema>,
     ) -> Result<PublishingProfileValidationResult, PublishingError> {
+        let mut diagnostics = Vec::new();
+        let root = document.root();
+
+        match profile {
+            PublishingProfileKind::Jats14 => {
+                if root.local_name() != "article" {
+                    diagnostics.push(PublishingDiagnostic::new(
+                        PublishingDiagnosticSeverity::Error,
+                        "PUB_JATS_INVALID_ROOT",
+                        format!(
+                            "Expected <article> root for JATS 1.4, found '{}'.",
+                            root.local_name()
+                        ),
+                        None,
+                    ));
+                }
+                check_duplicate_ids(root, &mut diagnostics);
+            }
+            PublishingProfileKind::Bits22 => {
+                if root.local_name() != "book" {
+                    diagnostics.push(PublishingDiagnostic::new(
+                        PublishingDiagnosticSeverity::Error,
+                        "PUB_BITS_INVALID_ROOT",
+                        format!(
+                            "Expected <book> root for BITS 2.2, found '{}'.",
+                            root.local_name()
+                        ),
+                        None,
+                    ));
+                }
+                check_duplicate_ids(root, &mut diagnostics);
+            }
+            PublishingProfileKind::Crossref550 => {
+                if root.local_name() != "doi_batch" || root.namespace_uri() != CROSSREF_NS {
+                    diagnostics.push(PublishingDiagnostic::new(
+                        PublishingDiagnosticSeverity::Error,
+                        "PUB_CROSSREF_INVALID_ROOT",
+                        format!(
+                            "Expected <doi_batch xmlns='{CROSSREF_NS}'>, found '{}' ({}).",
+                            root.local_name(),
+                            root.namespace_uri()
+                        ),
+                        None,
+                    ));
+                }
+                check_duplicate_dois(root, CROSSREF_NS, "doi", &mut diagnostics);
+            }
+            PublishingProfileKind::DataCite46 => {
+                if root.local_name() != "resource" || root.namespace_uri() != DATACITE_NS {
+                    diagnostics.push(PublishingDiagnostic::new(
+                        PublishingDiagnosticSeverity::Error,
+                        "PUB_DATACITE_INVALID_ROOT",
+                        format!(
+                            "Expected <resource xmlns='{DATACITE_NS}'>, found '{}' ({}).",
+                            root.local_name(),
+                            root.namespace_uri()
+                        ),
+                        None,
+                    ));
+                }
+            }
+        }
+
         let cached;
         let schema = match override_schematron {
             Some(s) => s,
@@ -151,8 +219,10 @@ impl PublishingProfileValidator {
             .map_err(|e| {
                 PublishingError::new(PublishingFailureKind::InvalidProfile, e.to_string(), None)
             })?;
-        let mut diagnostics = Vec::new();
         for f in &report.findings {
+            if f.kind != SchematronFindingKind::FailedAssert {
+                continue;
+            }
             let sev = if f.severity == SchematronSeverity::Error {
                 PublishingDiagnosticSeverity::Error
             } else {
@@ -206,6 +276,46 @@ impl PublishingProfileValidator {
             PublishingProfileKind::Jats14,
             override_schematron,
         )
+    }
+}
+
+fn check_duplicate_ids(root: XmlElementView<'_>, diagnostics: &mut Vec<PublishingDiagnostic>) {
+    let mut seen = HashSet::new();
+    for el in root.descendants(true) {
+        if let Some(id) = el.attribute("id", "")
+            && !id.is_empty()
+            && !seen.insert(id.to_owned())
+        {
+            diagnostics.push(PublishingDiagnostic::new(
+                PublishingDiagnosticSeverity::Error,
+                "PUB_DUPLICATE_ID",
+                format!("Duplicate id attribute '{id}'."),
+                Some(id.to_owned()),
+            ));
+        }
+    }
+}
+
+fn check_duplicate_dois(
+    root: XmlElementView<'_>,
+    ns_uri: &str,
+    local_name: &str,
+    diagnostics: &mut Vec<PublishingDiagnostic>,
+) {
+    let mut seen = HashSet::new();
+    for el in root.descendants(false) {
+        if el.namespace_uri() == ns_uri && el.local_name() == local_name {
+            let owned = el.inner_text();
+            let doi = owned.as_str().trim();
+            if !doi.is_empty() && !seen.insert(doi.to_ascii_lowercase()) {
+                diagnostics.push(PublishingDiagnostic::new(
+                    PublishingDiagnosticSeverity::Error,
+                    "PUB_CROSSREF_DUPLICATE_DOI",
+                    format!("Duplicate DOI '{doi}' in Crossref batch."),
+                    Some(doi.to_owned()),
+                ));
+            }
+        }
     }
 }
 

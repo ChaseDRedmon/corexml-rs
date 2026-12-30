@@ -1,4 +1,12 @@
 //! Offline-only ETSI EN 319 132-1 V1.3.1 XAdES Baseline verifier (`B-B`, `B-T`, `B-LT`, `B-LTA`).
+//!
+//! Enforces strict ETSI EN 319 132-1 structural/anti-XSW invariants (rejecting legacy
+//! `SigningCertificate` v1, `ds:RetrievalMethod`, misplaced `QualifyingProperties`, mismatched
+//! `QualifyingProperties/@Target`, extra unsigned `ds:Object`s, and unexpected
+//! `UnsignedSignatureProperties` children), `B-LT` revocation freshness, and `B-LTA`
+//! archive timestamp cover ordering and monotonic chain verification.
+
+use std::collections::{HashMap, HashSet};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
@@ -18,13 +26,14 @@ use crate::constants::{
     EXC_C14N_NS_URI, SIGNED_PROPERTIES_REFERENCE_TYPE, XADES_132_NS_URI, XADES_141_NS_URI,
     XMLDSIG_NS_URI,
 };
-use crate::der_codec::{ct_eq, load_cert_bounded, parse_strict_rfc3339_utc};
+use crate::der_codec::{cert_validity_unix, ct_eq, load_cert_bounded, parse_strict_rfc3339_utc};
 use crate::models::{
     XadesArchiveTimestampSpec, XadesDetachedBinarySignatureInfo, XadesDetachedContentKind,
-    XadesDetachedResource, XadesDetachedTargetReference, XadesLevel, XadesLimits, XadesPackaging,
-    XadesTimestampInfo, XadesVerificationOptions, XadesVerificationResult,
+    XadesDetachedReferenceDigest, XadesDetachedResource, XadesDetachedTargetReference, XadesLevel,
+    XadesLimits, XadesPackaging, XadesTimestampInfo, XadesVerificationOptions,
+    XadesVerificationResult,
 };
-use crate::revocation::{validate_crl_der, validate_ocsp_response_der};
+use crate::revocation::{validate_crl_der_detailed, validate_ocsp_response_der_detailed};
 use crate::signer::{
     c14n_options, compute_archive_timestamp_imprint, find_descendant, find_sig_element,
     parse_xades_xml, validate_detached_resources,
@@ -45,7 +54,7 @@ pub fn verify_xades(
             "CXML_XADES_USE_VERIFY_DETACHED",
         ));
     }
-    verify_core(signed_xml_utf8, &[], trust_policy, options)
+    verify_core(signed_xml_utf8, &[], None, trust_policy, options)
 }
 
 /// Verifies a detached XAdES signature against caller-supplied detached resource(s) offline.
@@ -64,7 +73,40 @@ pub fn verify_xades_detached(
         ));
     }
     validate_detached_resources(resources, &options.limits)?;
-    verify_core(detached_sig_xml, resources, trust_policy, options)
+    verify_core(detached_sig_xml, resources, None, trust_policy, options)
+}
+
+/// Verifies a detached binary XAdES signature offline using precomputed raw-octet reference
+/// digests (matching `XadesVerifier.VerifyDetachedBinaryPrehashed` for single-pass streaming
+/// container verifiers such as ASiC).
+pub fn verify_xades_detached_binary_prehashed(
+    detached_sig_xml: &[u8],
+    expected_uris: &[String],
+    precomputed_digests: &[XadesDetachedReferenceDigest],
+    trust_policy: &dyn XmlTrustPolicy,
+    options: &XadesVerificationOptions,
+) -> Result<XadesVerificationResult, XmlSecurityError> {
+    if let Some(exp) = options.expected_packaging
+        && exp != XadesPackaging::Detached
+    {
+        return Err(XmlSecurityError::new(
+            XmlSecurityFailureKind::ProfileMismatch,
+            "CXML_XADES_PACKAGING_MISMATCH",
+        ));
+    }
+    if expected_uris.is_empty() || precomputed_digests.is_empty() {
+        return Err(XmlSecurityError::new(
+            XmlSecurityFailureKind::InvalidInput,
+            "CXML_XADES_MISSING_DETACHED",
+        ));
+    }
+    verify_core(
+        detached_sig_xml,
+        &[],
+        Some((expected_uris, precomputed_digests)),
+        trust_policy,
+        options,
+    )
 }
 
 /// Pre-inspects a detached binary XAdES signature to discover its referenced URIs, digest
@@ -89,6 +131,7 @@ pub fn inspect_detached_binary_signature(
     })?;
     let si_elem = single_child(sig_elem, "SignedInfo", XMLDSIG_NS_URI)?;
     let mut target_references = Vec::new();
+    let mut seen_uris = HashSet::new();
     for r in si_elem.child_elements() {
         if r.local_name() != "Reference" || r.namespace_uri() != XMLDSIG_NS_URI {
             continue;
@@ -97,6 +140,18 @@ pub fn inspect_detached_binary_signature(
             continue;
         }
         let uri = r.attribute("URI", "").unwrap_or("").to_owned();
+        if uri.is_empty() || uri.bytes().any(|b| b.is_ascii_control()) {
+            return Err(XmlSecurityError::new(
+                XmlSecurityFailureKind::ProfileMismatch,
+                "CXML_XADES_INVALID_REF_URI",
+            ));
+        }
+        if !seen_uris.insert(uri.clone()) {
+            return Err(XmlSecurityError::new(
+                XmlSecurityFailureKind::AmbiguousTarget,
+                "CXML_XADES_DUPLICATE_REFERENCE_URI",
+            ));
+        }
         let dm = single_child(r, "DigestMethod", XMLDSIG_NS_URI)?;
         let digest_algorithm =
             XmlDigestAlgorithm::from_uri(dm.attribute("Algorithm", "").unwrap_or(""))?;
@@ -140,6 +195,7 @@ pub fn inspect_detached_binary_signature(
 fn verify_core(
     signed_xml: &[u8],
     detached: &[XadesDetachedResource],
+    prehashed: Option<(&[String], &[XadesDetachedReferenceDigest])>,
     trust_policy: &dyn XmlTrustPolicy,
     options: &XadesVerificationOptions,
 ) -> Result<XadesVerificationResult, XmlSecurityError> {
@@ -176,7 +232,31 @@ fn verify_core(
             _ => XmlSecurityError::from(err),
         })?;
 
-    // Ensure exactly one <ds:Signature>.
+    // Reject legacy xades:SigningCertificate (v1) anywhere in the document!
+    if doc
+        .root()
+        .descendants(true)
+        .any(|e| e.local_name() == "SigningCertificate" && e.namespace_uri() == XADES_132_NS_URI)
+    {
+        return Err(XmlSecurityError::new(
+            XmlSecurityFailureKind::UnsupportedAlgorithm,
+            "CXML_XADES_LEGACY_SIGNING_CERT_REJECTED",
+        ));
+    }
+
+    // Reject ds:RetrievalMethod anywhere in the document!
+    if doc
+        .root()
+        .descendants(true)
+        .any(|e| e.local_name() == "RetrievalMethod" && e.namespace_uri() == XMLDSIG_NS_URI)
+    {
+        return Err(XmlSecurityError::new(
+            XmlSecurityFailureKind::UnsupportedAlgorithm,
+            "CXML_XADES_RETRIEVAL_METHOD_DISALLOWED",
+        ));
+    }
+
+    // Ensure exactly one <ds:Signature> in the entire document.
     let sig_nodes: Vec<XmlElementView<'_>> = doc
         .root()
         .descendants(true)
@@ -199,11 +279,153 @@ fn verify_core(
         ));
     };
 
-    let sig_id = sig_elem.attribute("Id", "").unwrap_or("").to_owned();
-    let si_elem = single_child(sig_elem, "SignedInfo", XMLDSIG_NS_URI)?;
-    let sv_elem = single_child(sig_elem, "SignatureValue", XMLDSIG_NS_URI)?;
+    let is_detached_mode = !detached.is_empty() || prehashed.is_some();
+    let is_sig_root = sig_elem.node_id() == doc.root().node_id();
+    if is_detached_mode && !is_sig_root {
+        return Err(XmlSecurityError::new(
+            XmlSecurityFailureKind::ProfileMismatch,
+            "CXML_XADES_PACKAGING_MISMATCH",
+        ));
+    }
+    // Enveloped ds:Signature MUST be a direct child of the document root element.
+    if !is_sig_root {
+        let direct = doc
+            .root()
+            .child_elements()
+            .any(|c| c.node_id() == sig_elem.node_id());
+        if !direct {
+            return Err(XmlSecurityError::new(
+                XmlSecurityFailureKind::TargetNotFound,
+                "CXML_XADES_SIGNATURE_NOT_DIRECT_CHILD",
+            ));
+        }
+    }
 
-    let c14n_elem = single_child(si_elem, "CanonicalizationMethod", XMLDSIG_NS_URI)?;
+    let sig_id = sig_elem.attribute("Id", "").unwrap_or("").to_owned();
+    if !is_valid_ncname(&sig_id) {
+        return Err(XmlSecurityError::new(
+            XmlSecurityFailureKind::InvalidInput,
+            "CXML_XADES_MISSING_SIGNATURE_ID",
+        ));
+    }
+
+    // Validate all direct children of <ds:Signature>: no duplicates, no unexpected elements.
+    let mut si_opt: Option<XmlElementView<'_>> = None;
+    let mut sv_opt: Option<XmlElementView<'_>> = None;
+    let mut ki_opt: Option<XmlElementView<'_>> = None;
+    let mut object_elems: Vec<XmlElementView<'_>> = Vec::new();
+    for ch in sig_elem.child_elements() {
+        if ch.namespace_uri() != XMLDSIG_NS_URI {
+            return Err(XmlSecurityError::new(
+                XmlSecurityFailureKind::ProfileMismatch,
+                "CXML_XADES_UNEXPECTED_DS_CHILD",
+            ));
+        }
+        match ch.local_name() {
+            "SignedInfo" => {
+                if si_opt.is_some() {
+                    return Err(XmlSecurityError::new(
+                        XmlSecurityFailureKind::ProfileMismatch,
+                        "CXML_XADES_DUPLICATE_SIGNED_INFO",
+                    ));
+                }
+                si_opt = Some(ch);
+            }
+            "SignatureValue" => {
+                if sv_opt.is_some() {
+                    return Err(XmlSecurityError::new(
+                        XmlSecurityFailureKind::ProfileMismatch,
+                        "CXML_XADES_DUPLICATE_SIGNATURE_VALUE",
+                    ));
+                }
+                sv_opt = Some(ch);
+            }
+            "KeyInfo" => {
+                if ki_opt.is_some() {
+                    return Err(XmlSecurityError::new(
+                        XmlSecurityFailureKind::ProfileMismatch,
+                        "CXML_XADES_DUPLICATE_KEY_INFO",
+                    ));
+                }
+                ki_opt = Some(ch);
+            }
+            "Object" => {
+                if object_elems.len() >= limits.max_objects {
+                    return Err(XmlSecurityError::new(
+                        XmlSecurityFailureKind::LimitExceeded,
+                        "CXML_XADES_LIMIT_OBJECTS",
+                    ));
+                }
+                object_elems.push(ch);
+            }
+            _ => {
+                return Err(XmlSecurityError::new(
+                    XmlSecurityFailureKind::ProfileMismatch,
+                    "CXML_XADES_UNEXPECTED_DS_CHILD",
+                ));
+            }
+        }
+    }
+    let (Some(si_elem), Some(sv_elem)) = (si_opt, sv_opt) else {
+        return Err(XmlSecurityError::new(
+            XmlSecurityFailureKind::InvalidInput,
+            "CXML_XADES_MISSING_CORE_ELEMENTS",
+        ));
+    };
+
+    // Validate all direct children of <ds:SignedInfo>.
+    let mut c14n_elem_opt: Option<XmlElementView<'_>> = None;
+    let mut sig_method_elem_opt: Option<XmlElementView<'_>> = None;
+    let mut ref_elems: Vec<XmlElementView<'_>> = Vec::new();
+    for ch in si_elem.child_elements() {
+        if ch.namespace_uri() != XMLDSIG_NS_URI {
+            return Err(XmlSecurityError::new(
+                XmlSecurityFailureKind::ProfileMismatch,
+                "CXML_XADES_UNEXPECTED_SIGNED_INFO_CHILD",
+            ));
+        }
+        match ch.local_name() {
+            "CanonicalizationMethod" => {
+                if c14n_elem_opt.is_some() {
+                    return Err(XmlSecurityError::new(
+                        XmlSecurityFailureKind::ProfileMismatch,
+                        "CXML_XADES_DUPLICATE_C14N",
+                    ));
+                }
+                c14n_elem_opt = Some(ch);
+            }
+            "SignatureMethod" => {
+                if sig_method_elem_opt.is_some() {
+                    return Err(XmlSecurityError::new(
+                        XmlSecurityFailureKind::ProfileMismatch,
+                        "CXML_XADES_DUPLICATE_SIGNATURE_METHOD",
+                    ));
+                }
+                sig_method_elem_opt = Some(ch);
+            }
+            "Reference" => {
+                if ref_elems.len() >= limits.max_references {
+                    return Err(XmlSecurityError::new(
+                        XmlSecurityFailureKind::LimitExceeded,
+                        "CXML_XADES_LIMIT_REFERENCES",
+                    ));
+                }
+                ref_elems.push(ch);
+            }
+            _ => {
+                return Err(XmlSecurityError::new(
+                    XmlSecurityFailureKind::ProfileMismatch,
+                    "CXML_XADES_UNEXPECTED_SIGNED_INFO_CHILD",
+                ));
+            }
+        }
+    }
+    let c14n_elem = c14n_elem_opt.ok_or_else(|| {
+        XmlSecurityError::new(
+            XmlSecurityFailureKind::InvalidInput,
+            "CXML_XADES_MISSING_C14N",
+        )
+    })?;
     let c14n_alg = c14n_algorithm_from_uri(c14n_elem.attribute("Algorithm", "").unwrap_or(""))?;
     if !options.allowed_c14n_algorithms.contains(&c14n_alg) {
         return Err(XmlSecurityError::new(
@@ -211,7 +433,14 @@ fn verify_core(
             "CXML_XADES_UNSUPPORTED_C14N",
         ));
     }
-    let sig_method_elem = single_child(si_elem, "SignatureMethod", XMLDSIG_NS_URI)?;
+    let si_inclusive_prefixes = parse_inclusive_prefixes(c14n_elem, c14n_alg)?;
+
+    let sig_method_elem = sig_method_elem_opt.ok_or_else(|| {
+        XmlSecurityError::new(
+            XmlSecurityFailureKind::InvalidInput,
+            "CXML_XADES_MISSING_SIG_METHOD",
+        )
+    })?;
     let sig_alg =
         XmlSignatureAlgorithm::from_uri(sig_method_elem.attribute("Algorithm", "").unwrap_or(""))?;
     if !options.allowed_signature_algorithms.contains(&sig_alg) {
@@ -221,12 +450,7 @@ fn verify_core(
         ));
     }
 
-    // Collect References and split SignedProperties reference from target references.
-    let ref_elems: Vec<XmlElementView<'_>> = si_elem
-        .child_elements()
-        .filter(|e| e.local_name() == "Reference" && e.namespace_uri() == XMLDSIG_NS_URI)
-        .collect();
-    if ref_elems.len() < 2 || ref_elems.len() > limits.max_references {
+    if ref_elems.len() < 2 {
         return Err(XmlSecurityError::new(
             XmlSecurityFailureKind::ProfileMismatch,
             "CXML_XADES_REFERENCE_COUNT",
@@ -235,6 +459,7 @@ fn verify_core(
 
     let mut sp_ref: Option<XmlElementView<'_>> = None;
     let mut target_refs = Vec::new();
+    let mut seen_target_uris = HashSet::new();
     for r in ref_elems {
         if r.attribute("Type", "") == Some(SIGNED_PROPERTIES_REFERENCE_TYPE) {
             if sp_ref.is_some() {
@@ -245,6 +470,13 @@ fn verify_core(
             }
             sp_ref = Some(r);
         } else {
+            let uri = r.attribute("URI", "").unwrap_or("");
+            if !seen_target_uris.insert(uri.to_owned()) {
+                return Err(XmlSecurityError::new(
+                    XmlSecurityFailureKind::AmbiguousTarget,
+                    "CXML_XADES_DUPLICATE_REFERENCE_URI",
+                ));
+            }
             target_refs.push(r);
         }
     }
@@ -256,10 +488,9 @@ fn verify_core(
     })?;
 
     // Determine packaging.
-    let is_enveloped = sig_elem.node_id() != doc.root().node_id();
-    let packaging = if is_enveloped {
+    let packaging = if !is_sig_root {
         XadesPackaging::Enveloped
-    } else if !detached.is_empty()
+    } else if is_detached_mode
         || target_refs
             .first()
             .and_then(|r| r.attribute("URI", ""))
@@ -278,26 +509,100 @@ fn verify_core(
         ));
     }
 
-    // Reject duplicate QualifyingProperties / SignedProperties / UnsignedProperties / UnsignedSignatureProperties.
-    let qp_nodes: Vec<XmlElementView<'_>> = sig_elem
-        .descendants(false)
+    // Strict XSW check: exactly ONE xades:QualifyingProperties and ONE xades:SignedProperties
+    // in the entire document, and QualifyingProperties MUST be the sole direct child of this
+    // ds:Signature's own ds:Object.
+    let total_qp = doc
+        .root()
+        .descendants(true)
         .filter(|e| {
             e.local_name() == "QualifyingProperties" && e.namespace_uri() == XADES_132_NS_URI
         })
-        .collect();
-    if qp_nodes.len() != 1 {
+        .count();
+    if total_qp != 1 {
         return Err(XmlSecurityError::new(
             XmlSecurityFailureKind::AmbiguousTarget,
             "CXML_XADES_QP_COUNT",
         ));
     }
-    let Some(qp_elem) = qp_nodes.first().copied() else {
+    let total_sp = doc
+        .root()
+        .descendants(true)
+        .filter(|e| e.local_name() == "SignedProperties" && e.namespace_uri() == XADES_132_NS_URI)
+        .count();
+    if total_sp != 1 {
         return Err(XmlSecurityError::new(
-            XmlSecurityFailureKind::TargetNotFound,
-            "CXML_XADES_MISSING_QP",
+            XmlSecurityFailureKind::AmbiguousTarget,
+            "CXML_XADES_SP_COUNT_INVALID",
+        ));
+    }
+
+    let mut qp_elem_opt: Option<XmlElementView<'_>> = None;
+    let mut qp_obj_opt: Option<XmlElementView<'_>> = None;
+    for obj in &object_elems {
+        if let Some(candidate) =
+            optional_single_child(*obj, "QualifyingProperties", XADES_132_NS_URI)?
+        {
+            if qp_elem_opt.is_some() {
+                return Err(XmlSecurityError::new(
+                    XmlSecurityFailureKind::AmbiguousTarget,
+                    "CXML_XADES_QP_COUNT",
+                ));
+            }
+            qp_elem_opt = Some(candidate);
+            qp_obj_opt = Some(*obj);
+        }
+    }
+    let (Some(qp_elem), Some(qp_obj)) = (qp_elem_opt, qp_obj_opt) else {
+        return Err(XmlSecurityError::new(
+            XmlSecurityFailureKind::AmbiguousTarget,
+            "CXML_XADES_XSW_SP_OUTSIDE_OBJECT",
         ));
     };
+    if qp_obj.child_elements().count() != 1 {
+        return Err(XmlSecurityError::new(
+            XmlSecurityFailureKind::AmbiguousTarget,
+            "CXML_XADES_UNEXPECTED_OBJECT_CHILD",
+        ));
+    }
+    if packaging == XadesPackaging::Enveloping {
+        if object_elems.len() != 2 {
+            return Err(XmlSecurityError::new(
+                XmlSecurityFailureKind::AmbiguousTarget,
+                "CXML_XADES_UNEXPECTED_OBJECT",
+            ));
+        }
+    } else if object_elems.len() != 1 {
+        return Err(XmlSecurityError::new(
+            XmlSecurityFailureKind::AmbiguousTarget,
+            "CXML_XADES_UNEXPECTED_OBJECT",
+        ));
+    }
+
+    let expected_qp_target = format!("#{sig_id}");
+    if qp_elem.attribute("Target", "") != Some(expected_qp_target.as_str()) {
+        return Err(XmlSecurityError::new(
+            XmlSecurityFailureKind::ProfileMismatch,
+            "CXML_XADES_TARGET_BINDING_MISMATCH",
+        ));
+    }
+
     let signed_props_elem = single_child(qp_elem, "SignedProperties", XADES_132_NS_URI)?;
+    let signed_props_id = signed_props_elem.attribute("Id", "").unwrap_or("");
+    if !is_valid_ncname(signed_props_id) {
+        return Err(XmlSecurityError::new(
+            XmlSecurityFailureKind::InvalidInput,
+            "CXML_XADES_MISSING_SP_ID",
+        ));
+    }
+    let expected_sp_uri = format!("#{signed_props_id}");
+    if sp_ref.attribute("URI", "") != Some(expected_sp_uri.as_str()) {
+        return Err(XmlSecurityError::new(
+            XmlSecurityFailureKind::AmbiguousTarget,
+            "CXML_XADES_SP_REF_URI_MISMATCH",
+        ));
+    }
+
     let unsigned_props_opt =
         optional_single_child(qp_elem, "UnsignedProperties", XADES_132_NS_URI)?;
     let unsigned_sig_props_opt = match unsigned_props_opt {
@@ -305,17 +610,11 @@ fn verify_core(
         None => None,
     };
 
-    // Extract KeyInfo certs (reject ds:RetrievalMethod).
+    // Extract KeyInfo certs.
     let mut b64_budget = limits.max_decoded_base64_bytes;
     let mut key_info = XmlKeyInfo::default();
-    if let Some(ki) = sig_elem.first_child_element("KeyInfo", XMLDSIG_NS_URI) {
+    if let Some(ki) = ki_opt {
         for ch in ki.child_elements() {
-            if ch.namespace_uri() == XMLDSIG_NS_URI && ch.local_name() == "RetrievalMethod" {
-                return Err(XmlSecurityError::new(
-                    XmlSecurityFailureKind::UnsupportedAlgorithm,
-                    "CXML_XADES_RETRIEVAL_METHOD_DISALLOWED",
-                ));
-            }
             if ch.namespace_uri() == XMLDSIG_NS_URI && ch.local_name() == "X509Data" {
                 for x in ch.child_elements() {
                     if x.namespace_uri() == XMLDSIG_NS_URI && x.local_name() == "X509Certificate" {
@@ -342,7 +641,9 @@ fn verify_core(
             "CXML_XADES_UNTRUSTED_SIGNER",
         ));
     }
-    let si_opts = c14n_options(c14n_alg, limits.max_expanded_canonical_bytes);
+    let si_opts = c14n_options(c14n_alg, limits.max_expanded_canonical_bytes)
+        .with_inclusive_namespace_prefixes(si_inclusive_prefixes)
+        .map_err(XmlSecurityError::from)?;
     let canonical_si = canonicalize_element(si_elem, &si_opts).map_err(XmlSecurityError::from)?;
     let sig_bytes = decode_b64_budgeted(sv_elem.inner_text().as_str(), &mut b64_budget)?;
 
@@ -425,14 +726,13 @@ fn verify_core(
     // Verify SignedProperties digest.
     let sp_dig_alg = read_ref_digest_alg(sp_ref, &options.allowed_digest_algorithms)?;
     let sp_expected = read_ref_digest_val(sp_ref, &mut b64_budget)?;
-    let sp_c14n = read_ref_c14n(sp_ref, c14n_alg, &options.allowed_c14n_algorithms)?;
+    let (sp_c14n, sp_prefixes) = read_ref_c14n(sp_ref, c14n_alg, &options.allowed_c14n_algorithms)?;
     let mut sp_sink = DigestSink::new(sp_dig_alg);
-    canonicalize_element_to_sink(
-        signed_props_elem,
-        &c14n_options(sp_c14n, limits.max_expanded_canonical_bytes),
-        &mut sp_sink,
-    )
-    .map_err(XmlSecurityError::from)?;
+    let sp_c14n_opts = c14n_options(sp_c14n, limits.max_expanded_canonical_bytes)
+        .with_inclusive_namespace_prefixes(sp_prefixes)
+        .map_err(XmlSecurityError::from)?;
+    canonicalize_element_to_sink(signed_props_elem, &sp_c14n_opts, &mut sp_sink)
+        .map_err(XmlSecurityError::from)?;
     if !ct_eq(sp_sink.finish().as_ref(), &sp_expected) {
         return Err(XmlSecurityError::new(
             XmlSecurityFailureKind::AuthenticationFailed,
@@ -444,45 +744,107 @@ fn verify_core(
     let mut enveloping_obj_id: Option<String> = None;
     let mut verified_target = ScrubbedBuf::with_capacity(0);
     if packaging == XadesPackaging::Detached {
-        if target_refs.len() != detached.len() {
-            return Err(XmlSecurityError::new(
-                XmlSecurityFailureKind::ProfileMismatch,
-                "CXML_XADES_DETACHED_REF_MISMATCH",
-            ));
-        }
-        for r in &target_refs {
-            let uri = r.attribute("URI", "").unwrap_or("");
-            let res = detached
-                .iter()
-                .find(|d| d.reference_uri == uri)
-                .ok_or_else(|| {
-                    XmlSecurityError::new(
-                        XmlSecurityFailureKind::TargetNotFound,
-                        "CXML_XADES_DETACHED_REF_MISMATCH",
-                    )
-                })?;
-            let r_dig = read_ref_digest_alg(*r, &options.allowed_digest_algorithms)?;
-            let r_exp = read_ref_digest_val(*r, &mut b64_budget)?;
-            let actual = match res.content_kind {
-                XadesDetachedContentKind::BinaryOctets => r_dig.digest_bytes(&res.content),
-                XadesDetachedContentKind::CanonicalizedXml => {
-                    let r_c14n = read_ref_c14n(*r, c14n_alg, &options.allowed_c14n_algorithms)?;
-                    let rdoc = parse_xades_xml(&res.content, limits)?;
-                    let mut sink = DigestSink::new(r_dig);
-                    canonicalize_element_to_sink(
-                        rdoc.root(),
-                        &c14n_options(r_c14n, limits.max_expanded_canonical_bytes),
-                        &mut sink,
-                    )
-                    .map_err(XmlSecurityError::from)?;
-                    sink.finish().as_ref().to_vec()
-                }
-            };
-            if !ct_eq(&actual, &r_exp) {
+        if let Some((expected_uris, precomputed)) = prehashed {
+            if target_refs.len() != expected_uris.len() {
                 return Err(XmlSecurityError::new(
-                    XmlSecurityFailureKind::AuthenticationFailed,
-                    "CXML_XADES_TARGET_DIGEST_MISMATCH",
+                    XmlSecurityFailureKind::ProfileMismatch,
+                    "CXML_XADES_DETACHED_REF_MISMATCH",
                 ));
+            }
+            let mut remaining: HashSet<&str> = expected_uris.iter().map(String::as_str).collect();
+            let mut digest_map: HashMap<(&str, XmlDigestAlgorithm), &[u8]> =
+                HashMap::with_capacity(precomputed.len());
+            for item in precomputed {
+                digest_map.insert((item.uri.as_str(), item.digest_algorithm), &item.digest);
+            }
+            for r in &target_refs {
+                let uri = r.attribute("URI", "").unwrap_or("");
+                if !remaining.remove(uri) {
+                    return Err(XmlSecurityError::new(
+                        XmlSecurityFailureKind::ProfileMismatch,
+                        "CXML_XADES_DETACHED_REF_MISMATCH",
+                    ));
+                }
+                if r.first_child_element("Transforms", XMLDSIG_NS_URI)
+                    .is_some()
+                {
+                    return Err(XmlSecurityError::new(
+                        XmlSecurityFailureKind::ProfileMismatch,
+                        "CXML_XADES_TRANSFORM_MISMATCH",
+                    ));
+                }
+                let r_dig = read_ref_digest_alg(*r, &options.allowed_digest_algorithms)?;
+                let r_exp = read_ref_digest_val(*r, &mut b64_budget)?;
+                let Some(actual) = digest_map.get(&(uri, r_dig)) else {
+                    return Err(XmlSecurityError::new(
+                        XmlSecurityFailureKind::AuthenticationFailed,
+                        "CXML_XADES_DIGEST_NOT_COMPUTED",
+                    ));
+                };
+                if !ct_eq(actual, &r_exp) {
+                    return Err(XmlSecurityError::new(
+                        XmlSecurityFailureKind::AuthenticationFailed,
+                        "CXML_XADES_TARGET_DIGEST_MISMATCH",
+                    ));
+                }
+            }
+            if !remaining.is_empty() {
+                return Err(XmlSecurityError::new(
+                    XmlSecurityFailureKind::ProfileMismatch,
+                    "CXML_XADES_DETACHED_REF_MISMATCH",
+                ));
+            }
+        } else {
+            if target_refs.len() != detached.len() {
+                return Err(XmlSecurityError::new(
+                    XmlSecurityFailureKind::ProfileMismatch,
+                    "CXML_XADES_DETACHED_REF_MISMATCH",
+                ));
+            }
+            for r in &target_refs {
+                let uri = r.attribute("URI", "").unwrap_or("");
+                let res = detached
+                    .iter()
+                    .find(|d| d.reference_uri == uri)
+                    .ok_or_else(|| {
+                        XmlSecurityError::new(
+                            XmlSecurityFailureKind::TargetNotFound,
+                            "CXML_XADES_DETACHED_REF_MISMATCH",
+                        )
+                    })?;
+                let r_dig = read_ref_digest_alg(*r, &options.allowed_digest_algorithms)?;
+                let r_exp = read_ref_digest_val(*r, &mut b64_budget)?;
+                let actual = match res.content_kind {
+                    XadesDetachedContentKind::BinaryOctets => {
+                        if r.first_child_element("Transforms", XMLDSIG_NS_URI)
+                            .is_some()
+                        {
+                            return Err(XmlSecurityError::new(
+                                XmlSecurityFailureKind::ProfileMismatch,
+                                "CXML_XADES_TRANSFORM_MISMATCH",
+                            ));
+                        }
+                        r_dig.digest_bytes(&res.content)
+                    }
+                    XadesDetachedContentKind::CanonicalizedXml => {
+                        let (r_c14n, r_prefixes) =
+                            read_ref_c14n(*r, c14n_alg, &options.allowed_c14n_algorithms)?;
+                        let rdoc = parse_xades_xml(&res.content, limits)?;
+                        let mut sink = DigestSink::new(r_dig);
+                        let r_c14n_opts = c14n_options(r_c14n, limits.max_expanded_canonical_bytes)
+                            .with_inclusive_namespace_prefixes(r_prefixes)
+                            .map_err(XmlSecurityError::from)?;
+                        canonicalize_element_to_sink(rdoc.root(), &r_c14n_opts, &mut sink)
+                            .map_err(XmlSecurityError::from)?;
+                        sink.finish().as_ref().to_vec()
+                    }
+                };
+                if !ct_eq(&actual, &r_exp) {
+                    return Err(XmlSecurityError::new(
+                        XmlSecurityFailureKind::AuthenticationFailed,
+                        "CXML_XADES_TARGET_DIGEST_MISMATCH",
+                    ));
+                }
             }
         }
     } else {
@@ -500,8 +862,11 @@ fn verify_core(
         };
         let t_dig = read_ref_digest_alg(t_ref, &options.allowed_digest_algorithms)?;
         let t_exp = read_ref_digest_val(t_ref, &mut b64_budget)?;
-        let t_c14n = read_ref_c14n(t_ref, c14n_alg, &options.allowed_c14n_algorithms)?;
-        let t_opts = c14n_options(t_c14n, limits.max_expanded_canonical_bytes);
+        let (t_c14n, t_prefixes) =
+            read_ref_c14n(t_ref, c14n_alg, &options.allowed_c14n_algorithms)?;
+        let t_opts = c14n_options(t_c14n, limits.max_expanded_canonical_bytes)
+            .with_inclusive_namespace_prefixes(t_prefixes)
+            .map_err(XmlSecurityError::from)?;
         let uri = t_ref.attribute("URI", "").unwrap_or("");
         let canonical = if packaging == XadesPackaging::Enveloped {
             if !uri.is_empty() {
@@ -603,12 +968,20 @@ fn verify_core(
         verified_target = canonical;
     }
 
-    // Parse and validate UnsignedSignatureProperties (B-T, B-LT, B-LTA).
+    // Parse and strictly validate UnsignedSignatureProperties (B-T, B-LT, B-LTA) in document order,
+    // tracking child indices so B-LTA promotion requires SignatureTimeStamp + CertificateValues +
+    // covering RevocationValues strictly preceding the ArchiveTimeStamp.
     let mut signature_timestamps: Vec<XadesTimestampInfo> = Vec::new();
     let mut archive_timestamps: Vec<XadesTimestampInfo> = Vec::new();
+    let mut sig_ts_indices: Vec<usize> = Vec::new();
+    let mut cert_val_indices: Vec<usize> = Vec::new();
+    let mut covering_rev_indices: Vec<usize> = Vec::new();
+    let mut ats_indices: Vec<usize> = Vec::new();
     let mut embedded_certs: Vec<Vec<u8>> = Vec::new();
-    let mut embedded_crls: Vec<Vec<u8>> = Vec::new();
-    let mut embedded_ocsps: Vec<Vec<u8>> = Vec::new();
+    let mut embedded_crl_count = 0usize;
+    let mut embedded_ocsp_count = 0usize;
+    let mut all_rev_sigs_verified = true;
+    let mut signer_revocation_covered = false;
 
     if let Some(usp) = unsigned_sig_props_opt {
         for (idx, child) in usp.child_elements().enumerate() {
@@ -626,17 +999,16 @@ fn verify_core(
                             "CXML_XADES_LIMIT_TIMESTAMPS",
                         ));
                     }
-                    let ts_c14n =
+                    let (ts_c14n, ts_prefixes) =
                         read_optional_c14n(child, c14n_alg, &options.allowed_c14n_algorithms)?;
                     let token_der = read_encapsulated_timestamp(child, &mut b64_budget)?;
                     let unverified = parse_timestamp_token(&token_der, limits)?;
                     let mut sv_sink = DigestSink::new(unverified.digest_algorithm);
-                    canonicalize_element_to_sink(
-                        sv_elem,
-                        &c14n_options(ts_c14n, limits.max_expanded_canonical_bytes),
-                        &mut sv_sink,
-                    )
-                    .map_err(XmlSecurityError::from)?;
+                    let ts_c14n_opts = c14n_options(ts_c14n, limits.max_expanded_canonical_bytes)
+                        .with_inclusive_namespace_prefixes(ts_prefixes)
+                        .map_err(XmlSecurityError::from)?;
+                    canonicalize_element_to_sink(sv_elem, &ts_c14n_opts, &mut sv_sink)
+                        .map_err(XmlSecurityError::from)?;
                     let validated = parse_and_validate_timestamp_token(
                         &token_der,
                         sv_sink.finish().as_ref(),
@@ -647,8 +1019,10 @@ fn verify_core(
                         options.evaluation_time_unix,
                     )?;
                     signature_timestamps.push(validated);
+                    sig_ts_indices.push(idx);
                 }
                 (XADES_132_NS_URI, "CertificateValues") => {
+                    let mut local_count = 0usize;
                     for c in child.child_elements() {
                         if c.local_name() == "EncapsulatedX509Certificate"
                             && c.namespace_uri() == XADES_132_NS_URI
@@ -663,17 +1037,25 @@ fn verify_core(
                                 decode_b64_budgeted(c.inner_text().as_str(), &mut b64_budget)?;
                             let _ = load_cert_bounded(&der, limits.max_certificate_der_bytes)?;
                             embedded_certs.push(der);
+                            local_count += 1;
                         }
+                    }
+                    if local_count > 0 {
+                        cert_val_indices.push(idx);
                     }
                 }
                 (XADES_132_NS_URI, "RevocationValues") => {
+                    let mut any_covering_here = false;
+                    let first_sig_ts_time = signature_timestamps.first().map(|t| t.gen_time_unix);
+
                     if let Some(crl_vals) = child.first_child_element("CRLValues", XADES_132_NS_URI)
                     {
                         for c in crl_vals.child_elements() {
                             if c.local_name() == "EncapsulatedCRLValue"
                                 && c.namespace_uri() == XADES_132_NS_URI
                             {
-                                if embedded_crls.len() >= limits.max_crl_count {
+                                embedded_crl_count = embedded_crl_count.saturating_add(1);
+                                if embedded_crl_count > limits.max_crl_count {
                                     return Err(XmlSecurityError::new(
                                         XmlSecurityFailureKind::LimitExceeded,
                                         "CXML_XADES_LIMIT_CRLS",
@@ -681,7 +1063,29 @@ fn verify_core(
                                 }
                                 let der =
                                     decode_b64_budgeted(c.inner_text().as_str(), &mut b64_budget)?;
-                                embedded_crls.push(der);
+                                let detailed = validate_crl_der_detailed(
+                                    &der,
+                                    &signer_cert_der,
+                                    &embedded_certs,
+                                    &options.allowed_digest_algorithms,
+                                    limits,
+                                    options.revocation_trust_policy.as_deref(),
+                                    true,
+                                    options.minimum_rsa_key_size_bits,
+                                    options.evaluation_time_unix,
+                                )?;
+                                enforce_revocation_freshness(
+                                    detailed.this_update_unix,
+                                    first_sig_ts_time,
+                                    options,
+                                )?;
+                                all_rev_sigs_verified &= detailed.outcome.signature_verified;
+                                if detailed.outcome.covers_signer
+                                    && detailed.outcome.signature_verified
+                                {
+                                    signer_revocation_covered = true;
+                                    any_covering_here = true;
+                                }
                             }
                         }
                     }
@@ -692,7 +1096,8 @@ fn verify_core(
                             if o.local_name() == "EncapsulatedOCSPValue"
                                 && o.namespace_uri() == XADES_132_NS_URI
                             {
-                                if embedded_ocsps.len() >= limits.max_ocsp_count {
+                                embedded_ocsp_count = embedded_ocsp_count.saturating_add(1);
+                                if embedded_ocsp_count > limits.max_ocsp_count {
                                     return Err(XmlSecurityError::new(
                                         XmlSecurityFailureKind::LimitExceeded,
                                         "CXML_XADES_LIMIT_OCSPS",
@@ -700,9 +1105,37 @@ fn verify_core(
                                 }
                                 let der =
                                     decode_b64_budgeted(o.inner_text().as_str(), &mut b64_budget)?;
-                                embedded_ocsps.push(der);
+                                let detailed = validate_ocsp_response_der_detailed(
+                                    &der,
+                                    &signer_cert_der,
+                                    &embedded_certs,
+                                    &options.allowed_digest_algorithms,
+                                    limits,
+                                    options.revocation_trust_policy.as_deref(),
+                                    true,
+                                    options.minimum_rsa_key_size_bits,
+                                    options.evaluation_time_unix,
+                                )?;
+                                let rev_issue_time = detailed
+                                    .this_update_unix
+                                    .unwrap_or(detailed.produced_at_unix);
+                                enforce_revocation_freshness(
+                                    rev_issue_time,
+                                    first_sig_ts_time,
+                                    options,
+                                )?;
+                                all_rev_sigs_verified &= detailed.outcome.signature_verified;
+                                if detailed.outcome.covers_signer
+                                    && detailed.outcome.signature_verified
+                                {
+                                    signer_revocation_covered = true;
+                                    any_covering_here = true;
+                                }
                             }
                         }
+                    }
+                    if any_covering_here {
+                        covering_rev_indices.push(idx);
                     }
                 }
                 (XADES_141_NS_URI, "ArchiveTimeStamp") => {
@@ -712,7 +1145,7 @@ fn verify_core(
                             "CXML_XADES_LIMIT_TIMESTAMPS",
                         ));
                     }
-                    let ats_c14n =
+                    let (ats_c14n, _ats_prefixes) =
                         read_optional_c14n(child, c14n_alg, &options.allowed_c14n_algorithms)?;
                     let token_der = read_encapsulated_timestamp(child, &mut b64_budget)?;
                     let unverified = parse_timestamp_token(&token_der, limits)?;
@@ -736,60 +1169,78 @@ fn verify_core(
                         options.minimum_rsa_key_size_bits,
                         options.evaluation_time_unix,
                     )?;
+                    // Enforce monotonic archive timestamp ordering against SignatureTimeStamp and
+                    // all preceding ArchiveTimeStamp tokens in the chain.
+                    if let Some(first_sig_ts) = signature_timestamps.first()
+                        && validated.gen_time_unix < first_sig_ts.gen_time_unix
+                    {
+                        return Err(XmlSecurityError::new(
+                            XmlSecurityFailureKind::ProfileMismatch,
+                            "CXML_XADES_ATS_ORDER_INVALID",
+                        ));
+                    }
+                    if let Some(prev_ats) = archive_timestamps.last()
+                        && validated.gen_time_unix < prev_ats.gen_time_unix
+                    {
+                        return Err(XmlSecurityError::new(
+                            XmlSecurityFailureKind::ProfileMismatch,
+                            "CXML_XADES_ATS_ORDER_INVALID",
+                        ));
+                    }
                     archive_timestamps.push(validated);
+                    ats_indices.push(idx);
                 }
-                _ => {}
+                _ => {
+                    return Err(XmlSecurityError::new(
+                        XmlSecurityFailureKind::ProfileMismatch,
+                        "CXML_XADES_UNEXPECTED_UNSIGNED_PROP",
+                    ));
+                }
             }
         }
     }
 
-    // Validate embedded CRLs & OCSP responses if present (and require signer coverage for B-LT+).
-    let mut signer_revocation_covered = false;
-    for crl_der in &embedded_crls {
-        let outcome = validate_crl_der(
-            crl_der,
-            &signer_cert_der,
-            &embedded_certs,
-            &options.allowed_digest_algorithms,
-            limits,
-            options.revocation_trust_policy.as_deref(),
-            true,
-            options.minimum_rsa_key_size_bits,
-            options.evaluation_time_unix,
-        )?;
-        if outcome.covers_signer && outcome.signature_verified {
-            signer_revocation_covered = true;
-        }
-    }
-    for ocsp_der in &embedded_ocsps {
-        let outcome = validate_ocsp_response_der(
-            ocsp_der,
-            &signer_cert_der,
-            &embedded_certs,
-            &options.allowed_digest_algorithms,
-            limits,
-            options.revocation_trust_policy.as_deref(),
-            true,
-            options.minimum_rsa_key_size_bits,
-            options.evaluation_time_unix,
-        )?;
-        if outcome.covers_signer && outcome.signature_verified {
-            signer_revocation_covered = true;
+    // Enforce signer certificate validity window at effective signature time.
+    if options.check_signer_cert_validity {
+        let signer_cert = load_cert_bounded(&signer_cert_der, limits.max_certificate_der_bytes)?;
+        let (not_before, not_after) = cert_validity_unix(&signer_cert)?;
+        let sig_eval_time = signature_timestamps
+            .first()
+            .map(|t| t.gen_time_unix)
+            .unwrap_or(options.evaluation_time_unix);
+        if sig_eval_time < not_before || sig_eval_time > not_after {
+            return Err(XmlSecurityError::new(
+                XmlSecurityFailureKind::UntrustedSigner,
+                "CXML_XADES_SIGNER_CERT_EXPIRED",
+            ));
         }
     }
 
-    let has_bt = !signature_timestamps.is_empty();
-    let has_blt = has_bt && !embedded_certs.is_empty() && signer_revocation_covered;
-    let has_blta = has_blt && !archive_timestamps.is_empty();
-    let detected_level = if has_blta {
-        XadesLevel::BaselineLTA
-    } else if has_blt {
-        XadesLevel::BaselineLT
-    } else if has_bt {
-        XadesLevel::BaselineT
-    } else {
-        XadesLevel::BaselineB
-    };
+    // Compute highest verified XAdES level:
+    // - B-T requires at least one verified SignatureTimeStamp.
+    // - B-LT requires B-T + CertificateValues + verified covering RevocationValues.
+    // - B-LTA requires B-LT + at least one verified ArchiveTimeStamp whose child index strictly
+    //   follows SignatureTimeStamp, CertificateValues, AND covering RevocationValues!
+    let mut detected_level = XadesLevel::BaselineB;
+    if !signature_timestamps.is_empty() {
+        detected_level = XadesLevel::BaselineT;
+        let has_blt = !embedded_certs.is_empty()
+            && (embedded_crl_count > 0 || embedded_ocsp_count > 0)
+            && all_rev_sigs_verified
+            && signer_revocation_covered;
+        if has_blt {
+            detected_level = XadesLevel::BaselineLT;
+            for &ats_idx in &ats_indices {
+                if has_index_before(&sig_ts_indices, ats_idx)
+                    && has_index_before(&cert_val_indices, ats_idx)
+                    && has_index_before(&covering_rev_indices, ats_idx)
+                {
+                    detected_level = XadesLevel::BaselineLTA;
+                    break;
+                }
+            }
+        }
+    }
     if detected_level < options.minimum_level {
         return Err(XmlSecurityError::new(
             XmlSecurityFailureKind::ProfileMismatch,
@@ -809,10 +1260,79 @@ fn verify_core(
         signature_timestamps,
         archive_timestamps,
         embedded_certificate_count: embedded_certs.len(),
-        embedded_crl_count: embedded_crls.len(),
-        embedded_ocsp_count: embedded_ocsps.len(),
+        embedded_crl_count,
+        embedded_ocsp_count,
         verified_target_xml_utf8: verified_target,
     })
+}
+
+fn has_index_before(indices: &[usize], limit: usize) -> bool {
+    indices.iter().any(|&i| i < limit)
+}
+
+fn enforce_revocation_freshness(
+    rev_issue_unix: i64,
+    first_sig_ts_unix: Option<i64>,
+    options: &XadesVerificationOptions,
+) -> Result<(), XmlSecurityError> {
+    if let Some(max_age) = options.max_revocation_age_secs {
+        if max_age <= 0 {
+            return Err(XmlSecurityError::new(
+                XmlSecurityFailureKind::InvalidInput,
+                "CXML_XADES_INVALID_LIMIT",
+            ));
+        }
+        if options.evaluation_time_unix.saturating_sub(rev_issue_unix) > max_age {
+            return Err(XmlSecurityError::new(
+                XmlSecurityFailureKind::UntrustedSigner,
+                "CXML_XADES_REVOCATION_STALE",
+            ));
+        }
+    }
+    if options.require_revocation_after_signing
+        && let Some(sig_ts) = first_sig_ts_unix
+        && rev_issue_unix < sig_ts
+    {
+        return Err(XmlSecurityError::new(
+            XmlSecurityFailureKind::UntrustedSigner,
+            "CXML_XADES_REVOCATION_BEFORE_SIGNING",
+        ));
+    }
+    Ok(())
+}
+
+fn is_valid_ncname(id: &str) -> bool {
+    let mut chars = id.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+}
+
+fn parse_inclusive_prefixes(
+    c14n_elem: XmlElementView<'_>,
+    c14n_alg: XmlCanonicalizationAlgorithm,
+) -> Result<Vec<String>, XmlSecurityError> {
+    let Some(inc) = c14n_elem.first_child_element("InclusiveNamespaces", EXC_C14N_NS_URI) else {
+        return Ok(Vec::new());
+    };
+    if !matches!(
+        c14n_alg,
+        XmlCanonicalizationAlgorithm::ExclusiveC14n10WithoutComments
+            | XmlCanonicalizationAlgorithm::ExclusiveC14n10WithComments
+    ) {
+        return Err(XmlSecurityError::new(
+            XmlSecurityFailureKind::UnsupportedAlgorithm,
+            "CXML_XADES_UNEXPECTED_INCLUSIVE_PREFIXES",
+        ));
+    }
+    Ok(inc
+        .attribute("PrefixList", "")
+        .unwrap_or("")
+        .split_ascii_whitespace()
+        .map(str::to_owned)
+        .collect())
 }
 
 fn verify_signing_certificate_v2(
@@ -880,11 +1400,12 @@ fn read_ref_c14n(
     r: XmlElementView<'_>,
     default_c14n: XmlCanonicalizationAlgorithm,
     allowed: &[XmlCanonicalizationAlgorithm],
-) -> Result<XmlCanonicalizationAlgorithm, XmlSecurityError> {
+) -> Result<(XmlCanonicalizationAlgorithm, Vec<String>), XmlSecurityError> {
     let Some(txs) = r.first_child_element("Transforms", XMLDSIG_NS_URI) else {
-        return Ok(default_c14n);
+        return Ok((default_c14n, Vec::new()));
     };
     let mut chosen = default_c14n;
+    let mut prefixes = Vec::new();
     for tx in txs.child_elements() {
         if tx.local_name() != "Transform" || tx.namespace_uri() != XMLDSIG_NS_URI {
             continue;
@@ -900,21 +1421,22 @@ fn read_ref_c14n(
                 "CXML_XADES_UNSUPPORTED_C14N",
             ));
         }
+        prefixes = parse_inclusive_prefixes(tx, parsed)?;
         chosen = parsed;
     }
-    Ok(chosen)
+    Ok((chosen, prefixes))
 }
 
 fn read_optional_c14n(
     elem: XmlElementView<'_>,
     default_c14n: XmlCanonicalizationAlgorithm,
     allowed: &[XmlCanonicalizationAlgorithm],
-) -> Result<XmlCanonicalizationAlgorithm, XmlSecurityError> {
+) -> Result<(XmlCanonicalizationAlgorithm, Vec<String>), XmlSecurityError> {
     let cm_opt = elem
         .first_child_element("CanonicalizationMethod", XMLDSIG_NS_URI)
         .or_else(|| elem.first_child_element("CanonicalizationMethod", ""));
     let Some(cm) = cm_opt else {
-        return Ok(default_c14n);
+        return Ok((default_c14n, Vec::new()));
     };
     let parsed = c14n_algorithm_from_uri(cm.attribute("Algorithm", "").unwrap_or(""))?;
     if !allowed.contains(&parsed) {
@@ -923,8 +1445,8 @@ fn read_optional_c14n(
             "CXML_XADES_UNSUPPORTED_C14N",
         ));
     }
-    let _ = EXC_C14N_NS_URI;
-    Ok(parsed)
+    let prefixes = parse_inclusive_prefixes(cm, parsed)?;
+    Ok((parsed, prefixes))
 }
 
 fn read_encapsulated_timestamp(

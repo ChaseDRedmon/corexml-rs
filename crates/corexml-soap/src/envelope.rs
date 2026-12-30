@@ -394,6 +394,7 @@ pub fn write_soap_envelope(
     write_epr(&mut w, "a:FaultTo", addressing.fault_to.as_ref())?;
     write_epr(&mut w, "a:From", addressing.from.as_ref())?;
     if let Some(hdr_xml) = extra_header_xml {
+        // corexml-lint: allow(CXML8020) -- splices caller-supplied SOAP header XML into `<s:Header>`
         w.write_raw_xml(hdr_xml).map_err(map_err)?;
     }
     w.write_end_element().map_err(map_err)?;
@@ -401,6 +402,7 @@ pub fn write_soap_envelope(
     if let Some(bid) = body_wsu_id {
         w.write_attribute("wsu:Id", bid).map_err(map_err)?;
     }
+    // corexml-lint: allow(CXML8020) -- splices SOAP body inner XML fragment into `<s:Body>`
     w.write_raw_xml(body_inner_xml).map_err(map_err)?;
     w.write_end_element().map_err(map_err)?;
     w.write_end_element().map_err(map_err)?;

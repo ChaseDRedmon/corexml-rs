@@ -463,6 +463,7 @@ impl<'a> Compiler<'a> {
             AstPattern::NotAllowed => Ok(PatId(1)),
             AstPattern::Text => Ok(PatId(2)),
             AstPattern::Element { name, content } => {
+                validate_name_class(name, false, false)?;
                 let c =
                     self.compile_pattern(content, scope, depth.saturating_add(1), include_depth)?;
                 self.alloc(CompiledNode::Element {
@@ -475,6 +476,7 @@ impl<'a> Compiler<'a> {
                 content,
                 default_value,
             } => {
+                validate_name_class(name, false, false)?;
                 let c =
                     self.compile_pattern(content, scope, depth.saturating_add(1), include_depth)?;
                 self.alloc(CompiledNode::Attribute {
@@ -1102,6 +1104,45 @@ fn apply_default_ns(pat: &mut AstPattern, ns: &str) {
             }
         }
         _ => {}
+    }
+}
+
+/// Enforces ISO/IEC 19757-2 §7.3 restrictions on `<anyName>` / `<nsName>` inside `<except>`.
+fn validate_name_class(
+    nc: &NameClass,
+    in_any_except: bool,
+    in_ns_except: bool,
+) -> Result<(), RelaxNgError> {
+    match nc {
+        NameClass::AnyName { except } => {
+            if in_any_except || in_ns_except {
+                return Err(RelaxNgError::new(
+                    RelaxNgErrorCode::SchemaCompileError,
+                    "RELAX NG §7.3 prohibits <anyName> inside <except>.",
+                ));
+            }
+            if let Some(ex) = except {
+                validate_name_class(ex, true, in_ns_except)?;
+            }
+            Ok(())
+        }
+        NameClass::NsName { except, .. } => {
+            if in_ns_except {
+                return Err(RelaxNgError::new(
+                    RelaxNgErrorCode::SchemaCompileError,
+                    "RELAX NG §7.3 prohibits <nsName> inside <nsName>/<except>.",
+                ));
+            }
+            if let Some(ex) = except {
+                validate_name_class(ex, in_any_except, true)?;
+            }
+            Ok(())
+        }
+        NameClass::Choice(a, b) => {
+            validate_name_class(a, in_any_except, in_ns_except)?;
+            validate_name_class(b, in_any_except, in_ns_except)
+        }
+        NameClass::Name { .. } => Ok(()),
     }
 }
 

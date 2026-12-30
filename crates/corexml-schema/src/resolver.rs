@@ -89,17 +89,24 @@ impl XmlSchemaResolver for CatalogSchemaResolver<'_> {
         target_namespace: Option<&str>,
         schema_location: Option<&str>,
     ) -> Option<ScrubbedBuf> {
-        if let Some(loc) = schema_location
-            && let Ok((CatalogResolutionStatus::Resolved, _, Some(bytes))) =
-                self.resolver.resolve_uri_or_system_bytes(loc)
-        {
-            return Some(bytes);
+        if let Some(loc) = schema_location.filter(|s| !s.is_empty()) {
+            match self.resolver.resolve_uri_or_system_bytes(loc) {
+                Ok((CatalogResolutionStatus::Resolved, _, Some(bytes))) => return Some(bytes),
+                Ok((CatalogResolutionStatus::MappedNotFound, _, _)) => return None,
+                _ => {}
+            }
         }
-        if let Some(ns) = target_namespace
-            && let Ok((CatalogResolutionStatus::Resolved, _, Some(bytes))) =
-                self.resolver.resolve_uri_or_system_bytes(ns)
-        {
-            return Some(bytes);
+        if let Some(ns) = target_namespace.filter(|s| !s.is_empty()) {
+            match self.resolver.resolve_uri_or_system_bytes(ns) {
+                Ok((CatalogResolutionStatus::Resolved, _, Some(bytes))) => return Some(bytes),
+                Ok((CatalogResolutionStatus::MappedNotFound, _, _)) => return None,
+                _ => {}
+            }
+            if let Ok((CatalogResolutionStatus::Resolved, _, Some(bytes))) =
+                self.resolver.resolve_public_bytes(ns)
+            {
+                return Some(bytes);
+            }
         }
         None
     }

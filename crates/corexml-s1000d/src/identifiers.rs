@@ -224,6 +224,16 @@ impl IcnCode {
         self.issue_number.len() == 5
     }
 
+    /// Returns the minimum S1000D issue implied by this identifier form.
+    #[must_use]
+    pub fn inferred_minimum_issue(&self) -> S1000DIssue {
+        if self.has_extended_issue_number() {
+            S1000DIssue::Issue50
+        } else {
+            S1000DIssue::Issue41
+        }
+    }
+
     /// Formats the canonical base ICN without file extension.
     #[must_use]
     pub fn to_canonical_base_code(&self) -> String {
@@ -399,35 +409,32 @@ impl DmcParser {
             a("infoCodeVariant"),
             a("itemLocationCode")
         );
-        if let (Some(lc), Some(lec)) = (
-            dm_code_el.attribute("learnCode", ""),
-            dm_code_el.attribute("learnEventCode", ""),
-        ) {
+        let learn = dm_code_el.attribute("learnCode", "");
+        let learn_event = dm_code_el.attribute("learnEventCode", "");
+        if learn.is_some_and(|s| !s.is_empty()) || learn_event.is_some_and(|s| !s.is_empty()) {
             assembled.push('-');
-            assembled.push_str(lc);
-            assembled.push_str(lec);
+            assembled.push_str(learn.unwrap_or(""));
+            assembled.push_str(learn_event.unwrap_or(""));
         }
-        if let Some(iss_el) = issue_info_el
-            && let (Some(iss), Some(iw)) = (
-                iss_el.attribute("issueNumber", ""),
-                iss_el.attribute("inWork", ""),
-            )
-        {
-            assembled.push('_');
-            assembled.push_str(iss);
-            assembled.push('-');
-            assembled.push_str(iw);
+        if let Some(iss_el) = issue_info_el {
+            let iss = iss_el.attribute("issueNumber", "");
+            let iw = iss_el.attribute("inWork", "");
+            if iss.is_some() || iw.is_some() {
+                assembled.push('_');
+                assembled.push_str(iss.unwrap_or(""));
+                assembled.push('-');
+                assembled.push_str(iw.unwrap_or(""));
+            }
         }
-        if let Some(lang_el) = language_el
-            && let (Some(l), Some(c)) = (
-                lang_el.attribute("languageIsoCode", ""),
-                lang_el.attribute("countryIsoCode", ""),
-            )
-        {
-            assembled.push('_');
-            assembled.push_str(l);
-            assembled.push('-');
-            assembled.push_str(c);
+        if let Some(lang_el) = language_el {
+            let l = lang_el.attribute("languageIsoCode", "");
+            let c = lang_el.attribute("countryIsoCode", "");
+            if l.is_some() || c.is_some() {
+                assembled.push('_');
+                assembled.push_str(l.unwrap_or(""));
+                assembled.push('-');
+                assembled.push_str(c.unwrap_or(""));
+            }
         }
         Self::parse(&assembled, false)
     }
@@ -473,7 +480,7 @@ impl PmcParser {
         let vol = *toks.get(4)?;
         if !is_upper_alnum(mic, 2, 14)
             || !is_upper_alnum(issuer, 5, 5)
-            || !is_digits(num, 5, 5)
+            || !is_upper_alnum(num, 5, 5)
             || !is_digits(vol, 2, 2)
         {
             return None;
@@ -490,6 +497,50 @@ impl PmcParser {
             language_iso_code,
             country_iso_code,
         })
+    }
+
+    /// Parses a `<pmCode>` XML element (with optional sibling `<issueInfo>` and `<language>`).
+    pub fn parse_element(
+        pm_code_el: XmlElementView<'_>,
+        issue_info_el: Option<XmlElementView<'_>>,
+        language_el: Option<XmlElementView<'_>>,
+    ) -> Result<PmcCode, S1000DError> {
+        if pm_code_el.local_name() != "pmCode" {
+            return Err(S1000DError::new(
+                S1000DFailureKind::InvalidIdentifier,
+                "S1000D_INVALID_PMC_ELEMENT",
+                "Expected a pmCode element.",
+            ));
+        }
+        let a = |n: &str| pm_code_el.attribute(n, "").unwrap_or("");
+        let mut assembled = format!(
+            "PMC-{}-{}-{}-{}",
+            a("modelIdentCode"),
+            a("pmIssuer"),
+            a("pmNumber"),
+            a("pmVolume")
+        );
+        if let Some(iss_el) = issue_info_el {
+            let iss = iss_el.attribute("issueNumber", "");
+            let iw = iss_el.attribute("inWork", "");
+            if iss.is_some() || iw.is_some() {
+                assembled.push('_');
+                assembled.push_str(iss.unwrap_or(""));
+                assembled.push('-');
+                assembled.push_str(iw.unwrap_or(""));
+            }
+        }
+        if let Some(lang_el) = language_el {
+            let l = lang_el.attribute("languageIsoCode", "");
+            let c = lang_el.attribute("countryIsoCode", "");
+            if l.is_some() || c.is_some() {
+                assembled.push('_');
+                assembled.push_str(l.unwrap_or(""));
+                assembled.push('-');
+                assembled.push_str(c.unwrap_or(""));
+            }
+        }
+        Self::parse(&assembled, false)
     }
 }
 
@@ -518,11 +569,14 @@ impl IcnParser {
         if has_forbidden_chars(value) || !value.starts_with("ICN-") {
             return None;
         }
-        let (base, ext) = if allow_file_extension {
-            match value.rsplit_once('.') {
-                Some((b, e)) if is_alpha(e, 2, 5) => (b, Some(e.to_ascii_uppercase())),
-                _ => (value, None),
+        let (base, ext) = if let Some((b, e)) = value.rsplit_once('.') {
+            if !allow_file_extension {
+                return None;
             }
+            if !is_alnum_ext(e, 1, 8) {
+                return None;
+            }
+            (b, Some(e.to_ascii_uppercase()))
         } else {
             (value, None)
         };
@@ -537,7 +591,7 @@ impl IcnParser {
                 if !is_upper_alnum(cage, 5, 5)
                     || !is_upper_alnum(uid, 1, 20)
                     || !is_issue_number(iss)
-                    || !is_digits(sec, 2, 2)
+                    || !is_valid_security_code(sec)
                 {
                     return None;
                 }
@@ -568,7 +622,7 @@ impl IcnParser {
                     || !is_upper_alnum(uid, 1, 20)
                     || !is_upper_alnum(var, 1, 4)
                     || !is_issue_number(iss)
-                    || !is_digits(sec, 2, 2)
+                    || !is_valid_security_code(sec)
                 {
                     return None;
                 }
@@ -605,7 +659,7 @@ impl IcnParser {
                     || !is_upper_alnum(uid, 1, 20)
                     || !is_upper_alnum(var, 1, 4)
                     || !is_issue_number(iss)
-                    || !is_digits(sec, 2, 2)
+                    || !is_valid_security_code(sec)
                 {
                     return None;
                 }
@@ -665,6 +719,14 @@ fn is_alpha(s: &str, min_len: usize, max_len: usize) -> bool {
 
 fn is_issue_number(s: &str) -> bool {
     (s.len() == 3 || s.len() == 5) && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn is_valid_security_code(s: &str) -> bool {
+    is_digits(s, 2, 2) && s != "00"
+}
+
+fn is_alnum_ext(s: &str, min_len: usize, max_len: usize) -> bool {
+    (min_len..=max_len).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
 type SuffixTuple = (

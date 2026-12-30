@@ -10,7 +10,11 @@ pub mod options;
 pub mod reader;
 pub mod retry;
 pub mod scalar;
+pub mod scan;
+pub mod schema_projection;
+pub mod token_reader;
 pub mod writer;
+pub mod xinclude;
 
 pub use buffer::{ScrubbedBuf, ScrubbedString};
 pub use chars::{
@@ -23,6 +27,8 @@ pub use encoding::{
     UNSUPPORTED_ENCODING_MESSAGE, XmlDetectedEncoding, decode_xml_bytes, detect_encoding,
     is_valid_xml_enc_name,
 };
+#[cfg(feature = "legacy-encodings")]
+pub use encoding::{decode_text_with_encoding, decode_xml_bytes_with_legacy};
 pub use error::{XmlProcessingError, XmlProcessingFailureKind};
 pub use options::{
     DEFAULT_MAX_ATTRIBUTES_PER_ELEMENT, DEFAULT_MAX_DEPTH, DEFAULT_MAX_DOCUMENT_BYTES,
@@ -35,7 +41,24 @@ pub use scalar::{
     XsdDateTime, XsdDuration, decode_xsd_base64, encode_xsd_base64, parse_xsd_bool,
     parse_xsd_datetime, parse_xsd_duration, parse_xsi_nil,
 };
+pub use schema_projection::{
+    SCHEMA_PROJECTION_MAX_MEMBERS, SCHEMA_PROJECTION_MAX_NAME_LEN,
+    SCHEMA_PROJECTION_MAX_OUTPUT_BYTES, SCHEMA_PROJECTION_XSD_NS, XmlSchemaProjection,
+    XmlSchemaProjectionContract, XmlSchemaProjectionMember, XmlSchemaProjectionMemberKind,
+    XmlSchemaProjectionOptions, XmlSchemaProjectionType,
+};
+pub use token_reader::{
+    Utf8TokenReader, XmlToken, normalize_eol_into, unescape_attr_into, unescape_text_into,
+    unescape_text_to_string,
+};
 pub use writer::Utf8XmlWriter;
+pub use xinclude::{
+    DenyAllIncludeResolver, InMemoryIncludeResolver, XINCLUDE_CYCLE_MESSAGE,
+    XINCLUDE_EXTERNAL_DISABLED_MESSAGE, XINCLUDE_LOCAL_ATTRIBUTES_NAMESPACE, XINCLUDE_NAMESPACE,
+    XINCLUDE_UNRESOLVED_MESSAGE, XINCLUDE_URI_POLICY_MESSAGE, XmlIncludeOptions,
+    XmlIncludeParseMode, XmlIncludeProcessor, XmlIncludeRequest, XmlIncludeResolver,
+    XmlIncludeResource,
+};
 
 #[cfg(test)]
 mod tests {

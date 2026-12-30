@@ -1,6 +1,11 @@
 # Build artifacts
 /target
+**/fuzz/target/
+**/fuzz/artifacts/
+**/fuzz/Cargo.lock
 **/.blaze/
+tools/diff-oracle/csharp/bin/
+tools/diff-oracle/csharp/obj/
 
 # Rust backup files
 **/*.rs.bk

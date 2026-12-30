@@ -1,0 +1,6 @@
+error: CXMLG011: duplicate XML element wire name `Code` in struct
+ --> tests/ui/cxmlg011_duplicate_struct_field_wire_name.rs:7:5
+  |
+7 | /     #[xml(rename = "Code")]
+8 | |     secondary: String,
+  | |_____________________^

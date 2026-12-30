@@ -19,5 +19,8 @@ pub use error::{
 };
 pub use model::{QNameKey, XSD_NS_URI, XSI_NS_URI, XmlCompiledSchema};
 pub use options::{XmlSchemaCompilationOptions, XmlSchemaValidationOptions};
-pub use regex_xsd::{compile_xsd_regex, translate_xsd_pattern};
+pub use regex_xsd::{
+    compile_xsd_regex, translate_xsd_pattern, translate_xsd_pattern_checked,
+    validate_xsd_regex_bounds,
+};
 pub use resolver::{CatalogSchemaResolver, InMemorySchemaResolver, XmlSchemaResolver};

@@ -1,28 +1,50 @@
 //! Zero-`unsafe`, breakout-safe, zero-on-reuse streaming UTF-8 XML 1.0/1.1 writer ported from
 //! CoreXml's `Utf8XmlWriter`.
 
+#[cfg(kani)]
+use std::collections::BTreeSet;
+#[cfg(not(kani))]
 use std::collections::HashSet;
+
+#[cfg(not(kani))]
+type DedupSet<T> = HashSet<T>;
+#[cfg(kani)]
+type DedupSet<T> = BTreeSet<T>;
+
+#[cfg(not(kani))]
+fn new_dedup_set<T>(cap: usize) -> DedupSet<T> {
+    HashSet::with_capacity(cap)
+}
+
+#[cfg(kani)]
+fn new_dedup_set<T: Ord>(_cap: usize) -> DedupSet<T> {
+    BTreeSet::new()
+}
 
 use memchr::memmem;
 use zeroize::Zeroize;
 
 use crate::buffer::{ScrubbedBuf, ScrubbedString};
-use crate::chars::{
-    is_ncname, is_valid_xml_10_char, is_valid_xml_11_char_ref, is_valid_xml_11_raw_char,
-    split_qname,
-};
+use crate::chars::{is_ncname, split_qname};
 use crate::encoding::is_valid_xml_enc_name;
 use crate::error::{XmlProcessingError, XmlProcessingFailureKind};
 use crate::options::{Utf8XmlWriterOptions, XmlVersion};
+use crate::scan::{
+    is_ascii_ncname, split_ascii_qname, validate_raw_xml_str, write_escaped_attr_into,
+    write_escaped_text_into,
+};
 
 const XML_NS_URI: &str = "http://www.w3.org/XML/1998/namespace";
 const XMLNS_NS_URI: &str = "http://www.w3.org/2000/xmlns/";
+const PAIRWISE_DUP_CAP: usize = 32;
 
-#[derive(Debug)]
-struct WriterElem {
-    prefix: Option<String>,
-    local_name: String,
-    depth: usize,
+#[derive(Debug, Clone, Copy)]
+struct WriterElemSlot {
+    offset: u32,
+    /// `0` means unprefixed; otherwise byte length of prefix before `':'` inside `elem_names`.
+    prefix_len: u32,
+    total_len: u32,
+    depth: u32,
 }
 
 #[derive(Debug)]
@@ -32,10 +54,13 @@ struct WriterNsBinding {
     depth: usize,
 }
 
-#[derive(Debug)]
-struct PendingAttr {
-    prefix: Option<String>,
-    local_name: String,
+#[derive(Debug, Clone, Copy)]
+struct PendingAttrSlot {
+    offset: u32,
+    total_len: u32,
+    /// `0` means unprefixed; otherwise byte length of prefix before `':'` inside `attr_names`.
+    prefix_len: u32,
+    is_ns_decl: bool,
 }
 
 /// Zero-`unsafe`, breakout-safe UTF-8 XML writer writing into a [`ScrubbedBuf`].
@@ -43,10 +68,13 @@ struct PendingAttr {
 pub struct Utf8XmlWriter {
     buf: ScrubbedBuf,
     options: Utf8XmlWriterOptions,
-    stack: Vec<WriterElem>,
+    elem_names: ScrubbedBuf,
+    stack: Vec<WriterElemSlot>,
     ns_bindings: Vec<WriterNsBinding>,
-    current_attrs: Vec<PendingAttr>,
-    current_raw_names: HashSet<String>,
+    attr_names: ScrubbedBuf,
+    current_attrs: Vec<PendingAttrSlot>,
+    current_ordinary_attr_count: usize,
+    current_had_prefixed_attr: bool,
     in_start_tag: bool,
     wrote_decl: bool,
     saw_root: bool,
@@ -60,10 +88,13 @@ impl Utf8XmlWriter {
         Self {
             buf: ScrubbedBuf::new(),
             options,
+            elem_names: ScrubbedBuf::new(),
             stack: Vec::new(),
             ns_bindings: Vec::new(),
+            attr_names: ScrubbedBuf::new(),
             current_attrs: Vec::new(),
-            current_raw_names: HashSet::new(),
+            current_ordinary_attr_count: 0,
+            current_had_prefixed_attr: false,
             in_start_tag: false,
             wrote_decl: false,
             saw_root: false,
@@ -77,10 +108,13 @@ impl Utf8XmlWriter {
         Self {
             buf: ScrubbedBuf::with_capacity(capacity),
             options,
+            elem_names: ScrubbedBuf::new(),
             stack: Vec::new(),
             ns_bindings: Vec::new(),
+            attr_names: ScrubbedBuf::new(),
             current_attrs: Vec::new(),
-            current_raw_names: HashSet::new(),
+            current_ordinary_attr_count: 0,
+            current_had_prefixed_attr: false,
             in_start_tag: false,
             wrote_decl: false,
             saw_root: false,
@@ -103,6 +137,9 @@ impl Utf8XmlWriter {
             XmlVersion::Xml10 => "1.0",
             XmlVersion::Xml11 => "1.1",
         };
+        if self.buf.capacity() == 0 {
+            self.buf.reserve(256);
+        }
         self.buf.extend_from_slice(b"<?xml version=\"");
         self.buf.extend_from_slice(ver.as_bytes());
         self.buf.extend_from_slice(b"\"");
@@ -128,6 +165,7 @@ impl Utf8XmlWriter {
     }
 
     /// Opens a start tag with the given element QName.
+    #[inline]
     pub fn write_start_element(&mut self, name: &str) -> Result<(), XmlProcessingError> {
         self.close_open_start_tag()?;
         if self.root_closed {
@@ -141,7 +179,8 @@ impl Utf8XmlWriter {
             ));
         }
         let (prefix, local_name) = if self.options.validate_names {
-            let Some((p, l)) = split_qname(name, self.options.edition) else {
+            let split = split_ascii_qname(name).or_else(|| split_qname(name, self.options.edition));
+            let Some((p, l)) = split else {
                 return Err(XmlProcessingError::new(
                     XmlProcessingFailureKind::MalformedXml,
                 ));
@@ -151,11 +190,11 @@ impl Utf8XmlWriter {
                     XmlProcessingFailureKind::MalformedXml,
                 ));
             }
-            (p.map(str::to_owned), l.to_owned())
+            (p, l)
         } else {
             match name.split_once(':') {
-                Some((p, l)) => (Some(p.to_owned()), l.to_owned()),
-                None => (None, name.to_owned()),
+                Some((p, l)) => (Some(p), l),
+                None => (None, name),
             }
         };
 
@@ -165,13 +204,30 @@ impl Utf8XmlWriter {
                 XmlProcessingFailureKind::MaxDepthExceeded,
             ));
         }
+        if !self.saw_root && self.buf.capacity() == 0 {
+            self.buf.reserve(256);
+        }
 
-        self.buf.extend_from_slice(b"<");
+        let offset = u32::try_from(self.elem_names.len())
+            .map_err(|_| XmlProcessingError::new(XmlProcessingFailureKind::MaxSizeExceeded))?;
+        let total_len = u32::try_from(name.len()).map_err(|_| {
+            XmlProcessingError::new(XmlProcessingFailureKind::MaxNameLengthExceeded)
+        })?;
+        let prefix_len = u32::try_from(prefix.map_or(0, str::len)).map_err(|_| {
+            XmlProcessingError::new(XmlProcessingFailureKind::MaxNameLengthExceeded)
+        })?;
+        let depth_u32 = u32::try_from(new_depth)
+            .map_err(|_| XmlProcessingError::new(XmlProcessingFailureKind::MaxDepthExceeded))?;
+        let _ = local_name;
+
+        self.elem_names.extend_from_slice(name.as_bytes());
+        self.buf.push(b'<');
         self.buf.extend_from_slice(name.as_bytes());
-        self.stack.push(WriterElem {
-            prefix,
-            local_name,
-            depth: new_depth,
+        self.stack.push(WriterElemSlot {
+            offset,
+            prefix_len,
+            total_len,
+            depth: depth_u32,
         });
         self.in_start_tag = true;
         self.saw_root = true;
@@ -180,6 +236,7 @@ impl Utf8XmlWriter {
 
     /// Opens a start tag with optional prefix, local name, and namespace URI, emitting an
     /// `xmlns` / `xmlns:prefix` declaration automatically when the URI is not already in scope.
+    #[inline]
     pub fn write_start_element_ns(
         &mut self,
         prefix: Option<&str>,
@@ -193,13 +250,13 @@ impl Utf8XmlWriter {
             ));
         }
         if self.options.validate_names {
-            if !is_ncname(local_name, self.options.edition) {
+            if !is_ascii_ncname(local_name) && !is_ncname(local_name, self.options.edition) {
                 return Err(XmlProcessingError::new(
                     XmlProcessingFailureKind::MalformedXml,
                 ));
             }
             if let Some(p) = prefix
-                && (!is_ncname(p, self.options.edition) || p == "xmlns")
+                && ((!is_ascii_ncname(p) && !is_ncname(p, self.options.edition)) || p == "xmlns")
             {
                 return Err(XmlProcessingError::new(
                     XmlProcessingFailureKind::MalformedXml,
@@ -243,16 +300,36 @@ impl Utf8XmlWriter {
             (None, Some(uri)) => (self.lookup_ns(None) != Some(uri)).then_some((None, uri)),
         };
 
-        self.buf.extend_from_slice(b"<");
+        if !self.saw_root && self.buf.capacity() == 0 {
+            self.buf.reserve(256);
+        }
+
+        let offset = u32::try_from(self.elem_names.len())
+            .map_err(|_| XmlProcessingError::new(XmlProcessingFailureKind::MaxSizeExceeded))?;
+        let total_len = u32::try_from(qname_len).map_err(|_| {
+            XmlProcessingError::new(XmlProcessingFailureKind::MaxNameLengthExceeded)
+        })?;
+        let prefix_len = u32::try_from(prefix.map_or(0, str::len)).map_err(|_| {
+            XmlProcessingError::new(XmlProcessingFailureKind::MaxNameLengthExceeded)
+        })?;
+        let depth_u32 = u32::try_from(new_depth)
+            .map_err(|_| XmlProcessingError::new(XmlProcessingFailureKind::MaxDepthExceeded))?;
+
+        self.buf.push(b'<');
         if let Some(p) = prefix {
             self.buf.extend_from_slice(p.as_bytes());
-            self.buf.extend_from_slice(b":");
+            self.buf.push(b':');
+            self.elem_names.extend_from_slice(p.as_bytes());
+            self.elem_names.push(b':');
         }
         self.buf.extend_from_slice(local_name.as_bytes());
-        self.stack.push(WriterElem {
-            prefix: prefix.map(str::to_owned),
-            local_name: local_name.to_owned(),
-            depth: new_depth,
+        self.elem_names.extend_from_slice(local_name.as_bytes());
+
+        self.stack.push(WriterElemSlot {
+            offset,
+            prefix_len,
+            total_len,
+            depth: depth_u32,
         });
         self.in_start_tag = true;
         self.saw_root = true;
@@ -274,11 +351,18 @@ impl Utf8XmlWriter {
                 XmlProcessingFailureKind::MalformedXml,
             ));
         }
-        let raw_name = match prefix {
-            None => "xmlns".to_owned(),
+        match prefix {
+            None => {
+                if uri == XML_NS_URI || uri == XMLNS_NS_URI {
+                    return Err(XmlProcessingError::new(
+                        XmlProcessingFailureKind::MalformedXml,
+                    ));
+                }
+            }
             Some(p) => {
                 if self.options.validate_names
-                    && (!is_ncname(p, self.options.edition) || p == "xmlns")
+                    && ((!is_ascii_ncname(p) && !is_ncname(p, self.options.edition))
+                        || p == "xmlns")
                 {
                     return Err(XmlProcessingError::new(
                         XmlProcessingFailureKind::MalformedXml,
@@ -289,56 +373,69 @@ impl Utf8XmlWriter {
                         XmlProcessingFailureKind::MaxNameLengthExceeded,
                     ));
                 }
-                format!("xmlns:{p}")
-            }
-        };
-
-        match prefix {
-            None => {
-                if uri == XML_NS_URI || uri == XMLNS_NS_URI {
-                    return Err(XmlProcessingError::new(
-                        XmlProcessingFailureKind::MalformedXml,
-                    ));
-                }
-            }
-            Some("xml") => {
-                if uri != XML_NS_URI {
-                    return Err(XmlProcessingError::new(
-                        XmlProcessingFailureKind::MalformedXml,
-                    ));
-                }
-            }
-            Some(_) => {
-                if uri == XML_NS_URI || uri == XMLNS_NS_URI {
-                    return Err(XmlProcessingError::new(
-                        XmlProcessingFailureKind::MalformedXml,
-                    ));
-                }
-                if uri.is_empty() && self.options.version == XmlVersion::Xml10 {
-                    return Err(XmlProcessingError::new(
-                        XmlProcessingFailureKind::MalformedXml,
-                    ));
+                if p == "xml" {
+                    if uri != XML_NS_URI {
+                        return Err(XmlProcessingError::new(
+                            XmlProcessingFailureKind::MalformedXml,
+                        ));
+                    }
+                } else {
+                    if uri == XML_NS_URI || uri == XMLNS_NS_URI {
+                        return Err(XmlProcessingError::new(
+                            XmlProcessingFailureKind::MalformedXml,
+                        ));
+                    }
+                    if uri.is_empty() && self.options.version == XmlVersion::Xml10 {
+                        return Err(XmlProcessingError::new(
+                            XmlProcessingFailureKind::MalformedXml,
+                        ));
+                    }
                 }
             }
         }
 
-        if !self.current_raw_names.insert(raw_name.clone()) {
+        let offset = u32::try_from(self.attr_names.len())
+            .map_err(|_| XmlProcessingError::new(XmlProcessingFailureKind::MaxSizeExceeded))?;
+        match prefix {
+            None => self.attr_names.extend_from_slice(b"xmlns"),
+            Some(p) => {
+                self.attr_names.extend_from_slice(b"xmlns:");
+                self.attr_names.extend_from_slice(p.as_bytes());
+            }
+        }
+        let total_len = u32::try_from(self.attr_names.len().saturating_sub(offset as usize))
+            .map_err(|_| {
+                XmlProcessingError::new(XmlProcessingFailureKind::MaxNameLengthExceeded)
+            })?;
+
+        if self.has_duplicate_raw_attr(offset, total_len) {
+            self.attr_names.scrub_truncate(offset as usize);
             return Err(XmlProcessingError::new(
                 XmlProcessingFailureKind::DuplicateAttribute,
             ));
         }
         if self.ns_bindings.len() >= self.options.max_namespace_declarations {
+            self.attr_names.scrub_truncate(offset as usize);
             return Err(XmlProcessingError::new(
                 XmlProcessingFailureKind::MaxNamespaceDeclarationsExceeded,
             ));
         }
 
-        self.buf.extend_from_slice(b" ");
-        self.buf.extend_from_slice(raw_name.as_bytes());
+        self.buf.extend_from_slice(b" xmlns");
+        if let Some(p) = prefix {
+            self.buf.push(b':');
+            self.buf.extend_from_slice(p.as_bytes());
+        }
         self.buf.extend_from_slice(b"=\"");
-        self.write_escaped_attr_value(uri)?;
-        self.buf.extend_from_slice(b"\"");
+        write_escaped_attr_into(&mut self.buf, uri, self.options.version)?;
+        self.buf.push(b'"');
 
+        self.current_attrs.push(PendingAttrSlot {
+            offset,
+            total_len,
+            prefix_len: if prefix.is_some() { 5 } else { 0 },
+            is_ns_decl: true,
+        });
         let mut stored_uri = ScrubbedString::with_capacity(uri.len());
         stored_uri.push_str(uri);
         self.ns_bindings.push(WriterNsBinding {
@@ -350,6 +447,7 @@ impl Utf8XmlWriter {
     }
 
     /// Writes an attribute on the currently open start tag.
+    #[inline]
     pub fn write_attribute(&mut self, name: &str, value: &str) -> Result<(), XmlProcessingError> {
         if !self.in_start_tag {
             return Err(XmlProcessingError::new(
@@ -368,43 +466,24 @@ impl Utf8XmlWriter {
             return self.write_namespace_decl(Some(p), value);
         }
 
-        let (prefix, local_name) = if self.options.validate_names {
-            let Some((p, l)) = split_qname(name, self.options.edition) else {
+        let prefix = if self.options.validate_names {
+            let split = split_ascii_qname(name).or_else(|| split_qname(name, self.options.edition));
+            let Some((p, _l)) = split else {
                 return Err(XmlProcessingError::new(
                     XmlProcessingFailureKind::MalformedXml,
                 ));
             };
-            (p.map(str::to_owned), l.to_owned())
+            p
         } else {
-            match name.split_once(':') {
-                Some((p, l)) => (Some(p.to_owned()), l.to_owned()),
-                None => (None, name.to_owned()),
-            }
+            name.split_once(':').map(|(p, _)| p)
         };
 
-        if self.current_attrs.len() >= self.options.max_attributes_per_element {
-            return Err(XmlProcessingError::new(
-                XmlProcessingFailureKind::MaxAttributesExceeded,
-            ));
-        }
-        if !self.current_raw_names.insert(name.to_owned()) {
-            return Err(XmlProcessingError::new(
-                XmlProcessingFailureKind::DuplicateAttribute,
-            ));
-        }
-
-        self.buf.extend_from_slice(b" ");
-        self.buf.extend_from_slice(name.as_bytes());
-        self.buf.extend_from_slice(b"=\"");
-        self.write_escaped_attr_value(value)?;
-        self.buf.extend_from_slice(b"\"");
-
-        self.current_attrs.push(PendingAttr { prefix, local_name });
-        Ok(())
+        self.write_attr_validated(prefix, name, None, value)
     }
 
     /// Writes a namespace-qualified attribute on the currently open start tag, emitting an
     /// `xmlns:prefix` declaration automatically if not already bound to `namespace_uri`.
+    #[inline]
     pub fn write_attribute_ns(
         &mut self,
         prefix: Option<&str>,
@@ -429,10 +508,26 @@ impl Utf8XmlWriter {
                     self.write_namespace_decl(Some(p), uri)?;
                 }
             }
-            let qname = format!("{p}:{local_name}");
-            self.write_attribute(&qname, value)
+            if self.options.validate_names
+                && ((!is_ascii_ncname(p) && !is_ncname(p, self.options.edition))
+                    || (!is_ascii_ncname(local_name)
+                        && !is_ncname(local_name, self.options.edition)))
+            {
+                return Err(XmlProcessingError::new(
+                    XmlProcessingFailureKind::MalformedXml,
+                ));
+            }
+            let qname_len = p.len().saturating_add(1).saturating_add(local_name.len());
+            if qname_len > self.options.max_name_length {
+                return Err(XmlProcessingError::new(
+                    XmlProcessingFailureKind::MaxNameLengthExceeded,
+                ));
+            }
+            if p == "xmlns" {
+                return self.write_namespace_decl(Some(local_name), value);
+            }
+            self.write_attr_validated(Some(p), p, Some(local_name), value)
         } else if namespace_uri.is_some() {
-            // Unprefixed attributes cannot belong to a namespace in XML Namespaces.
             Err(XmlProcessingError::new(
                 XmlProcessingFailureKind::MalformedXml,
             ))
@@ -441,7 +536,93 @@ impl Utf8XmlWriter {
         }
     }
 
+    fn write_attr_validated(
+        &mut self,
+        prefix: Option<&str>,
+        part1: &str,
+        part2: Option<&str>,
+        value: &str,
+    ) -> Result<(), XmlProcessingError> {
+        if self.current_ordinary_attr_count >= self.options.max_attributes_per_element {
+            return Err(XmlProcessingError::new(
+                XmlProcessingFailureKind::MaxAttributesExceeded,
+            ));
+        }
+        let offset = u32::try_from(self.attr_names.len())
+            .map_err(|_| XmlProcessingError::new(XmlProcessingFailureKind::MaxSizeExceeded))?;
+        self.attr_names.extend_from_slice(part1.as_bytes());
+        if let Some(local) = part2 {
+            self.attr_names.push(b':');
+            self.attr_names.extend_from_slice(local.as_bytes());
+        }
+        let total_len = u32::try_from(self.attr_names.len().saturating_sub(offset as usize))
+            .map_err(|_| {
+                XmlProcessingError::new(XmlProcessingFailureKind::MaxNameLengthExceeded)
+            })?;
+        if self.has_duplicate_raw_attr(offset, total_len) {
+            self.attr_names.scrub_truncate(offset as usize);
+            return Err(XmlProcessingError::new(
+                XmlProcessingFailureKind::DuplicateAttribute,
+            ));
+        }
+        let prefix_len = u32::try_from(prefix.map_or(0, str::len)).map_err(|_| {
+            XmlProcessingError::new(XmlProcessingFailureKind::MaxNameLengthExceeded)
+        })?;
+
+        self.buf.push(b' ');
+        self.buf.extend_from_slice(part1.as_bytes());
+        if let Some(local) = part2 {
+            self.buf.push(b':');
+            self.buf.extend_from_slice(local.as_bytes());
+        }
+        self.buf.extend_from_slice(b"=\"");
+        write_escaped_attr_into(&mut self.buf, value, self.options.version)?;
+        self.buf.push(b'"');
+
+        self.current_ordinary_attr_count = self.current_ordinary_attr_count.saturating_add(1);
+        if prefix.is_some() {
+            self.current_had_prefixed_attr = true;
+        }
+        self.current_attrs.push(PendingAttrSlot {
+            offset,
+            total_len,
+            prefix_len,
+            is_ns_decl: false,
+        });
+        Ok(())
+    }
+
+    fn has_duplicate_raw_attr(&self, new_off: u32, new_len: u32) -> bool {
+        let base = self.attr_names.as_slice();
+        let new_s = new_off as usize;
+        let new_slice = base
+            .get(new_s..new_s.saturating_add(new_len as usize))
+            .unwrap_or(&[]);
+        if self.current_attrs.len() < PAIRWISE_DUP_CAP {
+            for slot in &self.current_attrs {
+                let s = slot.offset as usize;
+                let existing = base
+                    .get(s..s.saturating_add(slot.total_len as usize))
+                    .unwrap_or(&[]);
+                if existing == new_slice {
+                    return true;
+                }
+            }
+            return false;
+        }
+        let mut seen: DedupSet<&[u8]> = new_dedup_set(self.current_attrs.len());
+        for slot in &self.current_attrs {
+            let s = slot.offset as usize;
+            let existing = base
+                .get(s..s.saturating_add(slot.total_len as usize))
+                .unwrap_or(&[]);
+            let _ = seen.insert(existing);
+        }
+        seen.contains(new_slice)
+    }
+
     /// Writes character data with strict XML 1.0/1.1 validation and escaping.
+    #[inline]
     pub fn write_text(&mut self, text: &str) -> Result<(), XmlProcessingError> {
         if self.stack.is_empty() {
             return Err(XmlProcessingError::new(
@@ -449,16 +630,10 @@ impl Utf8XmlWriter {
             ));
         }
         self.close_open_start_tag()?;
-        for ch in text.chars() {
-            self.write_escaped_text_char(ch)?;
-        }
-        Ok(())
+        write_escaped_text_into(&mut self.buf, text, self.options.version)
     }
 
     /// Writes a pre-validated raw XML fragment directly inside the currently open element.
-    ///
-    /// Rejects calls outside an open element and validates every scalar value against the active
-    /// XML version's raw character rules.
     pub fn write_raw_xml(&mut self, raw_xml: &str) -> Result<(), XmlProcessingError> {
         if self.stack.is_empty() {
             return Err(XmlProcessingError::new(
@@ -466,12 +641,10 @@ impl Utf8XmlWriter {
             ));
         }
         self.close_open_start_tag()?;
-        for ch in raw_xml.chars() {
-            if !self.is_valid_raw_char(ch) {
-                return Err(XmlProcessingError::new(
-                    XmlProcessingFailureKind::IllegalCharacter,
-                ));
-            }
+        if !validate_raw_xml_str(raw_xml, self.options.version) {
+            return Err(XmlProcessingError::new(
+                XmlProcessingFailureKind::IllegalCharacter,
+            ));
         }
         self.buf.extend_from_slice(raw_xml.as_bytes());
         Ok(())
@@ -486,12 +659,10 @@ impl Utf8XmlWriter {
             ));
         }
         self.close_open_start_tag()?;
-        for ch in text.chars() {
-            if !self.is_valid_raw_char(ch) {
-                return Err(XmlProcessingError::new(
-                    XmlProcessingFailureKind::IllegalCharacter,
-                ));
-            }
+        if !validate_raw_xml_str(text, self.options.version) {
+            return Err(XmlProcessingError::new(
+                XmlProcessingFailureKind::IllegalCharacter,
+            ));
         }
         let bytes = text.as_bytes();
         if !self.options.prevent_breakouts {
@@ -516,7 +687,6 @@ impl Utf8XmlWriter {
             if let Some(before) = slice.get(..rel) {
                 self.buf.extend_from_slice(before);
             }
-            // Split "]]>" safely across two adjacent CDATA sections.
             self.buf.extend_from_slice(b"]]]]><![CDATA[>");
             cursor = cursor.saturating_add(rel).saturating_add(3);
         }
@@ -527,12 +697,10 @@ impl Utf8XmlWriter {
     /// Writes a comment (`<!--...-->`), rejecting `--` anywhere and trailing `-`.
     pub fn write_comment(&mut self, text: &str) -> Result<(), XmlProcessingError> {
         self.close_open_start_tag()?;
-        for ch in text.chars() {
-            if !self.is_valid_raw_char(ch) {
-                return Err(XmlProcessingError::new(
-                    XmlProcessingFailureKind::IllegalCharacter,
-                ));
-            }
+        if !validate_raw_xml_str(text, self.options.version) {
+            return Err(XmlProcessingError::new(
+                XmlProcessingFailureKind::IllegalCharacter,
+            ));
         }
         let bytes = text.as_bytes();
         if memmem::find(bytes, b"--").is_some() || bytes.ends_with(b"-") {
@@ -560,18 +728,17 @@ impl Utf8XmlWriter {
             ));
         }
         if self.options.validate_names
-            && (!is_ncname(target, self.options.edition) || target.eq_ignore_ascii_case("xml"))
+            && ((!is_ascii_ncname(target) && !is_ncname(target, self.options.edition))
+                || target.eq_ignore_ascii_case("xml"))
         {
             return Err(XmlProcessingError::new(
                 XmlProcessingFailureKind::MalformedXml,
             ));
         }
-        for ch in data.chars() {
-            if !self.is_valid_raw_char(ch) {
-                return Err(XmlProcessingError::new(
-                    XmlProcessingFailureKind::IllegalCharacter,
-                ));
-            }
+        if !validate_raw_xml_str(data, self.options.version) {
+            return Err(XmlProcessingError::new(
+                XmlProcessingFailureKind::IllegalCharacter,
+            ));
         }
         if memmem::find(data.as_bytes(), b"?>").is_some() {
             return Err(XmlProcessingError::new(
@@ -581,7 +748,7 @@ impl Utf8XmlWriter {
         self.buf.extend_from_slice(b"<?");
         self.buf.extend_from_slice(target.as_bytes());
         if !data.is_empty() {
-            self.buf.extend_from_slice(b" ");
+            self.buf.push(b' ');
             self.buf.extend_from_slice(data.as_bytes());
         }
         self.buf.extend_from_slice(b"?>");
@@ -589,32 +756,33 @@ impl Utf8XmlWriter {
     }
 
     /// Closes the current element, emitting `/>` if empty or `</name>` otherwise.
+    #[inline]
     pub fn write_end_element(&mut self) -> Result<(), XmlProcessingError> {
-        let Some(elem) = self.stack.last() else {
+        let Some(elem) = self.stack.last().copied() else {
             return Err(XmlProcessingError::new(
                 XmlProcessingFailureKind::MalformedXml,
             ));
         };
-        let depth = elem.depth;
+        let depth = elem.depth as usize;
         if self.in_start_tag {
-            self.validate_pending_expanded_attrs()?;
+            if self.current_had_prefixed_attr {
+                self.validate_pending_expanded_attrs()?;
+            }
             self.buf.extend_from_slice(b"/>");
             self.in_start_tag = false;
             self.clear_current_attr_state();
             let _ = self.stack.pop();
+            self.elem_names.scrub_truncate(elem.offset as usize);
         } else {
-            let Some(closed) = self.stack.pop() else {
-                return Err(XmlProcessingError::new(
-                    XmlProcessingFailureKind::MalformedXml,
-                ));
-            };
+            let _ = self.stack.pop();
+            let start = elem.offset as usize;
+            let end = start.saturating_add(elem.total_len as usize);
             self.buf.extend_from_slice(b"</");
-            if let Some(p) = closed.prefix {
-                self.buf.extend_from_slice(p.as_bytes());
-                self.buf.extend_from_slice(b":");
+            if let Some(name_bytes) = self.elem_names.as_slice().get(start..end) {
+                self.buf.extend_from_slice(name_bytes);
             }
-            self.buf.extend_from_slice(closed.local_name.as_bytes());
-            self.buf.extend_from_slice(b">");
+            self.buf.push(b'>');
+            self.elem_names.scrub_truncate(start);
         }
 
         while let Some(last) = self.ns_bindings.last() {
@@ -627,6 +795,7 @@ impl Utf8XmlWriter {
         if self.stack.is_empty() {
             self.root_closed = true;
         }
+        let _ = elem.prefix_len;
         Ok(())
     }
 
@@ -646,12 +815,7 @@ impl Utf8XmlWriter {
     #[allow(clippy::disallowed_methods)]
     pub fn scrub_reset(&mut self) {
         self.buf.scrub_clear();
-        for elem in &mut self.stack {
-            if let Some(ref mut p) = elem.prefix {
-                p.zeroize();
-            }
-            elem.local_name.zeroize();
-        }
+        self.elem_names.scrub_clear();
         self.stack.clear();
         for binding in &mut self.ns_bindings {
             if let Some(ref mut p) = binding.prefix {
@@ -667,48 +831,66 @@ impl Utf8XmlWriter {
         self.root_closed = false;
     }
 
+    #[inline]
     fn close_open_start_tag(&mut self) -> Result<(), XmlProcessingError> {
         if self.in_start_tag {
-            self.validate_pending_expanded_attrs()?;
-            self.buf.extend_from_slice(b">");
+            if self.current_had_prefixed_attr {
+                self.validate_pending_expanded_attrs()?;
+            }
+            self.buf.push(b'>');
             self.in_start_tag = false;
             self.clear_current_attr_state();
         }
         Ok(())
     }
 
-    #[allow(clippy::disallowed_methods)]
+    #[inline]
     fn clear_current_attr_state(&mut self) {
-        for attr in &mut self.current_attrs {
-            if let Some(ref mut p) = attr.prefix {
-                p.zeroize();
-            }
-            attr.local_name.zeroize();
+        if !self.attr_names.is_empty() {
+            self.attr_names.scrub_clear();
         }
+        #[allow(clippy::disallowed_methods)]
         self.current_attrs.clear();
-        self.current_raw_names.clear();
+        self.current_ordinary_attr_count = 0;
+        self.current_had_prefixed_attr = false;
     }
 
+    #[cold]
     fn validate_pending_expanded_attrs(&self) -> Result<(), XmlProcessingError> {
-        if self.current_attrs.is_empty() {
-            return Ok(());
-        }
-        let mut seen: HashSet<(Option<&str>, &str)> =
-            HashSet::with_capacity(self.current_attrs.len());
+        let base = self.attr_names.as_slice();
+        let mut seen: DedupSet<(Option<&str>, &[u8])> =
+            new_dedup_set(self.current_ordinary_attr_count);
         for attr in &self.current_attrs {
-            let ns_uri = match attr.prefix.as_deref() {
-                None => None,
-                Some("xml") => Some(XML_NS_URI),
-                Some(p) => match self.lookup_ns(Some(p)) {
-                    Some("") | None => {
-                        return Err(XmlProcessingError::new(
-                            XmlProcessingFailureKind::MalformedXml,
-                        ));
+            if attr.is_ns_decl {
+                continue;
+            }
+            let s = attr.offset as usize;
+            let e = s.saturating_add(attr.total_len as usize);
+            let qname = base.get(s..e).unwrap_or(&[]);
+            let (ns_uri, local_bytes) = if attr.prefix_len == 0 {
+                (None, qname)
+            } else {
+                let p_end = attr.prefix_len as usize;
+                let prefix_str = qname
+                    .get(..p_end)
+                    .and_then(|b| std::str::from_utf8(b).ok())
+                    .unwrap_or("");
+                let local = qname.get(p_end.saturating_add(1)..).unwrap_or(&[]);
+                let ns = if prefix_str == "xml" {
+                    Some(XML_NS_URI)
+                } else {
+                    match self.lookup_ns(Some(prefix_str)) {
+                        Some("") | None => {
+                            return Err(XmlProcessingError::new(
+                                XmlProcessingFailureKind::MalformedXml,
+                            ));
+                        }
+                        Some(uri) => Some(uri),
                     }
-                    Some(uri) => Some(uri),
-                },
+                };
+                (ns, local)
             };
-            if !seen.insert((ns_uri, attr.local_name.as_str())) {
+            if !seen.insert((ns_uri, local_bytes)) {
                 return Err(XmlProcessingError::new(
                     XmlProcessingFailureKind::DuplicateAttribute,
                 ));
@@ -717,108 +899,13 @@ impl Utf8XmlWriter {
         Ok(())
     }
 
+    #[inline]
     fn lookup_ns(&self, prefix: Option<&str>) -> Option<&str> {
         self.ns_bindings
             .iter()
             .rev()
             .find(|b| b.prefix.as_deref() == prefix)
             .map(|b| b.uri.as_str())
-    }
-
-    fn is_valid_raw_char(&self, ch: char) -> bool {
-        match self.options.version {
-            XmlVersion::Xml10 => is_valid_xml_10_char(ch),
-            XmlVersion::Xml11 => is_valid_xml_11_raw_char(ch),
-        }
-    }
-
-    fn write_escaped_attr_value(&mut self, value: &str) -> Result<(), XmlProcessingError> {
-        let mut utf8 = [0u8; 4];
-        for ch in value.chars() {
-            match self.options.version {
-                XmlVersion::Xml10 => {
-                    if !is_valid_xml_10_char(ch) {
-                        return Err(XmlProcessingError::new(
-                            XmlProcessingFailureKind::IllegalCharacter,
-                        ));
-                    }
-                }
-                XmlVersion::Xml11 => {
-                    if !is_valid_xml_11_char_ref(ch) {
-                        return Err(XmlProcessingError::new(
-                            XmlProcessingFailureKind::IllegalCharacter,
-                        ));
-                    }
-                }
-            }
-            match ch {
-                '&' => self.buf.extend_from_slice(b"&amp;"),
-                '<' => self.buf.extend_from_slice(b"&lt;"),
-                '>' => self.buf.extend_from_slice(b"&gt;"),
-                '"' => self.buf.extend_from_slice(b"&quot;"),
-                '\t' => self.buf.extend_from_slice(b"&#x9;"),
-                '\n' => self.buf.extend_from_slice(b"&#xA;"),
-                '\r' => self.buf.extend_from_slice(b"&#xD;"),
-                '\u{0085}' if self.options.version == XmlVersion::Xml11 => {
-                    self.buf.extend_from_slice(b"&#x85;");
-                }
-                '\u{2028}' if self.options.version == XmlVersion::Xml11 => {
-                    self.buf.extend_from_slice(b"&#x2028;");
-                }
-                _ if self.options.version == XmlVersion::Xml11 && !is_valid_xml_11_raw_char(ch) => {
-                    let esc = format!("&#x{:X};", ch as u32);
-                    self.buf.extend_from_slice(esc.as_bytes());
-                }
-                _ => {
-                    let encoded = ch.encode_utf8(&mut utf8);
-                    self.buf.extend_from_slice(encoded.as_bytes());
-                }
-            }
-        }
-        utf8.zeroize();
-        Ok(())
-    }
-
-    fn write_escaped_text_char(&mut self, ch: char) -> Result<(), XmlProcessingError> {
-        let mut utf8 = [0u8; 4];
-        match self.options.version {
-            XmlVersion::Xml10 => {
-                if !is_valid_xml_10_char(ch) {
-                    return Err(XmlProcessingError::new(
-                        XmlProcessingFailureKind::IllegalCharacter,
-                    ));
-                }
-            }
-            XmlVersion::Xml11 => {
-                if !is_valid_xml_11_char_ref(ch) {
-                    return Err(XmlProcessingError::new(
-                        XmlProcessingFailureKind::IllegalCharacter,
-                    ));
-                }
-            }
-        }
-        match ch {
-            '&' => self.buf.extend_from_slice(b"&amp;"),
-            '<' => self.buf.extend_from_slice(b"&lt;"),
-            '>' => self.buf.extend_from_slice(b"&gt;"),
-            '\r' => self.buf.extend_from_slice(b"&#xD;"),
-            '\u{0085}' if self.options.version == XmlVersion::Xml11 => {
-                self.buf.extend_from_slice(b"&#x85;");
-            }
-            '\u{2028}' if self.options.version == XmlVersion::Xml11 => {
-                self.buf.extend_from_slice(b"&#x2028;");
-            }
-            _ if self.options.version == XmlVersion::Xml11 && !is_valid_xml_11_raw_char(ch) => {
-                let esc = format!("&#x{:X};", ch as u32);
-                self.buf.extend_from_slice(esc.as_bytes());
-            }
-            _ => {
-                let encoded = ch.encode_utf8(&mut utf8);
-                self.buf.extend_from_slice(encoded.as_bytes());
-            }
-        }
-        utf8.zeroize();
-        Ok(())
     }
 }
 

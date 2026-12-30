@@ -221,6 +221,23 @@ impl XmlPublicKey {
         }
     }
 
+    /// Encodes this public key as canonical ASN.1 DER `SubjectPublicKeyInfo` (`SPKI`).
+    pub fn to_spki_der(&self) -> Result<Vec<u8>, XmlSecurityError> {
+        match self {
+            Self::Rsa { rsa_pubkey_der, .. } => {
+                crate::key_info::encode_rsa_spki_from_pkcs1(rsa_pubkey_der)
+            }
+            Self::Ecdsa {
+                curve,
+                uncompressed_point,
+            } => crate::key_info::encode_ec_spki(*curve, uncompressed_point),
+            Self::MlDsa {
+                variant,
+                raw_public_key,
+            } => crate::key_info::encode_mldsa_spki(*variant, raw_public_key),
+        }
+    }
+
     /// Verifies `signature` over `message` using `algorithm`, enforcing minimum RSA key size
     /// and curve compatibility.
     pub fn verify_signature(
@@ -377,6 +394,15 @@ fn rsa_modulus_bits_from_pkcs1(pkcs1_der: &[u8]) -> Result<usize, XmlSecurityErr
     Ok(total_bits)
 }
 
+/// Parsed `<ds:X509IssuerSerial>` identifier (`<ds:X509IssuerName>` + `<ds:X509SerialNumber>`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct XmlX509IssuerSerial {
+    /// RFC 4514 Issuer Distinguished Name string.
+    pub issuer_name: String,
+    /// Decimal (or `0x`-hex) certificate serial number string.
+    pub serial_number: String,
+}
+
 /// Extracted `<ds:KeyInfo>` metadata (never auto-trusted without an [`XmlTrustPolicy`]).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct XmlKeyInfo {
@@ -384,6 +410,26 @@ pub struct XmlKeyInfo {
     pub x509_certificates_der: Vec<Vec<u8>>,
     /// Optional `<ds:KeyName>` value.
     pub key_name: Option<String>,
+    /// Optional raw Subject Key Identifier bytes decoded from `<ds:X509SKI>`.
+    pub x509_ski: Option<Vec<u8>>,
+    /// Optional parsed `<ds:X509IssuerSerial>`.
+    pub x509_issuer_serial: Option<XmlX509IssuerSerial>,
+    /// Optional `<ds:X509SubjectName>` value.
+    pub x509_subject_name: Option<String>,
+    /// Optional ASN.1 DER `SubjectPublicKeyInfo` decoded from `<ds:KeyValue>` (`RSAKeyValue`,
+    /// `dsig11:ECKeyValue`, or `dsig11:DEREncodedKeyValue`).
+    pub key_value_spki_der: Option<Vec<u8>>,
+}
+
+impl XmlKeyInfo {
+    /// Creates an [`XmlKeyInfo`] carrying only DER-encoded X.509 certificates.
+    #[must_use]
+    pub fn from_certificates(x509_certificates_der: Vec<Vec<u8>>) -> Self {
+        Self {
+            x509_certificates_der,
+            ..Self::default()
+        }
+    }
 }
 
 /// Caller-supplied fail-closed trust policy mapping `<ds:KeyInfo>` to trusted verification keys.
@@ -444,9 +490,39 @@ impl XmlTrustPolicy for PinnedCertificateTrustPolicy {
         key_info: &XmlKeyInfo,
     ) -> Result<Vec<XmlPublicKey>, XmlSecurityError> {
         let mut matched = Vec::new();
-        for cert in &key_info.x509_certificates_der {
-            if self.trusted_certs_der.iter().any(|p| p == cert) {
-                matched.push(XmlPublicKey::from_x509_der(cert)?);
+        if !key_info.x509_certificates_der.is_empty() {
+            for cert in &key_info.x509_certificates_der {
+                if self
+                    .trusted_certs_der
+                    .iter()
+                    .any(|p| crate::crl::ct_eq(p.as_slice(), cert.as_slice()))
+                {
+                    if !crate::key_info::XmlKeyInfoMatcher::matches_key_info_against_cert_der(
+                        key_info,
+                        cert,
+                        crate::key_info::XmlKeyInfoMatchMode::PublicKey,
+                    )? {
+                        return Err(XmlSecurityError::new(
+                            XmlSecurityFailureKind::AuthenticationFailed,
+                            "CXML_KEYINFO_CONFLICTING_KEYS",
+                        ));
+                    }
+                    matched.push(XmlPublicKey::from_x509_der(cert)?);
+                }
+            }
+        } else if key_info.x509_ski.is_some()
+            || key_info.x509_issuer_serial.is_some()
+            || key_info.x509_subject_name.is_some()
+            || key_info.key_value_spki_der.is_some()
+        {
+            for pinned in &self.trusted_certs_der {
+                if crate::key_info::XmlKeyInfoMatcher::matches_key_info_against_cert_der(
+                    key_info,
+                    pinned,
+                    crate::key_info::XmlKeyInfoMatchMode::PublicKey,
+                )? {
+                    matched.push(XmlPublicKey::from_x509_der(pinned)?);
+                }
             }
         }
         if matched.is_empty() {

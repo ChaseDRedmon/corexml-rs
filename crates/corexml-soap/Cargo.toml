@@ -5,18 +5,25 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Bounded, zero-unsafe SOAP 1.2 (and opt-in SOAP 1.1/BSP 1.1) WS-Security, WS-Addressing 1.0, WS-Trust 1.3/1.4, and Tower middleware"
+description = "Bounded, zero-unsafe SOAP 1.2 (and opt-in SOAP 1.1/BSP 1.1) WS-Security, WS-Addressing 1.0, WS-Trust 1.3/1.4, streaming MTOM type-state Tower pipeline, and WsaActionRouter"
 readme = "../../README.md"
 keywords = ["xml", "soap", "ws-security", "ws-trust", "tower"]
 categories = ["network-programming", "cryptography"]
 
 [package.metadata.docs.rs]
+all-features = false
 rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
 default = []
-fips = ["corexml-crypto/fips", "corexml-saml2/fips", "aws-lc-rs/fips"]
+fips = [
+    "corexml-crypto/fips",
+    "corexml-saml2/fips",
+    "corexml-http/fips",
+    "aws-lc-rs/fips",
+]
 post-quantum = ["corexml-crypto/post-quantum", "corexml-saml2/post-quantum"]
+test-utils = []
 
 [dependencies]
 aws-lc-rs = { workspace = true, features = ["aws-lc-sys"] }
@@ -26,7 +33,7 @@ corexml-c14n = { workspace = true }
 corexml-core = { workspace = true }
 corexml-crypto = { workspace = true }
 corexml-dom = { workspace = true }
-corexml-http = { workspace = true, default-features = false }
+corexml-http = { workspace = true, default-features = false, features = ["streaming-mtom"] }
 corexml-saml2 = { workspace = true }
 http = { workspace = true }
 http-body = { workspace = true }
@@ -34,6 +41,9 @@ http-body-util = { workspace = true }
 thiserror = { workspace = true }
 tower-layer = { workspace = true }
 tower-service = { workspace = true }
+tracing = { workspace = true }
+url = { workspace = true }
+uuid = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]

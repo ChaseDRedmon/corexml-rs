@@ -611,6 +611,86 @@ fn sign_core(
     Ok(to_scrubbed(current_doc))
 }
 
+/// Appends a chained `<xades141:ArchiveTimeStamp>` onto an existing signed XAdES `B-LT` or
+/// `B-LTA` XML document, covering the signed data object(s), `SignedProperties`, `SignedInfo`,
+/// `SignatureValue`, optional `KeyInfo`, and ALL preceding children of
+/// `<xades:UnsignedSignatureProperties>` (including any earlier `ArchiveTimeStamp`s).
+#[allow(clippy::too_many_arguments)]
+pub fn append_archive_timestamp(
+    signed_xml_utf8: &[u8],
+    packaging: XadesPackaging,
+    detached: &[XadesDetachedResource],
+    digest_alg: XmlDigestAlgorithm,
+    c14n_alg: XmlCanonicalizationAlgorithm,
+    timestamp_provider: &dyn crate::models::XadesTimestampProvider,
+    requested_time_unix: i64,
+    limits: &XadesLimits,
+) -> Result<ScrubbedBuf, XmlSecurityError> {
+    limits.validate()?;
+    if !is_allowed_c14n(c14n_alg) {
+        return Err(XmlSecurityError::new(
+            XmlSecurityFailureKind::UnsupportedAlgorithm,
+            "CXML_XADES_UNSUPPORTED_C14N",
+        ));
+    }
+    if packaging == XadesPackaging::Detached {
+        validate_detached_resources(detached, limits)?;
+    }
+    let work_limits = ensure_limit(limits, signed_xml_utf8.len().saturating_add(256 * 1024));
+    let doc = parse_xades_xml(signed_xml_utf8, &work_limits)?;
+    let sig_elem = find_sig_element(&doc, packaging).ok_or_else(|| {
+        XmlSecurityError::new(
+            XmlSecurityFailureKind::TargetNotFound,
+            "CXML_XADES_SIGNATURE_NOT_FOUND",
+        )
+    })?;
+    let enveloping_obj_id = if packaging == XadesPackaging::Enveloping {
+        let si_elem = sig_elem
+            .first_child_element("SignedInfo", XMLDSIG_NS_URI)
+            .ok_or_else(|| {
+                XmlSecurityError::new(
+                    XmlSecurityFailureKind::TargetNotFound,
+                    "CXML_XADES_MISSING_SIGNED_INFO",
+                )
+            })?;
+        si_elem
+            .child_elements()
+            .filter(|e| e.local_name() == "Reference" && e.namespace_uri() == XMLDSIG_NS_URI)
+            .find(|r| r.attribute("Type", "") != Some(SIGNED_PROPERTIES_REFERENCE_TYPE))
+            .and_then(|r| r.attribute("URI", ""))
+            .and_then(|u| u.strip_prefix('#'))
+            .map(str::to_owned)
+    } else {
+        None
+    };
+
+    let ats_imprint = compute_archive_timestamp_imprint(
+        &doc,
+        sig_elem,
+        packaging,
+        digest_alg,
+        c14n_alg,
+        enveloping_obj_id.as_deref(),
+        detached,
+        None,
+        &work_limits,
+    )?;
+    let req = XadesTimestampRequest {
+        message_imprint: ats_imprint,
+        digest_algorithm: digest_alg,
+        requested_time_unix,
+    };
+    let ats_token_der = block_on_future(timestamp_provider.request_timestamp(&req))?;
+    let _ = parse_timestamp_token(&ats_token_der, limits)?;
+    let ats_xml = format!(
+        r#"<xades141:ArchiveTimeStamp xmlns:xades141="{XADES_141_NS_URI}"><ds:CanonicalizationMethod Algorithm="{}"/><xades:EncapsulatedTimeStamp>{}</xades:EncapsulatedTimeStamp></xades141:ArchiveTimeStamp>"#,
+        c14n_uri(c14n_alg),
+        BASE64_STD.encode(&ats_token_der),
+    );
+    let updated = insert_unsigned_property(signed_xml_utf8, &ats_xml)?;
+    Ok(to_scrubbed(updated))
+}
+
 /// Computes the exact ETSI EN 319 132-1 §5.5.2.2 ArchiveTimeStamp message imprint:
 /// data object(s) -> `SignedProperties` -> `SignedInfo` -> `SignatureValue` -> optional `KeyInfo`
 /// -> preceding children of `UnsignedSignatureProperties`.

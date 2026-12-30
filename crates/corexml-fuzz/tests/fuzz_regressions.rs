@@ -46,6 +46,19 @@ const SEEDS: &[&[u8]] = &[
     b"2024-02-29T24:00:00.000Z",
     b"-P1Y2M3DT4H5M6.5S",
     b"<a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a>",
+    // Curated synthetic non-W3C seeds for M22-M24 hardened parsers & verticals:
+    b"<grammar xmlns=\"http://relaxng.org/ns/structure/1.0\"><start><element name=\"r\"><text/></element></start></grammar>",
+    b"start = element r { attribute id { xsd:ID }?, text }",
+    b"<rules xmlns=\"http://purl.oclc.org/dsdl/nvdl/ns/structure/1.0\"><namespace ns=\"urn:x\"><validate schema=\"s.rng\"/></namespace></rules>",
+    b"<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script><use id=\"a\" href=\"#b\"/><use id=\"b\" href=\"#a\"/><a href=\"javascript:alert(1)\"><rect width=\"10\" height=\"10\"/></a></svg>",
+    b"<samlp:Response xmlns:samlp=\"urn:oasis:names:tc:SAML:2.0:protocol\" ID=\"r1\" Version=\"2.0\" IssueInstant=\"2026-01-01T00:00:00Z\"/>",
+    b"<definitions xmlns=\"http://schemas.xmlsoap.org/wsdl/\" targetNamespace=\"urn:svc\"/>",
+    b"<gpx xmlns=\"http://www.topografix.com/GPX/1/1\" version=\"1.1\" creator=\"t\"><wpt lat=\"95.0\" lon=\"200.0\"/></gpx>",
+    b"<kml xmlns=\"http://www.opengis.net/kml/2.2\"><Document><NetworkLink><Link><href>https://evil.invalid/x.kml</href></Link></NetworkLink></Document></kml>",
+    b"<gml:FeatureCollection xmlns:gml=\"http://www.opengis.net/gml/3.2\"><gml:posList srsDimension=\"2\">1 2 3</gml:posList></gml:FeatureCollection>",
+    b"<tt xmlns=\"http://www.w3.org/ns/ttml\" xmlns:ttp=\"http://www.w3.org/ns/ttml#parameter\" ttp:timeBase=\"media\" ttp:frameRateMultiplier=\"1000 1001\"><body begin=\"1s\"><div begin=\"2s\"><p begin=\"0s\" end=\"5s\" dur=\"2s\"><span>Hi</span></p></div></body></tt>",
+    b"<xbrli:xbrl xmlns:xbrli=\"http://www.xbrl.org/2003/instance\"><xbrli:context id=\"C1\"><xbrli:entity><xbrli:identifier scheme=\"urn:x\">1</xbrli:identifier></xbrli:entity><xbrli:period><xbrli:instant>2026-02-30</xbrli:instant></xbrli:period></xbrli:context></xbrli:xbrl>",
+    b"<BusinessMessage xmlns=\"urn:iso:std:iso:20022:tech:xsd:business\"><AppHdr xmlns=\"urn:iso:std:iso:20022:tech:xsd:head.001.001.03\"><BizMsgIdr>M1</BizMsgIdr><MsgDefIdr>pacs.008.001.10</MsgDefIdr><CreDt>2026-03-15T10:30:00Z</CreDt></AppHdr><Document xmlns=\"urn:iso:std:iso:20022:tech:xsd:pain.001.001.11\"><CstmrCdtTrfInitn/></Document></BusinessMessage>",
 ];
 
 fn xorshift64(state: &mut u64) -> u64 {
@@ -93,27 +106,39 @@ fn mutate(seed: &[u8], rng: &mut u64, other: &[u8]) -> Vec<u8> {
 
 #[test]
 fn seed_corpus_and_deterministic_mutations_never_panic_or_violate_c14n() {
+    let run_all_28 = |data: &[u8]| {
+        fuzz_utf8_reader(data);
+        fuzz_utf8_writer(data);
+        fuzz_dom_arena(data);
+        assert!(fuzz_c14n_idempotency(data));
+        fuzz_xmldsig_xsw(data);
+        fuzz_scalar_and_retry(data);
+        fuzz_xpath_eval(data);
+        fuzz_catalog_parse(data);
+        fuzz_xsd_compile_and_validate(data);
+        fuzz_serde_bridge(data);
+        fuzz_xml_json_transcode(data);
+        fuzz_schematron_compile_and_validate(data);
+        fuzz_xpath2_eval(data);
+        fuzz_relaxng_and_nvdl(data);
+        fuzz_dtd_infoset(data);
+        fuzz_xmlenc_decrypt(data);
+        fuzz_crypto_legacy_and_xades(data);
+        fuzz_saml2_protocol_redirect_metadata(data);
+        fuzz_as4_rm_wsdl(data);
+        fuzz_http_axum_soap(data);
+        fuzz_zip_asic_compression(data);
+        fuzz_trivia_linking_svg(data);
+        fuzz_finance_xbrl(data);
+        fuzz_gov_tax_codelists(data);
+        fuzz_epub_publishing(data);
+        fuzz_s1000d_manufacturing(data);
+        fuzz_geospatial(data);
+        fuzz_media_buildtools_localization(data);
+    };
+
     for seed in SEEDS {
-        fuzz_utf8_reader(seed);
-        fuzz_utf8_writer(seed);
-        fuzz_dom_arena(seed);
-        assert!(fuzz_c14n_idempotency(seed));
-        fuzz_xmldsig_xsw(seed);
-        fuzz_scalar_and_retry(seed);
-        fuzz_xpath_eval(seed);
-        fuzz_catalog_parse(seed);
-        fuzz_xsd_compile_and_validate(seed);
-        fuzz_serde_bridge(seed);
-        fuzz_xml_json_transcode(seed);
-        fuzz_schematron_compile_and_validate(seed);
-        fuzz_xpath2_eval(seed);
-        fuzz_crypto_legacy_and_xades(seed);
-        fuzz_saml2_protocol_redirect_metadata(seed);
-        fuzz_gov_tax_codelists(seed);
-        fuzz_epub_publishing(seed);
-        fuzz_s1000d_manufacturing(seed);
-        fuzz_geospatial(seed);
-        fuzz_media_buildtools_localization(seed);
+        run_all_28(seed);
     }
 
     let mut rng = 0xC0DE_FEED_5EED_2026u64;
@@ -125,26 +150,7 @@ fn seed_corpus_and_deterministic_mutations_never_panic_or_violate_c14n() {
             .copied()
             .unwrap_or(b"");
         let mutated = mutate(s1, &mut rng, s2);
-        fuzz_utf8_reader(&mutated);
-        fuzz_utf8_writer(&mutated);
-        fuzz_dom_arena(&mutated);
-        assert!(fuzz_c14n_idempotency(&mutated));
-        fuzz_xmldsig_xsw(&mutated);
-        fuzz_scalar_and_retry(&mutated);
-        fuzz_xpath_eval(&mutated);
-        fuzz_catalog_parse(&mutated);
-        fuzz_xsd_compile_and_validate(&mutated);
-        fuzz_serde_bridge(&mutated);
-        fuzz_xml_json_transcode(&mutated);
-        fuzz_schematron_compile_and_validate(&mutated);
-        fuzz_xpath2_eval(&mutated);
-        fuzz_crypto_legacy_and_xades(&mutated);
-        fuzz_saml2_protocol_redirect_metadata(&mutated);
-        fuzz_gov_tax_codelists(&mutated);
-        fuzz_epub_publishing(&mutated);
-        fuzz_s1000d_manufacturing(&mutated);
-        fuzz_geospatial(&mutated);
-        fuzz_media_buildtools_localization(&mutated);
+        run_all_28(&mutated);
     }
     for cat in [
         br#"<catalog xmlns="urn:oasis:names:tc:entity:xmlns:xml:catalog"><uri name="u" uri="a.xsd"/></catalog>"#.as_slice(),

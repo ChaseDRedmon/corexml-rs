@@ -133,6 +133,10 @@ pub(crate) enum Expr2 {
         expr: Box<Expr2>,
         ty: SequenceType2,
     },
+    TreatAs {
+        expr: Box<Expr2>,
+        ty: SequenceType2,
+    },
     CastAs {
         expr: Box<Expr2>,
         target_local: String,

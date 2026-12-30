@@ -9,7 +9,10 @@ pub mod view;
 pub mod xml_id;
 
 pub use document::{DEFAULT_MAX_ROWS, XmlDocument, XmlDocumentOptions};
-pub use node::{XmlAttributeNode, XmlChildNode, XmlElementNode, XmlNamespaceDeclNode};
+pub use node::{
+    XmlAttributeNode, XmlChildNode, XmlDeclarationNode, XmlDocumentChild, XmlDocumentNode,
+    XmlElementNode, XmlNamespaceDeclNode,
+};
 pub use view::{
     AttributeIter, DescendantIter, DocumentNodeIter, ElementIter, NamespaceDeclIter, NodeIter,
     XmlAttributeView, XmlDomNodeKind, XmlElementView, XmlNamespaceDeclView, XmlNodeView,

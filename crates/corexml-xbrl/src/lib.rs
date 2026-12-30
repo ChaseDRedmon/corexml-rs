@@ -29,7 +29,8 @@ pub use error::{
 };
 pub use formula::{
     XbrlAssertionKind, XbrlFormulaAssertion, XbrlFormulaEvaluator, XbrlFormulaResult,
-    XbrlTableBreakdown, XbrlTableDefinition, XbrlTableNode, extract_table_linkbases,
+    XbrlTableBreakdown, XbrlTableCell, XbrlTableDefinition, XbrlTableNode, XbrlTableRenderer,
+    XbrlTableResult, XbrlTableRuleNode, extract_table_linkbases,
 };
 pub use instance::{XbrlInstanceReader, write_xbrl_xml};
 pub use ixbrl::InlineXbrlExtractor;

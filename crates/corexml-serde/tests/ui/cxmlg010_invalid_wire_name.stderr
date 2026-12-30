@@ -1,0 +1,5 @@
+error: CXMLG010: invalid XML root wire name `1InvalidName` (must be a valid XML NCName)
+ --> tests/ui/cxmlg010_invalid_wire_name.rs:4:7
+  |
+4 | #[xml(root = "1InvalidName")]
+  |       ^^^^^^^^^^^^^^^^^^^^^

@@ -442,6 +442,7 @@ fn reader_options(edition: Xml10Edition, version: XmlVersion) -> Utf8XmlReaderOp
         max_document_bytes: MAX_INPUT_BYTES,
         max_char_ref_length: None,
         allow_dtd: false,
+        fragment_mode: false,
         zero_buffers_on_drop: true,
     }
 }

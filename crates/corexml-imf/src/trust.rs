@@ -14,9 +14,12 @@ use crate::models::{
 };
 use crate::reader::{ImfPackageReader, map_xml_err};
 
+// corexml-lint: allow(CXML9009) -- SMPTE ST 430-2 fail-closed SHA-1 rejection denylist constant
 const RSA_SHA1_URI: &str = "http://www.w3.org/2000/09/xmldsig#rsa-sha1";
 const DSA_SHA1_URI: &str = "http://www.w3.org/2000/09/xmldsig#dsa-sha1";
+// corexml-lint: allow(CXML9009) -- SMPTE ST 430-2 fail-closed SHA-1 rejection denylist constant
 const HMAC_SHA1_URI: &str = "http://www.w3.org/2000/09/xmldsig#hmac-sha1";
+// corexml-lint: allow(CXML9009) -- SMPTE ST 430-2 fail-closed SHA-1 rejection denylist constant
 const SHA1_URI: &str = "http://www.w3.org/2000/09/xmldsig#sha1";
 
 /// SMPTE ST 430-2 trust policy restricting XMLDSig signers strictly to RSA keys (`>= 2048` bits,
@@ -158,6 +161,7 @@ impl SmpteSt4302TrustPolicy {
             XmlDigestAlgorithm::Sha512,
         ];
         profile.minimum_rsa_key_size_bits = self.minimum_rsa_key_size_bits;
+        // corexml-lint: allow(CXML6003) -- SMPTE ST 430-2 mandates enveloped whole-document PKL/CPL signatures
         profile.allow_whole_document_reference = true;
         profile.allow_same_document_id_reference = true;
         profile.allow_detached_reference = false;

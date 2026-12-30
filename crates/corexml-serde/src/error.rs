@@ -34,6 +34,8 @@ pub enum XmlSerdeErrorKind {
     NonFiniteFloat,
     /// Unsupported Rust/serde shape for bounded XML encoding.
     UnsupportedShape,
+    /// Invalid `z:Id` / `z:Ref` object reference graph (duplicate ID, missing target, non-empty ref, or type mismatch).
+    ReferenceError,
     /// Custom error returned by `serde::Serialize` or `serde::Deserialize` implementations.
     Custom,
 }
@@ -54,6 +56,7 @@ pub struct XmlSerdeError {
 
 impl XmlSerdeError {
     /// Creates a new [`XmlSerdeError`].
+    #[cold]
     #[must_use]
     pub fn new(kind: XmlSerdeErrorKind, message: impl Into<String>) -> Self {
         Self {

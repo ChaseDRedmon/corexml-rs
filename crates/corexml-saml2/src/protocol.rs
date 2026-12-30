@@ -17,6 +17,7 @@ use crate::models::{
     Saml2StatusCode, Saml2Subject, Saml2SubjectConfirmation, Saml2SubjectConfirmationData,
     Saml2VerificationOptions, Saml2VerifiedAssertion, Saml2VerifiedResponse,
 };
+use crate::scanner::inspect_wire_safety;
 
 const XMLDSIG_NS_URI: &str = "http://www.w3.org/2000/09/xmldsig#";
 
@@ -370,6 +371,7 @@ pub fn verify_signed_assertion(
     options: &Saml2VerificationOptions,
 ) -> Result<Saml2VerifiedAssertion, Saml2Error> {
     options.limits.validate()?;
+    let _ = inspect_wire_safety(signed_xml, &options.limits)?;
     let mut profile = options.signature_profile.clone();
     profile.limits = options.limits.to_xml_security_limits();
     profile.id_attribute_rules = vec![XmlIdAttributeRule::SAML_ID];
@@ -393,14 +395,56 @@ pub fn verify_signed_assertion(
     })
 }
 
-/// Verifies a signed `<samlp:Response>` using anti-XSW `VerifiedXmlSelection`, parsing the
-/// returned response strictly from verified canonical bytes.
+/// Strictly verifies a signed `<saml:Assertion>` enforcing full XSW 1–8 structural slot
+/// constraints (`signature_count == 1`, `total_assertion_count == 1`, and signature directly on
+/// the assertion element) in addition to [`verify_signed_assertion`].
+pub fn verify_signed_assertion_strict(
+    signed_xml: &[u8],
+    trust_policy: &dyn XmlTrustPolicy,
+    options: &Saml2VerificationOptions,
+) -> Result<Saml2VerifiedAssertion, Saml2Error> {
+    options.limits.validate()?;
+    let inspection = inspect_wire_safety(signed_xml, &options.limits)?;
+    let valid_standalone = inspection.root_namespace_uri == SAML2_ASSERTION_NS_URI
+        && inspection.root_local_name == "Assertion"
+        && inspection.signature_count == 1
+        && inspection.root_has_direct_signature
+        && inspection.total_assertion_count == 1;
+    let valid_response_wrapped = inspection.root_namespace_uri == SAML2_PROTOCOL_NS_URI
+        && inspection.root_local_name == "Response"
+        && inspection.signature_count == 1
+        && inspection.direct_assertion_count == 1
+        && inspection.total_assertion_count == 1
+        && inspection.direct_assertion_has_direct_signature;
+    if !valid_standalone && !valid_response_wrapped {
+        return Err(Saml2Error::new(
+            Saml2FailureKind::SecurityViolation,
+            "CXML_SAML2_XSW_SLOT_VIOLATION",
+        ));
+    }
+    verify_signed_assertion(signed_xml, trust_policy, options)
+}
+
+/// Verifies a signed `<samlp:Response>` using anti-XSW `VerifiedXmlSelection` and structural
+/// slot checks, parsing the returned response strictly from verified canonical bytes.
 pub fn verify_signed_response(
     signed_xml: &[u8],
     trust_policy: &dyn XmlTrustPolicy,
     options: &Saml2VerificationOptions,
 ) -> Result<Saml2VerifiedResponse, Saml2Error> {
     options.limits.validate()?;
+    let inspection = inspect_wire_safety(signed_xml, &options.limits)?;
+    if inspection.root_namespace_uri != SAML2_PROTOCOL_NS_URI
+        || inspection.root_local_name != "Response"
+        || inspection.total_assertion_count != inspection.direct_assertion_count
+        || inspection.signature_count != 1
+        || !inspection.root_has_direct_signature
+    {
+        return Err(Saml2Error::new(
+            Saml2FailureKind::SecurityViolation,
+            "CXML_SAML2_XSW_SLOT_VIOLATION",
+        ));
+    }
     let mut profile = options.signature_profile.clone();
     profile.limits = options.limits.to_xml_security_limits();
     profile.id_attribute_rules = vec![XmlIdAttributeRule::SAML_ID];
@@ -965,19 +1009,7 @@ pub(crate) fn parse_strict_doc(
     utf8_xml: &[u8],
     limits: &Saml2Limits,
 ) -> Result<XmlDocument, Saml2Error> {
-    limits.validate()?;
-    if utf8_xml.is_empty() {
-        return Err(Saml2Error::new(
-            Saml2FailureKind::InvalidInput,
-            "CXML_SAML2_EMPTY_INPUT",
-        ));
-    }
-    if utf8_xml.len() > limits.max_xml_bytes {
-        return Err(Saml2Error::new(
-            Saml2FailureKind::LimitExceeded,
-            "CXML_SAML2_LIMIT_XML_BYTES",
-        ));
-    }
+    let _ = inspect_wire_safety(utf8_xml, limits)?;
     XmlDocument::parse(
         utf8_xml,
         XmlDocumentOptions {

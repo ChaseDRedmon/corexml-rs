@@ -1,6 +1,8 @@
 //! Strict XML encoding detection, `EncName` validation, and zero-replacement byte decoding
 //! matching CoreXml's `XmlEncoding`.
 
+#[cfg(feature = "legacy-encodings")]
+use zeroize::Zeroize;
 use zeroize::Zeroizing;
 
 use crate::buffer::ScrubbedString;
@@ -526,4 +528,336 @@ pub(crate) fn peek_declared_encoding_ascii(bytes: &[u8]) -> Option<&str> {
         }
     }
     None
+}
+
+/// Strictly decodes XML bytes into a [`ScrubbedString`] supporting built-in encodings plus
+/// opt-in WHATWG legacy single-byte and multi-byte charsets (`windows-125x`, `ISO-8859-*`,
+/// `Shift_JIS`, `EUC-JP`, `GB18030`, `Big5`, etc.) with zero `U+FFFD` replacement.
+///
+/// Always rejects BOM/declaration contradictions, `replacement` and `x-user-defined` labels,
+/// and any malformed byte sequences.
+#[cfg(feature = "legacy-encodings")]
+pub fn decode_xml_bytes_with_legacy(
+    bytes: &[u8],
+    max_bytes: usize,
+) -> Result<ScrubbedString, XmlProcessingError> {
+    if bytes.len() > max_bytes {
+        return Err(XmlProcessingError::new(
+            XmlProcessingFailureKind::MaxSizeExceeded,
+        ));
+    }
+
+    let detected = detect_encoding(bytes);
+    match detected {
+        XmlDetectedEncoding::Utf8 => decode_utf8_or_declared_with_legacy(bytes, false, max_bytes),
+        XmlDetectedEncoding::Utf8WithBom => {
+            let body = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).ok_or_else(|| {
+                XmlProcessingError::new(XmlProcessingFailureKind::InvalidEncoding)
+            })?;
+            if body.starts_with(&[0xEF, 0xBB, 0xBF]) {
+                return Err(XmlProcessingError::new(
+                    XmlProcessingFailureKind::InvalidEncoding,
+                ));
+            }
+            decode_utf8_or_declared_with_legacy(body, true, max_bytes)
+        }
+        XmlDetectedEncoding::Utf16LittleEndian
+        | XmlDetectedEncoding::Utf16LittleEndianWithBom
+        | XmlDetectedEncoding::Utf16BigEndian
+        | XmlDetectedEncoding::Utf16BigEndianWithBom
+        | XmlDetectedEncoding::Utf32LittleEndian
+        | XmlDetectedEncoding::Utf32LittleEndianWithBom
+        | XmlDetectedEncoding::Utf32BigEndian
+        | XmlDetectedEncoding::Utf32BigEndianWithBom => decode_xml_bytes(bytes, max_bytes),
+    }
+}
+
+/// Strictly decodes arbitrary text bytes using an explicit XML encoding name (`encoding="..."`)
+/// with zero `U+FFFD` replacement.
+///
+/// Supports built-in encodings (`UTF-8`, `US-ASCII`, `ISO-8859-1`, `UTF-16*`, `UTF-32*`) and
+/// WHATWG legacy encodings via `encoding_rs` while rejecting `replacement` and `x-user-defined`.
+#[cfg(feature = "legacy-encodings")]
+pub fn decode_text_with_encoding(
+    bytes: &[u8],
+    encoding_name: &str,
+    max_bytes: usize,
+) -> Result<ScrubbedString, XmlProcessingError> {
+    if bytes.len() > max_bytes {
+        return Err(XmlProcessingError::new(
+            XmlProcessingFailureKind::MaxSizeExceeded,
+        ));
+    }
+    if !is_valid_xml_enc_name(encoding_name) {
+        return Err(XmlProcessingError::new(
+            XmlProcessingFailureKind::InvalidEncoding,
+        ));
+    }
+
+    let mut lower = Zeroizing::new([0u8; MAX_ENCODING_NAME_LEN]);
+    let lower_slice = ascii_lowercase_into(encoding_name, &mut lower)
+        .ok_or_else(|| XmlProcessingError::new(XmlProcessingFailureKind::InvalidEncoding))?;
+    let lower_str = std::str::from_utf8(lower_slice)
+        .map_err(|_| XmlProcessingError::new(XmlProcessingFailureKind::InvalidEncoding))?;
+
+    match lower_str {
+        "utf-8" | "utf8" => {
+            let body = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+            decode_strict_utf8(body, max_bytes)
+        }
+        "us-ascii" | "ascii" => {
+            if !bytes.is_ascii() {
+                Err(XmlProcessingError::new(
+                    XmlProcessingFailureKind::InvalidEncoding,
+                ))
+            } else {
+                decode_strict_utf8(bytes, max_bytes)
+            }
+        }
+        "iso-8859-1" | "iso8859-1" | "iso_8859-1" | "latin1" | "l1" => {
+            decode_iso_8859_1(bytes, max_bytes)
+        }
+        "utf-16" | "utf16" => {
+            if let Some(body) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+                decode_utf16(body, true, max_bytes)
+            } else if let Some(body) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+                decode_utf16(body, false, max_bytes)
+            } else {
+                decode_utf16(bytes, true, max_bytes)
+            }
+        }
+        "utf-16le" | "utf16le" => {
+            let body = bytes.strip_prefix(&[0xFF, 0xFE]).unwrap_or(bytes);
+            decode_utf16(body, false, max_bytes)
+        }
+        "utf-16be" | "utf16be" => {
+            let body = bytes.strip_prefix(&[0xFE, 0xFF]).unwrap_or(bytes);
+            decode_utf16(body, true, max_bytes)
+        }
+        "utf-32" | "utf32" => {
+            if let Some(body) = bytes.strip_prefix(&[0x00, 0x00, 0xFE, 0xFF]) {
+                decode_utf32(body, true, max_bytes)
+            } else if let Some(body) = bytes.strip_prefix(&[0xFF, 0xFE, 0x00, 0x00]) {
+                decode_utf32(body, false, max_bytes)
+            } else {
+                decode_utf32(bytes, true, max_bytes)
+            }
+        }
+        "utf-32le" | "utf32le" => {
+            let body = bytes
+                .strip_prefix(&[0xFF, 0xFE, 0x00, 0x00])
+                .unwrap_or(bytes);
+            decode_utf32(body, false, max_bytes)
+        }
+        "utf-32be" | "utf32be" => {
+            let body = bytes
+                .strip_prefix(&[0x00, 0x00, 0xFE, 0xFF])
+                .unwrap_or(bytes);
+            decode_utf32(body, true, max_bytes)
+        }
+        _ => decode_legacy_single_or_multibyte(bytes, encoding_name, max_bytes),
+    }
+}
+
+#[cfg(feature = "legacy-encodings")]
+fn decode_utf8_or_declared_with_legacy(
+    body: &[u8],
+    has_utf8_bom: bool,
+    max_bytes: usize,
+) -> Result<ScrubbedString, XmlProcessingError> {
+    if let Some(declared) = peek_declared_encoding_ascii(body) {
+        let mut lower = Zeroizing::new([0u8; MAX_ENCODING_NAME_LEN]);
+        let lower_slice = ascii_lowercase_into(declared, &mut lower)
+            .ok_or_else(|| XmlProcessingError::new(XmlProcessingFailureKind::InvalidEncoding))?;
+        let lower_str = std::str::from_utf8(lower_slice)
+            .map_err(|_| XmlProcessingError::new(XmlProcessingFailureKind::InvalidEncoding))?;
+
+        return match lower_str {
+            "utf-8" | "utf8" => decode_strict_utf8(body, max_bytes),
+            "us-ascii" | "ascii" => {
+                if has_utf8_bom || !body.is_ascii() {
+                    Err(XmlProcessingError::new(
+                        XmlProcessingFailureKind::InvalidEncoding,
+                    ))
+                } else {
+                    decode_strict_utf8(body, max_bytes)
+                }
+            }
+            "iso-8859-1" | "iso8859-1" | "iso_8859-1" | "latin1" | "l1" => {
+                if has_utf8_bom {
+                    Err(XmlProcessingError::new(
+                        XmlProcessingFailureKind::InvalidEncoding,
+                    ))
+                } else {
+                    decode_iso_8859_1(body, max_bytes)
+                }
+            }
+            "utf-16" | "utf-16le" | "utf-16be" | "utf-32" | "utf-32le" | "utf-32be" => Err(
+                XmlProcessingError::new(XmlProcessingFailureKind::InvalidEncoding),
+            ),
+            _ => {
+                if has_utf8_bom || !is_valid_xml_enc_name(declared) {
+                    return Err(XmlProcessingError::new(
+                        XmlProcessingFailureKind::InvalidEncoding,
+                    ));
+                }
+                decode_legacy_single_or_multibyte(body, declared, max_bytes)
+            }
+        };
+    }
+
+    decode_strict_utf8(body, max_bytes)
+}
+
+#[cfg(feature = "legacy-encodings")]
+fn decode_legacy_single_or_multibyte(
+    body: &[u8],
+    declared: &str,
+    max_bytes: usize,
+) -> Result<ScrubbedString, XmlProcessingError> {
+    let Some(encoding) = encoding_rs::Encoding::for_label(declared.as_bytes()) else {
+        return Err(XmlProcessingError::with_static_message(
+            XmlProcessingFailureKind::InvalidEncoding,
+            UNSUPPORTED_ENCODING_MESSAGE,
+        ));
+    };
+    if encoding == encoding_rs::REPLACEMENT || encoding == encoding_rs::X_USER_DEFINED {
+        return Err(XmlProcessingError::new(
+            XmlProcessingFailureKind::InvalidEncoding,
+        ));
+    }
+
+    let Some(decoded) = encoding.decode_without_bom_handling_and_without_replacement(body) else {
+        return Err(XmlProcessingError::new(
+            XmlProcessingFailureKind::InvalidEncoding,
+        ));
+    };
+
+    if decoded.len() > max_bytes {
+        if let std::borrow::Cow::Owned(mut owned) = decoded {
+            owned.zeroize();
+        }
+        return Err(XmlProcessingError::new(
+            XmlProcessingFailureKind::MaxSizeExceeded,
+        ));
+    }
+
+    let mut out = ScrubbedString::with_capacity(decoded.len());
+    out.push_str(decoded.as_ref());
+    if let std::borrow::Cow::Owned(mut owned) = decoded {
+        owned.zeroize();
+    }
+    Ok(out)
+}
+
+#[cfg(all(test, feature = "legacy-encodings"))]
+mod legacy_tests {
+    use super::*;
+
+    #[test]
+    fn decodes_windows_1252_iso_8859_2_and_shift_jis_strictly() {
+        let mut win1252 = b"<?xml version=\"1.0\" encoding=\"windows-1252\"?><p>".to_vec();
+        win1252.push(0x80); // Euro sign in Windows-1252
+        win1252.extend_from_slice(b"</p>");
+        let decoded = decode_xml_bytes_with_legacy(&win1252, 4096);
+        assert!(decoded.is_ok(), "{decoded:?}");
+        if let Ok(s) = decoded {
+            assert!(s.as_str().contains("<p>€</p>"), "{}", s.as_str());
+        }
+
+        // Default decode_xml_bytes MUST remain fail-closed even with legacy-encodings enabled.
+        let default_err = decode_xml_bytes(&win1252, 4096);
+        assert_eq!(
+            default_err.err().map(|e| (e.kind, e.message)),
+            Some((
+                XmlProcessingFailureKind::InvalidEncoding,
+                UNSUPPORTED_ENCODING_MESSAGE
+            ))
+        );
+
+        let mut latin2 = b"<?xml version=\"1.0\" encoding=\"ISO-8859-2\"?><p>".to_vec();
+        latin2.push(0xA3); // Ł in ISO-8859-2
+        latin2.extend_from_slice(b"</p>");
+        let decoded_l2 = decode_xml_bytes_with_legacy(&latin2, 4096);
+        assert!(decoded_l2.is_ok(), "{decoded_l2:?}");
+        if let Ok(s) = decoded_l2 {
+            assert!(s.as_str().contains("<p>Ł</p>"), "{}", s.as_str());
+        }
+
+        let mut sjis = b"<?xml version=\"1.0\" encoding=\"Shift_JIS\"?><p>".to_vec();
+        sjis.extend_from_slice(&[0x82, 0xA0]); // あ in Shift_JIS
+        sjis.extend_from_slice(b"</p>");
+        let decoded_sjis = decode_xml_bytes_with_legacy(&sjis, 4096);
+        assert!(decoded_sjis.is_ok(), "{decoded_sjis:?}");
+        if let Ok(s) = decoded_sjis {
+            assert!(s.as_str().contains("<p>あ</p>"), "{}", s.as_str());
+        }
+    }
+
+    #[test]
+    fn rejects_malformed_legacy_bytes_bom_conflicts_banned_labels_and_overflow() {
+        // 0x81 is undefined in strict Windows-1252 -> wait: WHATWG maps 0x81 to U+0081 in windows-1252!
+        // Use Shift_JIS truncated lead byte 0x82 which is strictly invalid in encoding_rs.
+        let mut bad_sjis = b"<?xml version=\"1.0\" encoding=\"Shift_JIS\"?><p>".to_vec();
+        bad_sjis.push(0x82);
+        bad_sjis.extend_from_slice(b"</p>");
+        assert_eq!(
+            decode_xml_bytes_with_legacy(&bad_sjis, 4096)
+                .err()
+                .map(|e| e.kind),
+            Some(XmlProcessingFailureKind::InvalidEncoding)
+        );
+
+        // ISO-8859-7 has undefined byte 0xAE -> rejected without U+FFFD.
+        let mut bad_greek = b"<?xml version=\"1.0\" encoding=\"ISO-8859-7\"?><p>".to_vec();
+        bad_greek.push(0xAE);
+        bad_greek.extend_from_slice(b"</p>");
+        assert_eq!(
+            decode_xml_bytes_with_legacy(&bad_greek, 4096)
+                .err()
+                .map(|e| e.kind),
+            Some(XmlProcessingFailureKind::InvalidEncoding)
+        );
+
+        // UTF-8 BOM + windows-1252 declaration -> rejected.
+        let mut bom_conflict = vec![0xEF, 0xBB, 0xBF];
+        bom_conflict.extend_from_slice(b"<?xml version=\"1.0\" encoding=\"windows-1252\"?><a/>");
+        assert_eq!(
+            decode_xml_bytes_with_legacy(&bom_conflict, 4096)
+                .err()
+                .map(|e| e.kind),
+            Some(XmlProcessingFailureKind::InvalidEncoding)
+        );
+
+        // Banned WHATWG labels: replacement & x-user-defined.
+        let repl = b"<?xml version=\"1.0\" encoding=\"replacement\"?><a/>";
+        assert_eq!(
+            decode_xml_bytes_with_legacy(repl, 4096)
+                .err()
+                .map(|e| e.kind),
+            Some(XmlProcessingFailureKind::InvalidEncoding)
+        );
+        let user_def = b"<?xml version=\"1.0\" encoding=\"x-user-defined\"?><a/>";
+        assert_eq!(
+            decode_xml_bytes_with_legacy(user_def, 4096)
+                .err()
+                .map(|e| e.kind),
+            Some(XmlProcessingFailureKind::InvalidEncoding)
+        );
+
+        // Decoded expansion exceeding max_bytes (1 byte 0x80 -> 3 UTF-8 bytes €).
+        assert_eq!(
+            decode_text_with_encoding(&[0x80, 0x80], "windows-1252", 4)
+                .err()
+                .map(|e| e.kind),
+            Some(XmlProcessingFailureKind::MaxSizeExceeded)
+        );
+
+        // Valid decode_text_with_encoding.
+        let text = decode_text_with_encoding(&[0x80], "windows-1252", 16);
+        assert!(text.is_ok(), "{text:?}");
+        if let Ok(s) = text {
+            assert_eq!(s.as_str(), "€");
+        }
+    }
 }

@@ -277,7 +277,10 @@ impl XbrlFormulaEvaluator {
 }
 
 fn fact_to_xdm(fact: &XbrlFact) -> XdmSequence {
-    if fact.kind == XbrlFactKind::Numeric && !fact.is_nil {
+    if fact.is_nil {
+        return XdmSequence::empty();
+    }
+    if fact.kind == XbrlFactKind::Numeric {
         XdmSequence::atomic(XdmAtomic::Decimal(fact.raw_value.clone()))
     } else {
         XdmSequence::string_val(&fact.raw_value)
@@ -385,4 +388,157 @@ pub fn extract_table_linkbases(
         }
     }
     Ok(tables)
+}
+
+/// Axis rule node used by [`XbrlTableRenderer`] to filter facts onto a 2D table row or column.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct XbrlTableRuleNode {
+    /// Axis header identifier/label.
+    pub id: String,
+    /// Optional required concept name.
+    pub concept: Option<XbrlExpandedName>,
+    /// Optional required OIM period string (e.g., `"2026-12-31"` or `"2026-01-01/2026-12-31"`).
+    pub period: Option<String>,
+    /// Required explicit dimension `(dimension -> member)` bindings.
+    pub dimensions: BTreeMap<XbrlExpandedName, XbrlExpandedName>,
+}
+
+/// Single rendered cell in an [`XbrlTableResult`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct XbrlTableCell {
+    /// Zero-based row index.
+    pub row_index: usize,
+    /// Zero-based column index.
+    pub column_index: usize,
+    /// Row rule node identifier.
+    pub row_id: String,
+    /// Column rule node identifier.
+    pub column_id: String,
+    /// First matching fact, if any.
+    pub fact: Option<XbrlFact>,
+    /// Display string (`fact.raw_value` when non-nil, else `""`).
+    pub display_value: String,
+}
+
+/// 2D table grid rendered by [`XbrlTableRenderer::render`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct XbrlTableResult {
+    /// Table identifier.
+    pub table_id: String,
+    /// Ordered row header labels.
+    pub row_headers: Vec<String>,
+    /// Ordered column header labels.
+    pub column_headers: Vec<String>,
+    /// Matrix of cells (`row_headers.len()` × `column_headers.len()`).
+    pub cells: Vec<Vec<XbrlTableCell>>,
+}
+
+/// Renders 2D XBRL Table Linkbase grids from row/column [`XbrlTableRuleNode`] definitions.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct XbrlTableRenderer;
+
+impl XbrlTableRenderer {
+    /// Renders a 2D table matching `instance` facts against every `(row, column)` rule pair.
+    #[must_use]
+    pub fn render(
+        table_id: impl Into<String>,
+        rows: &[XbrlTableRuleNode],
+        columns: &[XbrlTableRuleNode],
+        instance: &XbrlInstance,
+    ) -> XbrlTableResult {
+        let row_headers: Vec<String> = rows.iter().map(|r| r.id.clone()).collect();
+        let column_headers: Vec<String> = columns.iter().map(|c| c.id.clone()).collect();
+        let mut cells = Vec::with_capacity(rows.len());
+
+        for (row_index, row) in rows.iter().enumerate() {
+            let mut row_cells = Vec::with_capacity(columns.len());
+            for (column_index, col) in columns.iter().enumerate() {
+                let matched = find_matching_fact(row, col, instance).cloned();
+                let display_value = matched
+                    .as_ref()
+                    .filter(|f| !f.is_nil)
+                    .map(|f| f.raw_value.clone())
+                    .unwrap_or_default();
+                row_cells.push(XbrlTableCell {
+                    row_index,
+                    column_index,
+                    row_id: row.id.clone(),
+                    column_id: col.id.clone(),
+                    fact: matched,
+                    display_value,
+                });
+            }
+            cells.push(row_cells);
+        }
+
+        XbrlTableResult {
+            table_id: table_id.into(),
+            row_headers,
+            column_headers,
+            cells,
+        }
+    }
+}
+
+fn find_matching_fact<'a>(
+    row: &XbrlTableRuleNode,
+    col: &XbrlTableRuleNode,
+    instance: &'a XbrlInstance,
+) -> Option<&'a XbrlFact> {
+    if let (Some(rc), Some(cc)) = (&row.concept, &col.concept)
+        && rc != cc
+    {
+        return None;
+    }
+    if let (Some(rp), Some(cp)) = (&row.period, &col.period)
+        && rp != cp
+    {
+        return None;
+    }
+    let req_concept = col.concept.as_ref().or(row.concept.as_ref());
+    let req_period = col.period.as_deref().or(row.period.as_deref());
+
+    let mut req_dims: BTreeMap<&XbrlExpandedName, &XbrlExpandedName> = BTreeMap::new();
+    for (dim, mem) in &row.dimensions {
+        req_dims.insert(dim, mem);
+    }
+    for (dim, mem) in &col.dimensions {
+        if let Some(&existing) = req_dims.get(dim)
+            && existing != mem
+        {
+            return None;
+        }
+        req_dims.insert(dim, mem);
+    }
+
+    for fact in &instance.facts {
+        if fact.kind == XbrlFactKind::Tuple {
+            continue;
+        }
+        if let Some(c) = req_concept
+            && &fact.name != c
+        {
+            continue;
+        }
+        let Some(ctx_ref) = &fact.context_ref else {
+            continue;
+        };
+        let Some(ctx) = instance.contexts.get(ctx_ref) else {
+            continue;
+        };
+        if let Some(p) = req_period
+            && ctx.period.to_oim_string() != p
+        {
+            continue;
+        }
+        let dims_ok = req_dims.iter().all(|(dim, mem)| {
+            ctx.all_dimensions().any(|d| {
+                !d.is_typed && &d.dimension == *dim && d.explicit_member.as_ref() == Some(*mem)
+            })
+        });
+        if dims_ok {
+            return Some(fact);
+        }
+    }
+    None
 }

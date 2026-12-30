@@ -4,22 +4,41 @@
 #![forbid(unsafe_code)]
 
 pub mod error;
+pub mod extensions;
+pub mod fast_reader;
+pub mod fast_writer;
 pub mod options;
 pub mod serde_bridge;
 pub mod session;
 pub mod traits;
 
-pub use corexml_core::{ScrubbedBuf, ScrubbedString, XsdDateTime, XsdDuration};
+pub use corexml_core::scan::{
+    is_all_xml_whitespace_bytes, parse_i32_str, parse_i64_str, parse_u32_str, parse_u64_str,
+};
+pub use corexml_core::{
+    SCHEMA_PROJECTION_MAX_MEMBERS, SCHEMA_PROJECTION_MAX_NAME_LEN,
+    SCHEMA_PROJECTION_MAX_OUTPUT_BYTES, SCHEMA_PROJECTION_XSD_NS, ScrubbedBuf, ScrubbedString,
+    XmlSchemaProjection, XmlSchemaProjectionContract, XmlSchemaProjectionMember,
+    XmlSchemaProjectionMemberKind, XmlSchemaProjectionOptions, XmlSchemaProjectionType,
+    XsdDateTime, XsdDuration,
+};
 #[cfg(feature = "derive")]
 pub use corexml_derive::{XmlDeserialize, XmlSerialize};
 pub use error::{XmlSerdeError, XmlSerdeErrorKind};
+pub use extensions::{
+    CustomXml, RefLookup, SERIALIZATION_NS_URI, XmlAnyAttribute, XmlAnyElement, XmlAnyNode,
+    XmlChoiceDeserialize, XmlChoiceSerialize, XmlCustomSerializable, XmlNamespaceBag,
+    XmlNamespaceEntry, XmlRef,
+};
+pub use fast_reader::{FastAttr, FastChildOutcome, FastStartOutcome, FastStartTag, FastXmlReader};
+pub use fast_writer::FastXmlWriter;
 pub use options::{XmlSerdeOptions, XmlUnmappedMemberHandling};
 pub use serde_bridge::{
     serde_from_xml_bytes, serde_from_xml_str, serde_to_xml_bytes, serde_to_xml_string,
 };
 pub use session::{
-    ChildEvent, StartAttr, StartTagInfo, XSI_NS_URI, XmlReadSession, XmlWriteSession,
-    is_only_xml_whitespace, scrubbed_string,
+    ChildEvent, SessionChildEvent, SessionStartHeader, StartAttr, StartTagInfo, XSI_NS_URI,
+    XmlReadSession, XmlWriteSession, is_only_xml_whitespace, scrubbed_string,
 };
 pub use traits::{
     XmlDeserialize, XmlScalarDeserialize, XmlScalarSerialize, XmlSerialize, from_xml_bytes,

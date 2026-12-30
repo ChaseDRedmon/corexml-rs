@@ -5,23 +5,28 @@ use std::collections::HashSet;
 use std::io::Read;
 
 use corexml_core::{
-    Utf8XmlReader, Utf8XmlReaderOptions, XmlEvent, XmlProcessingError, XmlProcessingFailureKind,
+    ScrubbedBuf, Utf8XmlReader, Utf8XmlReaderOptions, Utf8XmlWriter, Utf8XmlWriterOptions,
+    XmlEvent, XmlProcessingError, XmlProcessingFailureKind,
 };
 use corexml_schema::{XmlCompiledSchema, XmlSchemaSeverity, XmlSchemaValidationOptions};
 
 use crate::charset::{Iso20022CharacterSet, validate_charset_str};
 use crate::codelist::{
-    EXTERNAL_CATEGORY_PURPOSE_1_CODE, EXTERNAL_CLEARING_SYSTEM_ID_1_CODE, EXTERNAL_PURPOSE_1_CODE,
-    EXTERNAL_RETURN_REASON_1_CODE, Iso20022CodeListProvider,
+    EXTERNAL_CATEGORY_PURPOSE_1_CODE, EXTERNAL_CHARGE_TYPE_1_CODE,
+    EXTERNAL_CLEARING_SYSTEM_ID_1_CODE, EXTERNAL_PURPOSE_1_CODE, EXTERNAL_RETURN_REASON_1_CODE,
+    Iso20022CodeListProvider,
 };
 use crate::datetime::{Iso20022DateTimeUtc, parse_iso20022_datetime_utc};
 use crate::decimal::{Iso20022DecimalOptions, validate_decimal};
 use crate::error::{
-    APP_HDR_ELEMENT, DEFAULT_CRITICAL_ELEMENTS, DOCUMENT_ELEMENT, Iso20022ErrorCode,
+    APP_HDR_ELEMENT, DEFAULT_CRITICAL_ELEMENTS, DOCUMENT_ELEMENT, Iso20022Error, Iso20022ErrorCode,
     Iso20022MessageFamily, Iso20022ValidationDiagnostic, XMLDSIG_NS, try_get_app_hdr_version,
     try_parse_document_namespace,
 };
 use crate::utf8_guard::validate_preamble;
+
+/// Maximum UTF-8 bytes accumulated for any single ISO 20022 element text node (256 KiB).
+const MAX_ELEMENT_TEXT_BYTES: usize = 256 * 1024;
 
 /// Parsed metadata from an ISO 20022 Business Application Header (`head.001`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -222,7 +227,7 @@ impl Iso20022EnvelopeReader {
             ..Utf8XmlReaderOptions::default()
         };
 
-        let mut state = ScanState::new(options, false);
+        let mut state = ScanState::new(options, false, false);
         match Utf8XmlReader::new(utf8_xml, reader_opts) {
             Ok(mut reader) => {
                 while !state.stopped {
@@ -313,7 +318,7 @@ impl Iso20022EnvelopeReader {
             ..Utf8XmlReaderOptions::default()
         };
 
-        let mut state = ScanState::new(options, treat_duplicate_document_as_injection);
+        let mut state = ScanState::new(options, treat_duplicate_document_as_injection, true);
         let mut reader = Utf8XmlReader::new(utf8_xml, reader_opts).map_err(|err| {
             state.record_reader_error(&err);
             state.diagnostics.first().cloned().unwrap_or_else(|| {
@@ -394,6 +399,7 @@ struct Frame {
 struct ScanState<'a> {
     options: &'a Iso20022EnvelopeValidationOptions,
     treat_dup_doc_as_injection: bool,
+    track_structure_only: bool,
     diagnostics: Vec<Iso20022ValidationDiagnostic>,
     stopped: bool,
     has_fatal_error: bool,
@@ -409,6 +415,9 @@ struct ScanState<'a> {
     app_hdr_ns: Option<String>,
     app_hdr_version: Option<String>,
     app_hdr_id: Option<String>,
+    seen_biz_msg_idr: bool,
+    seen_msg_def_idr: bool,
+    seen_cre_dt: bool,
     biz_msg_idr: String,
     msg_def_idr: String,
     biz_svc: Option<String>,
@@ -436,10 +445,12 @@ impl<'a> ScanState<'a> {
     fn new(
         options: &'a Iso20022EnvelopeValidationOptions,
         treat_dup_doc_as_injection: bool,
+        track_structure_only: bool,
     ) -> Self {
         Self {
             options,
             treat_dup_doc_as_injection,
+            track_structure_only,
             diagnostics: Vec::new(),
             stopped: false,
             has_fatal_error: false,
@@ -453,6 +464,9 @@ impl<'a> ScanState<'a> {
             app_hdr_ns: None,
             app_hdr_version: None,
             app_hdr_id: None,
+            seen_biz_msg_idr: false,
+            seen_msg_def_idr: false,
+            seen_cre_dt: false,
             biz_msg_idr: String::new(),
             msg_def_idr: String::new(),
             biz_svc: None,
@@ -526,6 +540,17 @@ impl<'a> ScanState<'a> {
         if len >= 2 {
             self.stack
                 .get(len.saturating_sub(2))
+                .map(|f| f.local_name.as_str())
+        } else {
+            None
+        }
+    }
+
+    fn grandparent_local_name(&self) -> Option<&str> {
+        let len = self.stack.len();
+        if len >= 3 {
+            self.stack
+                .get(len.saturating_sub(3))
                 .map(|f| f.local_name.as_str())
         } else {
             None
@@ -688,14 +713,29 @@ impl<'a> ScanState<'a> {
                 });
             }
             XmlEvent::Text(text) | XmlEvent::CData(text) => {
-                if self.section != Section::Signature
+                if !self.track_structure_only
+                    && self.section != Section::Signature
                     && let Some(top) = self.stack.last_mut()
                 {
-                    top.text.push_str(text.as_str());
+                    let new_len = top.text.len().saturating_add(text.as_str().len());
+                    if new_len > MAX_ELEMENT_TEXT_BYTES {
+                        let path = self.current_path();
+                        self.has_fatal_error = true;
+                        self.stopped = true;
+                        self.push_diag(
+                            Iso20022ValidationDiagnostic::new(
+                                Iso20022ErrorCode::LimitExceeded,
+                                "ISO 20022 element text exceeded maximum permitted size (256 KiB).",
+                            )
+                            .with_path(path),
+                        );
+                    } else {
+                        top.text.push_str(text.as_str());
+                    }
                 }
             }
             XmlEvent::Comment(_) | XmlEvent::ProcessingInstruction { .. } => {
-                if self.stack.iter().any(|f| f.is_critical) {
+                if !self.track_structure_only && self.stack.iter().any(|f| f.is_critical) {
                     let path = self.current_path();
                     self.push_diag(
                         Iso20022ValidationDiagnostic::new(
@@ -707,7 +747,9 @@ impl<'a> ScanState<'a> {
                 }
             }
             XmlEvent::EndElement { local_name, .. } => {
-                self.finish_element(&local_name, on_transaction);
+                if !self.track_structure_only {
+                    self.finish_element(&local_name, on_transaction);
+                }
                 let _ = self.stack.pop();
                 if self.stack.len() == 1 {
                     self.section = Section::Root;
@@ -754,17 +796,84 @@ impl<'a> ScanState<'a> {
             }
         }
 
+        let is_strict_leaf = match section {
+            Section::AppHdr => matches!(
+                local_name,
+                "BizMsgIdr" | "MsgDefIdr" | "BizSvc" | "CreDt" | "BICFI" | "BIC"
+            ),
+            Section::Document => {
+                matches!(
+                    local_name,
+                    "InstdAmt"
+                        | "IntrBkSttlmAmt"
+                        | "CtrlSum"
+                        | "CreDtTm"
+                        | "MsgId"
+                        | "EndToEndId"
+                        | "Cd"
+                ) || (local_name == "Amt" && currency.is_some())
+            }
+            _ => false,
+        };
+        if is_strict_leaf && has_child_element {
+            self.push_diag(
+                Iso20022ValidationDiagnostic::new(
+                    Iso20022ErrorCode::MalformedEnvelope,
+                    "Leaf ISO 20022 element must not contain nested child elements.",
+                )
+                .with_path(path.clone()),
+            );
+            return;
+        }
+
         match section {
             Section::AppHdr => match local_name {
-                "BizMsgIdr" => self.biz_msg_idr = value,
-                "MsgDefIdr" => self.msg_def_idr = value,
+                "BizMsgIdr" => {
+                    if self.seen_biz_msg_idr {
+                        self.push_diag(
+                            Iso20022ValidationDiagnostic::new(
+                                Iso20022ErrorCode::DuplicateEnvelopeSection,
+                                "AppHdr contains duplicate <BizMsgIdr> element.",
+                            )
+                            .with_path(path),
+                        );
+                    } else {
+                        self.seen_biz_msg_idr = true;
+                        self.biz_msg_idr = value;
+                    }
+                }
+                "MsgDefIdr" => {
+                    if self.seen_msg_def_idr {
+                        self.push_diag(
+                            Iso20022ValidationDiagnostic::new(
+                                Iso20022ErrorCode::DuplicateEnvelopeSection,
+                                "AppHdr contains duplicate <MsgDefIdr> element.",
+                            )
+                            .with_path(path),
+                        );
+                    } else {
+                        self.seen_msg_def_idr = true;
+                        self.msg_def_idr = value;
+                    }
+                }
                 "BizSvc" => self.biz_svc = Some(value),
                 "CreDt" => {
-                    self.raw_cre_dt = Some(value.clone());
-                    if self.options.validate_datetime_timezone {
-                        match parse_iso20022_datetime_utc(&value, 9) {
-                            Ok(utc) => self.cre_dt_utc = Some(utc),
-                            Err(err) => self.push_diag(err.with_path(path)),
+                    if self.seen_cre_dt {
+                        self.push_diag(
+                            Iso20022ValidationDiagnostic::new(
+                                Iso20022ErrorCode::DuplicateEnvelopeSection,
+                                "AppHdr contains duplicate <CreDt> element.",
+                            )
+                            .with_path(path),
+                        );
+                    } else {
+                        self.seen_cre_dt = true;
+                        self.raw_cre_dt = Some(value.clone());
+                        if self.options.validate_datetime_timezone {
+                            match parse_iso20022_datetime_utc(&value, 9) {
+                                Ok(utc) => self.cre_dt_utc = Some(utc),
+                                Err(err) => self.push_diag(err.with_path(path)),
+                            }
                         }
                     }
                 }
@@ -778,13 +887,12 @@ impl<'a> ScanState<'a> {
                 _ => {}
             },
             Section::Document => {
-                if self.options.validate_decimals
-                    && matches!(
-                        local_name,
-                        "InstdAmt" | "IntrBkSttlmAmt" | "Amt" | "EqvtAmt" | "CtrlSum"
-                    )
-                    && !value.is_empty()
-                {
+                let is_leaf_amount = match local_name {
+                    "InstdAmt" | "IntrBkSttlmAmt" | "CtrlSum" => true,
+                    "Amt" | "EqvtAmt" => !has_child_element || currency.is_some(),
+                    _ => false,
+                };
+                if self.options.validate_decimals && is_leaf_amount {
                     let dec_opts = if self.options.code_list_provider.version()
                         == self.options.decimal_options.code_list_provider.version()
                     {
@@ -810,11 +918,14 @@ impl<'a> ScanState<'a> {
                 }
 
                 if self.options.validate_code_lists && local_name == "Cd" {
-                    let list = match self.parent_local_name() {
-                        Some("Purp") => Some(EXTERNAL_PURPOSE_1_CODE),
-                        Some("CtgyPurp") => Some(EXTERNAL_CATEGORY_PURPOSE_1_CODE),
-                        Some("Rsn") => Some(EXTERNAL_RETURN_REASON_1_CODE),
-                        Some("ClrSysId") => Some(EXTERNAL_CLEARING_SYSTEM_ID_1_CODE),
+                    let list = match (self.grandparent_local_name(), self.parent_local_name()) {
+                        (_, Some("Purp")) => Some(EXTERNAL_PURPOSE_1_CODE),
+                        (_, Some("CtgyPurp")) => Some(EXTERNAL_CATEGORY_PURPOSE_1_CODE),
+                        (_, Some("Rsn")) => Some(EXTERNAL_RETURN_REASON_1_CODE),
+                        (_, Some("ClrSysId")) => Some(EXTERNAL_CLEARING_SYSTEM_ID_1_CODE),
+                        (Some("ChrgsInf" | "Chrg" | "ChrgTp"), Some("Tp")) => {
+                            Some(EXTERNAL_CHARGE_TYPE_1_CODE)
+                        }
                         _ => None,
                     };
                     if let Some(list_name) = list
@@ -839,10 +950,14 @@ impl<'a> ScanState<'a> {
                     "MsgId" if self.parent_local_name() == Some("GrpHdr") => {
                         self.grp_msg_id = Some(value);
                     }
-                    "CreDtTm" if self.parent_local_name() == Some("GrpHdr") => {
+                    "CreDtTm" => {
                         if self.options.validate_datetime_timezone {
                             match parse_iso20022_datetime_utc(&value, 9) {
-                                Ok(utc) => self.grp_cre_dt_tm_utc = Some(utc),
+                                Ok(utc) => {
+                                    if self.parent_local_name() == Some("GrpHdr") {
+                                        self.grp_cre_dt_tm_utc = Some(utc);
+                                    }
+                                }
                                 Err(err) => self.push_diag(err.with_path(path)),
                             }
                         }
@@ -892,14 +1007,14 @@ impl<'a> ScanState<'a> {
                 "ISO 20022 envelope is missing required <Document> element.",
             ));
         }
-        if self.options.require_msg_def_idr_match
+        if !self.track_structure_only
+            && self.options.require_msg_def_idr_match
             && let Some(doc_def) = self.doc_msg_def_id.as_deref()
-            && !self.msg_def_idr.is_empty()
-            && self.msg_def_idr != doc_def
+            && (self.msg_def_idr.trim().is_empty() || self.msg_def_idr != doc_def)
         {
             self.push_diag(Iso20022ValidationDiagnostic::new(
-                Iso20022ErrorCode::MalformedEnvelope,
-                "AppHdr/MsgDefIdr does not match <Document> namespace message definition ID.",
+                Iso20022ErrorCode::EnvelopeSwapDetected,
+                "AppHdr/MsgDefIdr is missing or does not match <Document> namespace message definition ID.",
             ));
         }
     }
@@ -933,4 +1048,269 @@ impl<'a> ScanState<'a> {
             diagnostics: self.diagnostics,
         }
     }
+}
+
+/// Streaming UTF-8 (strictly no-BOM) ISO 20022 Business Message envelope writer backed by
+/// [`Utf8XmlWriter`].
+#[derive(Debug)]
+pub struct Iso20022EnvelopeWriter {
+    writer: Utf8XmlWriter,
+    wrote_app_hdr: bool,
+    wrote_document: bool,
+}
+
+impl Iso20022EnvelopeWriter {
+    /// Starts a new UTF-8 no-BOM ISO 20022 envelope with an explicit `UTF-8` XML declaration and
+    /// opening `root_local_name` element.
+    pub fn new(
+        root_local_name: &str,
+        root_namespace_uri: Option<&str>,
+    ) -> Result<Self, Iso20022Error> {
+        let root_trimmed = root_local_name.trim();
+        if root_trimmed.is_empty() {
+            return Err(Iso20022Error::new(
+                Iso20022ErrorCode::MalformedEnvelope,
+                "Envelope root local name must not be empty.",
+            ));
+        }
+        let mut writer = Utf8XmlWriter::new(Utf8XmlWriterOptions::default());
+        writer
+            .write_xml_declaration(Some("UTF-8"), None)
+            .map_err(|_| {
+                Iso20022Error::new(
+                    Iso20022ErrorCode::MalformedEnvelope,
+                    "Failed to write ISO 20022 XML declaration.",
+                )
+            })?;
+        writer.write_start_element(root_trimmed).map_err(|_| {
+            Iso20022Error::new(
+                Iso20022ErrorCode::MalformedEnvelope,
+                "Failed to write ISO 20022 envelope root element.",
+            )
+        })?;
+        if let Some(ns) = root_namespace_uri
+            && !ns.is_empty()
+        {
+            writer.write_namespace_decl(None, ns).map_err(|_| {
+                Iso20022Error::new(
+                    Iso20022ErrorCode::MalformedEnvelope,
+                    "Failed to write ISO 20022 envelope root namespace.",
+                )
+            })?;
+        }
+        Ok(Self {
+            writer,
+            wrote_app_hdr: false,
+            wrote_document: false,
+        })
+    }
+
+    /// Streams a validated UTF-8 no-BOM `<AppHdr>` section into the envelope (stripping any inner
+    /// XML declaration and enforcing DTD refusal and supported `head.001` namespace).
+    pub fn write_app_hdr_xml(&mut self, app_hdr_utf8: &[u8]) -> Result<(), Iso20022Error> {
+        if self.wrote_app_hdr {
+            return Err(Iso20022Error::new(
+                Iso20022ErrorCode::DuplicateEnvelopeSection,
+                "Envelope writer already emitted <AppHdr>.",
+            ));
+        }
+        stream_envelope_section(&mut self.writer, app_hdr_utf8, SectionKind::AppHdr)?;
+        self.wrote_app_hdr = true;
+        Ok(())
+    }
+
+    /// Streams a validated UTF-8 no-BOM `<Document>` section into the envelope (stripping any inner
+    /// XML declaration and enforcing DTD refusal and supported ISO 20022 document namespace).
+    pub fn write_document_xml(&mut self, document_utf8: &[u8]) -> Result<(), Iso20022Error> {
+        if self.wrote_document {
+            return Err(Iso20022Error::new(
+                Iso20022ErrorCode::DuplicateEnvelopeSection,
+                "Envelope writer already emitted <Document>.",
+            ));
+        }
+        stream_envelope_section(&mut self.writer, document_utf8, SectionKind::Document)?;
+        self.wrote_document = true;
+        Ok(())
+    }
+
+    /// Closes the envelope root element and returns the zero-on-drop UTF-8 no-BOM bytes.
+    pub fn finish(mut self) -> Result<ScrubbedBuf, Iso20022Error> {
+        if !self.wrote_app_hdr {
+            return Err(Iso20022Error::new(
+                Iso20022ErrorCode::MissingAppHdr,
+                "Cannot finish ISO 20022 envelope without <AppHdr>.",
+            ));
+        }
+        if !self.wrote_document {
+            return Err(Iso20022Error::new(
+                Iso20022ErrorCode::MissingDocument,
+                "Cannot finish ISO 20022 envelope without <Document>.",
+            ));
+        }
+        self.writer.write_end_element().map_err(|_| {
+            Iso20022Error::new(
+                Iso20022ErrorCode::MalformedEnvelope,
+                "Failed to close ISO 20022 envelope root element.",
+            )
+        })?;
+        self.writer.finish().map_err(|_| {
+            Iso20022Error::new(
+                Iso20022ErrorCode::MalformedEnvelope,
+                "Failed to finalize ISO 20022 envelope output.",
+            )
+        })
+    }
+
+    /// Convenience helper assembling a UTF-8 no-BOM ISO 20022 Business Message envelope from
+    /// validated `<AppHdr>` and `<Document>` XML slices.
+    pub fn write_envelope(
+        root_local_name: &str,
+        root_namespace_uri: Option<&str>,
+        app_hdr_utf8: &[u8],
+        document_utf8: &[u8],
+    ) -> Result<ScrubbedBuf, Iso20022Error> {
+        let mut w = Self::new(root_local_name, root_namespace_uri)?;
+        w.write_app_hdr_xml(app_hdr_utf8)?;
+        w.write_document_xml(document_utf8)?;
+        w.finish()
+    }
+}
+
+#[derive(Clone, Copy)]
+enum SectionKind {
+    AppHdr,
+    Document,
+}
+
+fn stream_envelope_section(
+    writer: &mut Utf8XmlWriter,
+    utf8_xml: &[u8],
+    kind: SectionKind,
+) -> Result<(), Iso20022Error> {
+    if let Some(diag) = validate_preamble(utf8_xml) {
+        return Err(Iso20022Error::from_diagnostic(&diag));
+    }
+    let reader_opts = Utf8XmlReaderOptions {
+        allow_dtd: false,
+        ..Utf8XmlReaderOptions::default()
+    };
+    let mut reader = Utf8XmlReader::new(utf8_xml, reader_opts).map_err(map_section_reader_err)?;
+    let mut saw_root = false;
+    let map_w = |_| {
+        Iso20022Error::new(
+            Iso20022ErrorCode::MalformedEnvelope,
+            "Failed to stream ISO 20022 envelope section.",
+        )
+    };
+
+    while let Some(event) = reader.read_event().map_err(map_section_reader_err)? {
+        match event {
+            XmlEvent::XmlDeclaration(decl) => {
+                if let Some(enc) = decl.encoding
+                    && !enc.eq_ignore_ascii_case("UTF-8")
+                {
+                    return Err(Iso20022Error::new(
+                        Iso20022ErrorCode::InvalidEncoding,
+                        "Section XML declaration must specify UTF-8 encoding.",
+                    ));
+                }
+            }
+            XmlEvent::StartElement {
+                prefix,
+                local_name,
+                namespace_uri,
+                attributes,
+                namespaces,
+                ..
+            } => {
+                if !saw_root {
+                    saw_root = true;
+                    let ns = namespace_uri.as_deref().unwrap_or("");
+                    match kind {
+                        SectionKind::AppHdr => {
+                            if local_name != APP_HDR_ELEMENT {
+                                return Err(Iso20022Error::new(
+                                    Iso20022ErrorCode::MissingAppHdr,
+                                    "Expected <AppHdr> root element.",
+                                ));
+                            }
+                            if try_get_app_hdr_version(ns).is_none() {
+                                return Err(Iso20022Error::new(
+                                    Iso20022ErrorCode::UnsupportedAppHdrNamespace,
+                                    "Unsupported or missing <AppHdr> head.001 namespace URI.",
+                                ));
+                            }
+                        }
+                        SectionKind::Document => {
+                            if local_name != DOCUMENT_ELEMENT {
+                                return Err(Iso20022Error::new(
+                                    Iso20022ErrorCode::MissingDocument,
+                                    "Expected <Document> root element.",
+                                ));
+                            }
+                            if try_parse_document_namespace(ns).is_none() {
+                                return Err(Iso20022Error::new(
+                                    Iso20022ErrorCode::UnsupportedDocumentNamespace,
+                                    "Unsupported or missing ISO 20022 <Document> namespace URI.",
+                                ));
+                            }
+                        }
+                    }
+                }
+                let qname = match prefix.as_deref() {
+                    Some(p) if !p.is_empty() => format!("{p}:{local_name}"),
+                    _ => local_name,
+                };
+                writer.write_start_element(&qname).map_err(map_w)?;
+                for decl in namespaces {
+                    writer
+                        .write_namespace_decl(decl.prefix.as_deref(), decl.uri.as_str())
+                        .map_err(map_w)?;
+                }
+                for attr in attributes {
+                    let aqname = match attr.prefix.as_deref() {
+                        Some(p) if !p.is_empty() => format!("{p}:{}", attr.local_name),
+                        _ => attr.local_name,
+                    };
+                    writer
+                        .write_attribute(&aqname, attr.value.as_str())
+                        .map_err(map_w)?;
+                }
+            }
+            XmlEvent::EndElement { .. } => {
+                writer.write_end_element().map_err(map_w)?;
+            }
+            XmlEvent::Text(text) | XmlEvent::CData(text) => {
+                writer.write_text(text.as_str()).map_err(map_w)?;
+            }
+            XmlEvent::Comment(_) | XmlEvent::ProcessingInstruction { .. } => {}
+        }
+    }
+
+    if !saw_root {
+        return Err(Iso20022Error::new(
+            match kind {
+                SectionKind::AppHdr => Iso20022ErrorCode::MissingAppHdr,
+                SectionKind::Document => Iso20022ErrorCode::MissingDocument,
+            },
+            "ISO 20022 envelope section is empty.",
+        ));
+    }
+    Ok(())
+}
+
+fn map_section_reader_err(err: XmlProcessingError) -> Iso20022Error {
+    let code = match err.kind {
+        XmlProcessingFailureKind::DtdProhibited => Iso20022ErrorCode::DtdProhibited,
+        XmlProcessingFailureKind::InvalidEncoding => Iso20022ErrorCode::InvalidEncoding,
+        XmlProcessingFailureKind::MaxDepthExceeded
+        | XmlProcessingFailureKind::MaxAttributesExceeded
+        | XmlProcessingFailureKind::MaxNameLengthExceeded
+        | XmlProcessingFailureKind::MaxSizeExceeded
+        | XmlProcessingFailureKind::MaxNamespaceDeclarationsExceeded => {
+            Iso20022ErrorCode::LimitExceeded
+        }
+        _ => Iso20022ErrorCode::MalformedEnvelope,
+    };
+    Iso20022Error::new(code, "Failed to parse ISO 20022 section XML.")
 }

@@ -1,18 +1,20 @@
 //! Layered S1000D BREX (`brexDmRef`) validator over `corexml-xpath` (1.0), `corexml-xpath2`
-//! (2.0), and optional companion `corexml-schematron` with DTD and XSLT prohibition.
+//! (2.0), and optional companion `corexml-schematron` with DTD, XSLT, external-href, and
+//! safe-regex quantifier prohibition.
 
 use std::collections::HashSet;
 
 use corexml_dom::{XmlDocument, XmlElementView};
+use corexml_linking::XLINK_NS;
 use corexml_schematron::{SchematronSchema, SchematronSeverity, SchematronValidationOptions};
 use corexml_xpath::{
     XmlNamespaceContext, XmlXPathContext, XmlXPathDocument, XmlXPathExecutionBudget,
     XmlXPathExpression, XmlXPathOptions,
 };
 use corexml_xpath2::{XmlXPath2Context, XmlXPath2Expression, XmlXPath2Options};
-use regex::Regex;
 
-use crate::applicability::{matches_value_spec, parse_xml_safe};
+use crate::applicability::{matches_safe_regex, matches_value_spec, parse_xml_safe};
+use crate::csdb::is_disallowed_external_or_traversing_href;
 use crate::error::{S1000DDiagnostic, S1000DError, S1000DFailureKind};
 use crate::identifiers::{DmcCode, DmcParser};
 
@@ -33,9 +35,9 @@ pub enum BrexXPathVersion {
 pub enum BrexObjectValueForm {
     /// Exact single value match.
     SingleValue,
-    /// Tilde-delimited (`low~high`) numeric or ordinal range.
+    /// Tilde-delimited (`low~high`) exact decimal or ordinal range.
     Range,
-    /// Bounded regular expression pattern.
+    /// Bounded non-backtracking regular expression pattern.
     Pattern,
 }
 
@@ -87,7 +89,7 @@ impl BrexDocument {
     pub fn parse_document(doc: &XmlDocument) -> Result<Self, S1000DError> {
         let root = doc.root();
         reject_xslt(root)?;
-        let module_code = try_extract_self_dmc(root);
+        let module_code = try_extract_self_dmc(root)?;
         let parent_brex_dm_ref = extract_brex_dm_ref(root)?;
 
         let default_xpath_version = match root.attribute("queryBinding", "") {
@@ -236,6 +238,24 @@ impl Default for BrexValidationOptions<'_> {
     }
 }
 
+impl BrexValidationOptions<'_> {
+    /// Validates positive quota bounds.
+    pub fn validate(&self) -> Result<(), S1000DError> {
+        if self.max_brex_depth == 0
+            || self.max_total_rules == 0
+            || self.max_findings == 0
+            || self.max_xpath_steps == 0
+        {
+            return Err(S1000DError::new(
+                S1000DFailureKind::InvalidXml,
+                "S1000D_BREX_INVALID_OPTS",
+                "BrexValidationOptions quotas must all be positive.",
+            ));
+        }
+        Ok(())
+    }
+}
+
 impl std::fmt::Debug for BrexValidationOptions<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("BrexValidationOptions")
@@ -281,6 +301,7 @@ impl BrexValidator {
     where
         F: Fn(&DmcCode) -> Option<Vec<u8>>,
     {
+        options.validate()?;
         let doc = parse_xml_safe(data_module_utf8)?;
         Self::validate_document(&doc, brex_resolver, options)
     }
@@ -294,8 +315,17 @@ impl BrexValidator {
     where
         F: Fn(&DmcCode) -> Option<Vec<u8>>,
     {
+        options.validate()?;
         reject_xslt(dm_doc.root())?;
-        let mut next_ref = extract_brex_dm_ref(dm_doc.root())?;
+        let initial_ref = extract_brex_dm_ref(dm_doc.root())?.ok_or_else(|| {
+            S1000DError::new(
+                S1000DFailureKind::BrexReferenceNotFound,
+                "S1000D_BREX_REF_MISSING",
+                "Data module is missing a required brexDmRef reference.",
+            )
+        })?;
+
+        let mut next_ref = Some(initial_ref);
         let mut visited = HashSet::new();
         let mut layers = Vec::new();
 
@@ -315,13 +345,15 @@ impl BrexValidator {
                     "brexDmRef inheritance chain exceeded max_brex_depth.",
                 ));
             }
-            let brex_bytes = brex_resolver(&dmc).ok_or_else(|| {
-                S1000DError::new(
-                    S1000DFailureKind::BrexReferenceNotFound,
-                    "S1000D_BREX_NOT_FOUND",
-                    "Referenced BREX data module could not be resolved offline.",
-                )
-            })?;
+            let brex_bytes = brex_resolver(&dmc)
+                .filter(|b| !b.is_empty())
+                .ok_or_else(|| {
+                    S1000DError::new(
+                        S1000DFailureKind::BrexReferenceNotFound,
+                        "S1000D_BREX_NOT_FOUND",
+                        "Referenced BREX data module could not be resolved offline.",
+                    )
+                })?;
             let brex_doc = BrexDocument::parse(&brex_bytes)?;
             next_ref = brex_doc.parent_brex_dm_ref.clone();
             layers.push(brex_doc);
@@ -360,14 +392,14 @@ impl BrexValidator {
                 }
 
                 let engine = match (
-                    options.xpath_version,
                     rule.xpath_version_override,
+                    options.xpath_version,
                     layer.default_xpath_version,
                 ) {
-                    (BrexXPathVersion::XPath1, _, _) => BrexXPathVersion::XPath1,
-                    (BrexXPathVersion::XPath2, _, _) => BrexXPathVersion::XPath2,
-                    (_, Some(ov), _) => ov,
-                    (_, None, def) => def,
+                    (Some(ov), _, _) => ov,
+                    (None, BrexXPathVersion::XPath1, _) => BrexXPathVersion::XPath1,
+                    (None, BrexXPathVersion::XPath2, _) => BrexXPathVersion::XPath2,
+                    (None, BrexXPathVersion::Auto, def) => def,
                 };
 
                 let nodes = if engine == BrexXPathVersion::XPath1 {
@@ -450,6 +482,9 @@ impl BrexValidator {
                     }
                     _ if !rule.allowed_values.is_empty() => {
                         for &n in &nodes {
+                            if truncated {
+                                break;
+                            }
                             let val = xp_doc.string_value(n, &budget, 65_536).map_err(|e| {
                                 S1000DError::new(
                                     S1000DFailureKind::LimitExceeded,
@@ -479,16 +514,28 @@ impl BrexValidator {
             }
         }
 
-        if let Some(sch) = options.companion_schematron {
-            let report = sch
-                .validate_document(dm_doc, &SchematronValidationOptions::default())
-                .map_err(|e| {
-                    S1000DError::new(
-                        S1000DFailureKind::InvalidXml,
-                        "S1000D_BREX_SCHEMATRON",
-                        e.to_string(),
-                    )
-                })?;
+        if let Some(sch) = options.companion_schematron
+            && !truncated
+        {
+            let remaining_findings = options
+                .max_findings
+                .saturating_sub(diagnostics.len())
+                .max(1);
+            let sch_opts = SchematronValidationOptions {
+                max_findings: remaining_findings,
+                max_xpath_steps: options.max_xpath_steps,
+                ..SchematronValidationOptions::default()
+            };
+            let report = sch.validate_document(dm_doc, &sch_opts).map_err(|e| {
+                S1000DError::new(
+                    S1000DFailureKind::InvalidXml,
+                    "S1000D_BREX_SCHEMATRON",
+                    e.to_string(),
+                )
+            })?;
+            if report.truncated {
+                truncated = true;
+            }
             for f in &report.findings {
                 if f.severity == SchematronSeverity::Error {
                     push_diag(
@@ -547,22 +594,7 @@ fn matches_any_object_value(
                 }
             }
             BrexObjectValueForm::Pattern => {
-                if r.value_allowed.len() > 256 {
-                    return Err(S1000DError::new(
-                        S1000DFailureKind::LimitExceeded,
-                        "S1000D_BREX_REGEX_LIMIT",
-                        "BREX objectValue regex exceeds length cap.",
-                    ));
-                }
-                let anchored = format!("^(?:{})$", r.value_allowed);
-                let re = Regex::new(&anchored).map_err(|_| {
-                    S1000DError::new(
-                        S1000DFailureKind::InvalidXml,
-                        "S1000D_BREX_REGEX_INVALID",
-                        "Invalid BREX objectValue regex pattern.",
-                    )
-                })?;
-                if re.is_match(actual) {
+                if matches_safe_regex(actual, &r.value_allowed)? {
                     return Ok(true);
                 }
             }
@@ -593,49 +625,129 @@ fn parse_query_binding(raw: &str) -> Result<BrexXPathVersion, S1000DError> {
 
 fn reject_xslt(root: XmlElementView<'_>) -> Result<(), S1000DError> {
     for el in root.descendants(true) {
-        if el.namespace_uri() == "http://www.w3.org/1999/XSL/Transform" {
+        // corexml-lint: allow(CXML9009) -- fail-closed XSLT namespace rejection denylist
+        if el.namespace_uri() == "http://www.w3.org/1999/XSL/Transform"
+            || el.local_name().eq_ignore_ascii_case("xslt")
+        {
             return Err(S1000DError::new(
                 S1000DFailureKind::XsltProhibited,
                 "S1000D_XSLT_PROHIBITED",
                 "XSLT elements are prohibited in S1000D modules.",
             ));
         }
+        if let Some(qb) = el.attribute("queryBinding", "")
+            && qb.trim().to_ascii_lowercase().starts_with("xslt")
+        {
+            return Err(S1000DError::new(
+                S1000DFailureKind::XsltProhibited,
+                "S1000D_XSLT_PROHIBITED",
+                "XSLT query bindings are prohibited in S1000D modules.",
+            ));
+        }
     }
     Ok(())
 }
 
-fn try_extract_self_dmc(root: XmlElementView<'_>) -> Option<DmcCode> {
-    let dm_addr = root
+fn try_extract_self_dmc(root: XmlElementView<'_>) -> Result<Option<DmcCode>, S1000DError> {
+    for dm_ident in root.descendants(false) {
+        if dm_ident.local_name() != "dmIdent" {
+            continue;
+        }
+        if let Some(dm_code) = find_direct_child(dm_ident, "dmCode") {
+            let issue_info = find_direct_child(dm_ident, "issueInfo");
+            let language = find_direct_child(dm_ident, "language");
+            return DmcParser::parse_element(dm_code, issue_info, language).map(Some);
+        }
+    }
+    if let Some(dm_addr) = root
         .descendants(false)
-        .find(|e| e.local_name() == "dmAddress")?;
-    let dm_code = dm_addr
-        .descendants(false)
-        .find(|e| e.local_name() == "dmCode")?;
-    let issue_info = dm_addr
-        .descendants(false)
-        .find(|e| e.local_name() == "issueInfo");
-    let language = dm_addr
-        .descendants(false)
-        .find(|e| e.local_name() == "language");
-    DmcParser::parse_element(dm_code, issue_info, language).ok()
+        .find(|e| e.local_name() == "dmAddress")
+        && let Some(dm_code) = dm_addr
+            .descendants(false)
+            .find(|e| e.local_name() == "dmCode")
+    {
+        let issue_info = dm_addr
+            .descendants(false)
+            .find(|e| e.local_name() == "issueInfo");
+        let language = dm_addr
+            .descendants(false)
+            .find(|e| e.local_name() == "language");
+        return Ok(DmcParser::parse_element(dm_code, issue_info, language).ok());
+    }
+    Ok(None)
 }
 
 fn extract_brex_dm_ref(root: XmlElementView<'_>) -> Result<Option<DmcCode>, S1000DError> {
-    let Some(brex_ref) = root
-        .descendants(false)
-        .find(|e| e.local_name() == "brexDmRef")
-    else {
-        return Ok(None);
-    };
-    let Some(dm_code) = brex_ref
-        .descendants(false)
-        .find(|e| e.local_name() == "dmCode")
-    else {
-        return Err(S1000DError::new(
-            S1000DFailureKind::MissingRequiredContent,
-            "S1000D_BREX_REF_MISSING_CODE",
-            "brexDmRef is missing child dmCode element.",
-        ));
-    };
-    Ok(Some(DmcParser::parse_element(dm_code, None, None)?))
+    let mut found: Option<DmcCode> = None;
+    for brex_ref in root.descendants(false) {
+        if brex_ref.local_name() != "brexDmRef" {
+            continue;
+        }
+        if found.is_some() {
+            return Err(S1000DError::new(
+                S1000DFailureKind::DuplicateElement,
+                "S1000D_BREX_DUPLICATE_REF",
+                "Data module contains duplicate brexDmRef elements.",
+            ));
+        }
+        let mut dm_ref: Option<XmlElementView<'_>> = None;
+        for ch in brex_ref.child_elements() {
+            if ch.local_name() == "dmRef" {
+                if dm_ref.is_some() {
+                    return Err(S1000DError::new(
+                        S1000DFailureKind::DuplicateElement,
+                        "S1000D_BREX_DUPLICATE_DMREF",
+                        "brexDmRef element contains duplicate dmRef children.",
+                    ));
+                }
+                dm_ref = Some(ch);
+            }
+        }
+        let Some(ref_el) = dm_ref else {
+            return Err(S1000DError::new(
+                S1000DFailureKind::MissingRequiredContent,
+                "S1000D_BREX_MISSING_DMREF",
+                "brexDmRef element is missing required dmRef child.",
+            ));
+        };
+
+        for href in [
+            ref_el.attribute("href", XLINK_NS),
+            ref_el.attribute("href", ""),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if is_disallowed_external_or_traversing_href(href) {
+                return Err(S1000DError::new(
+                    S1000DFailureKind::ExternalReferenceProhibited,
+                    "S1000D_BREX_EXTERNAL_REF",
+                    "External or traversing href is prohibited on brexDmRef.",
+                ));
+            }
+        }
+
+        let ident = find_direct_child(ref_el, "dmRefIdent");
+        let code_el = ident.and_then(|id| find_direct_child(id, "dmCode"));
+        let Some(c_el) = code_el else {
+            return Err(S1000DError::new(
+                S1000DFailureKind::MissingRequiredContent,
+                "S1000D_BREX_REF_MISSING_CODE",
+                "brexDmRef is missing required dmRefIdent/dmCode element.",
+            ));
+        };
+        let issue_info = ident.and_then(|id| find_direct_child(id, "issueInfo"));
+        let language = ident.and_then(|id| find_direct_child(id, "language"));
+        found = Some(DmcParser::parse_element(c_el, issue_info, language)?);
+    }
+    Ok(found)
+}
+
+fn find_direct_child<'a>(
+    parent: XmlElementView<'a>,
+    local_name: &str,
+) -> Option<XmlElementView<'a>> {
+    parent
+        .child_elements()
+        .find(|c| c.local_name() == local_name)
 }

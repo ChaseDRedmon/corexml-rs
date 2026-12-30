@@ -1,5 +1,6 @@
 //! OASIS SAML 2.0 `HTTP-POST` and `HTTP-Redirect` bindings with bomb-safe raw RFC 1951 DEFLATE
-//! (`flate2` pure-Rust `miniz_oxide` backend) and strict §3.4.4.1 query parameter ordering.
+//! (`flate2` pure-Rust `miniz_oxide` backend), canonical Base64 padding checks, strict §3.4.4.1
+//! query parameter ordering, and IEEE P1363 ECDSA length verification.
 
 use std::io::{Read, Write};
 
@@ -43,12 +44,91 @@ pub struct Saml2HttpRedirectMessage {
     pub signature_algorithm: Option<XmlSignatureAlgorithm>,
 }
 
+/// Validates that a Base64 string (ignoring ASCII whitespace) has canonical trailing padding bits
+/// per RFC 4648 §3.5.
+#[must_use]
+pub fn has_canonical_base64_padding(base64: &str) -> bool {
+    let mut non_ws_len = 0usize;
+    let mut last1 = b'\0';
+    let mut last2 = b'\0';
+    let mut last3 = b'\0';
+    for b in base64.bytes() {
+        if !b.is_ascii_whitespace() {
+            non_ws_len = non_ws_len.saturating_add(1);
+            last3 = last2;
+            last2 = last1;
+            last1 = b;
+        }
+    }
+    if non_ws_len == 0 {
+        return true;
+    }
+    if non_ws_len < 4 || (non_ws_len & 3) != 0 {
+        return false;
+    }
+    if last1 != b'=' {
+        return true;
+    }
+    if last2 == b'=' {
+        return matches!(last3, b'A' | b'Q' | b'g' | b'w');
+    }
+    matches!(
+        last2,
+        b'A' | b'E'
+            | b'I'
+            | b'M'
+            | b'Q'
+            | b'U'
+            | b'Y'
+            | b'c'
+            | b'g'
+            | b'k'
+            | b'o'
+            | b's'
+            | b'w'
+            | b'0'
+            | b'4'
+            | b'8'
+    )
+}
+
+pub(crate) fn decode_strict_base64(input: &str, max_len: usize) -> Result<Vec<u8>, Saml2Error> {
+    if input.len() > max_len {
+        return Err(Saml2Error::new(
+            Saml2FailureKind::LimitExceeded,
+            "CXML_SAML2_LIMIT_BASE64_BYTES",
+        ));
+    }
+    if !has_canonical_base64_padding(input) {
+        return Err(Saml2Error::new(
+            Saml2FailureKind::InvalidInput,
+            "CXML_SAML2_INVALID_BASE64",
+        ));
+    }
+    let compact: String = input.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    if compact.is_empty() {
+        return Err(Saml2Error::new(
+            Saml2FailureKind::InvalidInput,
+            "CXML_SAML2_INVALID_BASE64",
+        ));
+    }
+    BASE64_STD
+        .decode(compact.as_bytes())
+        .map_err(|_| Saml2Error::new(Saml2FailureKind::InvalidInput, "CXML_SAML2_INVALID_BASE64"))
+}
+
 /// Encodes UTF-8 SAML XML for the `HTTP-POST` binding (`SAMLRequest` / `SAMLResponse` form field).
 pub fn encode_http_post_payload(
     utf8_xml: &[u8],
     limits: &Saml2Limits,
 ) -> Result<String, Saml2Error> {
     limits.validate()?;
+    if utf8_xml.is_empty() {
+        return Err(Saml2Error::new(
+            Saml2FailureKind::InvalidInput,
+            "CXML_SAML2_EMPTY_INPUT",
+        ));
+    }
     if utf8_xml.len() > limits.max_xml_bytes {
         return Err(Saml2Error::new(
             Saml2FailureKind::LimitExceeded,
@@ -65,7 +145,7 @@ pub fn encode_http_post_payload(
     Ok(b64)
 }
 
-/// Decodes a Base64 `HTTP-POST` binding payload enforcing bounded quotas.
+/// Decodes a Base64 `HTTP-POST` binding payload enforcing bounded quotas and canonical padding.
 pub fn decode_http_post_payload(
     base64_payload: &str,
     limits: &Saml2Limits,
@@ -77,19 +157,7 @@ pub fn decode_http_post_payload(
             "CXML_SAML2_EMPTY_INPUT",
         ));
     }
-    if base64_payload.len() > limits.max_post_base64_bytes {
-        return Err(Saml2Error::new(
-            Saml2FailureKind::LimitExceeded,
-            "CXML_SAML2_LIMIT_BASE64_BYTES",
-        ));
-    }
-    let compact: String = base64_payload
-        .chars()
-        .filter(|c| !c.is_ascii_whitespace())
-        .collect();
-    let decoded = BASE64_STD.decode(compact.as_bytes()).map_err(|_| {
-        Saml2Error::new(Saml2FailureKind::InvalidInput, "CXML_SAML2_INVALID_BASE64")
-    })?;
+    let decoded = decode_strict_base64(base64_payload, limits.max_post_base64_bytes)?;
     if decoded.len() > limits.max_xml_bytes {
         return Err(Saml2Error::new(
             Saml2FailureKind::LimitExceeded,
@@ -102,6 +170,12 @@ pub fn decode_http_post_payload(
 /// Compresses UTF-8 XML bytes using raw RFC 1951 DEFLATE (pure-Rust `miniz_oxide`).
 pub fn deflate_compress(utf8_xml: &[u8], limits: &Saml2Limits) -> Result<Vec<u8>, Saml2Error> {
     limits.validate()?;
+    if utf8_xml.is_empty() {
+        return Err(Saml2Error::new(
+            Saml2FailureKind::InvalidInput,
+            "CXML_SAML2_EMPTY_INPUT",
+        ));
+    }
     if utf8_xml.len() > limits.max_decompressed_bytes {
         return Err(Saml2Error::new(
             Saml2FailureKind::LimitExceeded,
@@ -125,7 +199,8 @@ pub fn deflate_compress(utf8_xml: &[u8], limits: &Saml2Limits) -> Result<Vec<u8>
 }
 
 /// Bomb-safe raw RFC 1951 DEFLATE inflation enforcing BOTH `max_decompressed_bytes` AND
-/// `max_compression_ratio` incrementally on every 4 KiB chunk.
+/// `max_compression_ratio` incrementally on every 4 KiB chunk, and rejecting trailing garbage
+/// after the DEFLATE end-of-block marker.
 pub fn deflate_decompress(
     compressed: &[u8],
     limits: &Saml2Limits,
@@ -180,6 +255,15 @@ pub fn deflate_decompress(
             out.extend_from_slice(sl);
         }
     }
+
+    // Reject trailing garbage appended after a valid raw RFC 1951 DEFLATE stream.
+    let consumed = usize::try_from(dec.total_in()).unwrap_or(0);
+    if consumed != compressed.len() {
+        return Err(Saml2Error::new(
+            Saml2FailureKind::InvalidInput,
+            "CXML_SAML2_DEFLATE_TRAILING_DATA",
+        ));
+    }
     Ok(out)
 }
 
@@ -230,6 +314,12 @@ fn encode_redirect_core(
     };
     let mut query = format!("{param_name}={}", pct_encode_upper(&b64));
     if let Some(rs) = relay_state {
+        if rs.bytes().any(|b| b < 0x20 || b == 0x7f) {
+            return Err(Saml2Error::new(
+                Saml2FailureKind::InvalidInput,
+                "CXML_SAML2_INVALID_RELAY_STATE",
+            ));
+        }
         let enc_rs = pct_encode_upper(rs);
         if enc_rs.len() > MAX_RELAY_STATE_ENCODED {
             return Err(Saml2Error::new(
@@ -257,8 +347,9 @@ fn encode_redirect_core(
     Ok(query)
 }
 
-/// Strictly validates parameter ordering (OASIS §3.4.4.1), rejects duplicate/unexpected/weak
-/// parameters, verifies detached query signature BEFORE inflating, and bomb-safe inflates payload.
+/// Strictly validates parameter ordering (OASIS §3.4.4.1), rejects duplicate/unexpected/empty/weak
+/// parameters, enforces canonical Base64 padding and IEEE P1363 ECDSA signature byte lengths,
+/// verifies detached query signature BEFORE inflating, and bomb-safe inflates payload.
 pub fn decode_and_verify_redirect(
     query_string: &str,
     trust_policy: Option<&dyn XmlTrustPolicy>,
@@ -268,6 +359,12 @@ pub fn decode_and_verify_redirect(
     limits: &Saml2Limits,
 ) -> Result<Saml2HttpRedirectMessage, Saml2Error> {
     limits.validate()?;
+    if min_rsa_bits < 2048 {
+        return Err(Saml2Error::new(
+            Saml2FailureKind::InvalidInput,
+            "CXML_SAML2_INVALID_MIN_RSA_BITS",
+        ));
+    }
     let max_len = limits
         .max_post_base64_bytes
         .saturating_add(MAX_RELAY_STATE_ENCODED)
@@ -326,6 +423,12 @@ pub fn decode_and_verify_redirect(
                         "CXML_SAML2_DUPLICATE_OR_INVALID_PARAM",
                     ));
                 }
+                if value.is_empty() {
+                    return Err(Saml2Error::new(
+                        Saml2FailureKind::InvalidInput,
+                        "CXML_SAML2_EMPTY_PAYLOAD",
+                    ));
+                }
                 if value.len() > limits.max_post_base64_bytes {
                     return Err(Saml2Error::new(
                         Saml2FailureKind::LimitExceeded,
@@ -363,6 +466,12 @@ pub fn decode_and_verify_redirect(
                         "CXML_SAML2_INVALID_PARAM_ORDER",
                     ));
                 }
+                if value.is_empty() {
+                    return Err(Saml2Error::new(
+                        Saml2FailureKind::InvalidInput,
+                        "CXML_SAML2_EMPTY_SIG_ALG",
+                    ));
+                }
                 if value.len() > MAX_SIG_ALG_ENCODED {
                     return Err(Saml2Error::new(
                         Saml2FailureKind::LimitExceeded,
@@ -377,6 +486,12 @@ pub fn decode_and_verify_redirect(
                     return Err(Saml2Error::new(
                         Saml2FailureKind::SecurityViolation,
                         "CXML_SAML2_INVALID_PARAM_ORDER",
+                    ));
+                }
+                if value.is_empty() {
+                    return Err(Saml2Error::new(
+                        Saml2FailureKind::InvalidInput,
+                        "CXML_SAML2_EMPTY_SIGNATURE",
                     ));
                 }
                 if value.len() > MAX_SIGNATURE_ENCODED {
@@ -415,6 +530,12 @@ pub fn decode_and_verify_redirect(
         (enc_sig_alg, enc_signature, signed_prefix_end)
     {
         let alg_uri = pct_decode(raw_alg)?;
+        if alg_uri.bytes().any(|b| b <= 0x20 || b >= 0x7f) {
+            return Err(Saml2Error::new(
+                Saml2FailureKind::InvalidInput,
+                "CXML_SAML2_INVALID_SIG_ALG",
+            ));
+        }
         let alg = XmlSignatureAlgorithm::from_uri(&alg_uri)?;
         if !allowed_sig_algs.contains(&alg) {
             return Err(Saml2Error::new(
@@ -429,9 +550,15 @@ pub fn decode_and_verify_redirect(
             ));
         };
         let sig_b64 = pct_decode(raw_sig)?;
-        let sig_bytes = BASE64_STD.decode(sig_b64.as_bytes()).map_err(|_| {
-            Saml2Error::new(Saml2FailureKind::InvalidInput, "CXML_SAML2_INVALID_BASE64")
-        })?;
+        let sig_bytes = decode_strict_base64(&sig_b64, MAX_SIGNATURE_ENCODED)?;
+        if let Some(expected_ecdsa_len) = expected_ecdsa_p1363_len(alg)
+            && sig_bytes.len() != expected_ecdsa_len
+        {
+            return Err(Saml2Error::new(
+                Saml2FailureKind::SecurityViolation,
+                "CXML_SAML2_REDIRECT_SIG_INVALID",
+            ));
+        }
         let signed_input = query.get(..prefix_end).ok_or_else(|| {
             Saml2Error::new(
                 Saml2FailureKind::SecurityViolation,
@@ -479,12 +606,19 @@ pub fn decode_and_verify_redirect(
 
     // Inflate strictly AFTER signature verification!
     let payload_b64 = pct_decode(raw_payload)?;
-    let deflated = BASE64_STD.decode(payload_b64.as_bytes()).map_err(|_| {
-        Saml2Error::new(Saml2FailureKind::InvalidInput, "CXML_SAML2_INVALID_BASE64")
-    })?;
+    let deflated = decode_strict_base64(&payload_b64, limits.max_post_base64_bytes)?;
     let xml_payload_utf8 = deflate_decompress(&deflated, limits)?;
     let relay_state = match enc_relay_state {
-        Some(rs) => Some(pct_decode(rs)?),
+        Some(rs) => {
+            let decoded = pct_decode(rs)?;
+            if decoded.bytes().any(|b| b < 0x20 || b == 0x7f) {
+                return Err(Saml2Error::new(
+                    Saml2FailureKind::InvalidInput,
+                    "CXML_SAML2_INVALID_RELAY_STATE",
+                ));
+            }
+            Some(decoded)
+        }
         None => None,
     };
 
@@ -494,6 +628,15 @@ pub fn decode_and_verify_redirect(
         relay_state,
         signature_algorithm: verified_alg,
     })
+}
+
+fn expected_ecdsa_p1363_len(alg: XmlSignatureAlgorithm) -> Option<usize> {
+    match alg {
+        XmlSignatureAlgorithm::EcdsaP256Sha256 => Some(64),
+        XmlSignatureAlgorithm::EcdsaP384Sha384 => Some(96),
+        XmlSignatureAlgorithm::EcdsaP521Sha512 => Some(132),
+        _ => None,
+    }
 }
 
 fn pct_encode_upper(input: &str) -> String {

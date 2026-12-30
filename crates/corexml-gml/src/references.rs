@@ -1,5 +1,5 @@
 //! Bounded `gml:id` / `xlink:href` index and traversal with cycle detection, diamond-DAG
-//! memoization, and offline-only OASIS catalog resolution.
+//! memoization, fail-closed external reference blocking, and offline-only OASIS catalog lookup.
 
 use std::collections::{HashMap, HashSet};
 
@@ -9,13 +9,15 @@ use corexml_dom::{NodeId, XML_NS_URI, XmlDocument, XmlElementView};
 
 use crate::error::{GML_31_NS, GML_32_NS, GML_33_NS, GmlError, GmlFailureKind, XLINK_NS};
 
+const MAX_TRAVERSAL_DEPTH_CAP: usize = 1_024;
+
 /// Options controlling [`GmlIdIndex`] and [`GmlReferenceResolver`].
 pub struct GmlReferenceOptions<'a> {
-    /// Maximum traversal depth (default 64).
+    /// Maximum traversal depth (`1..=1024`, default `64`).
     pub max_depth: usize,
     /// Maximum expanded `xlink:href` dereferences (default 10,000).
     pub max_expanded_references: usize,
-    /// Maximum visited graph nodes (default 100,000).
+    /// Maximum indexed IDs / visited graph nodes (default 100,000).
     pub max_graph_nodes: usize,
     /// Reject duplicate `gml:id` / `xml:id` values (default `true`).
     pub reject_duplicate_ids: bool,
@@ -32,6 +34,24 @@ impl Default for GmlReferenceOptions<'_> {
             reject_duplicate_ids: true,
             catalog_resolver: None,
         }
+    }
+}
+
+impl GmlReferenceOptions<'_> {
+    /// Validates traversal and indexing quota bounds.
+    pub fn validate(&self) -> Result<(), GmlError> {
+        if self.max_depth == 0
+            || self.max_depth > MAX_TRAVERSAL_DEPTH_CAP
+            || self.max_expanded_references == 0
+            || self.max_graph_nodes == 0
+        {
+            return Err(GmlError::new(
+                GmlFailureKind::LimitExceeded,
+                "GmlReferenceOptions quotas must be positive (max_depth in 1..=1024).",
+                None,
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -54,11 +74,12 @@ pub struct GmlIdIndex {
 }
 
 impl GmlIdIndex {
-    /// Builds a `gml:id` / `xml:id` index across `document`.
+    /// Builds a bounded `gml:id` / `xml:id` index across `document`.
     pub fn build(
         document: &XmlDocument,
         options: &GmlReferenceOptions<'_>,
     ) -> Result<Self, GmlError> {
+        options.validate()?;
         let mut entries = HashMap::new();
         for el in document.root().descendants(true) {
             let id = el
@@ -68,14 +89,25 @@ impl GmlIdIndex {
                 .or_else(|| el.attribute("id", XML_NS_URI));
             if let Some(id_val) = id
                 && !id_val.is_empty()
-                && entries.insert(id_val.to_owned(), el.node_id()).is_some()
-                && options.reject_duplicate_ids
             {
-                return Err(GmlError::new(
-                    GmlFailureKind::DuplicateId,
-                    format!("Duplicate gml:id/xml:id '{id_val}'."),
-                    Some(id_val.to_owned()),
-                ));
+                if entries.contains_key(id_val) {
+                    if options.reject_duplicate_ids {
+                        return Err(GmlError::new(
+                            GmlFailureKind::DuplicateId,
+                            format!("Duplicate gml:id/xml:id '{id_val}'."),
+                            Some(id_val.to_owned()),
+                        ));
+                    }
+                    continue;
+                }
+                if entries.len() >= options.max_graph_nodes {
+                    return Err(GmlError::new(
+                        GmlFailureKind::LimitExceeded,
+                        "GML ID index exceeded max_graph_nodes.",
+                        Some(id_val.to_owned()),
+                    ));
+                }
+                entries.insert(id_val.to_owned(), el.node_id());
             }
         }
         Ok(Self { entries })
@@ -93,11 +125,22 @@ impl GmlIdIndex {
         self.entries.is_empty()
     }
 
-    /// Resolves a bare ID or `#fragment` reference.
+    /// Attempts to resolve a bare ID or `#fragment` reference.
     #[must_use]
     pub fn try_resolve(&self, fragment_or_id: &str) -> Option<NodeId> {
         let key = fragment_or_id.strip_prefix('#').unwrap_or(fragment_or_id);
         self.entries.get(key).copied()
+    }
+
+    /// Resolves a bare ID or `#fragment` reference, returning [`GmlError`] if missing.
+    pub fn resolve(&self, fragment_or_id: &str) -> Result<NodeId, GmlError> {
+        self.try_resolve(fragment_or_id).ok_or_else(|| {
+            GmlError::new(
+                GmlFailureKind::ReferenceResolutionFailed,
+                format!("GML target '{fragment_or_id}' was not found."),
+                Some(fragment_or_id.to_owned()),
+            )
+        })
     }
 }
 
@@ -128,6 +171,7 @@ impl<'a> GmlReferenceResolver<'a> {
         document: &'a XmlDocument,
         options: &'a GmlReferenceOptions<'a>,
     ) -> Result<Self, GmlError> {
+        options.validate()?;
         let id_index = GmlIdIndex::build(document, options)?;
         Ok(Self {
             document,
@@ -143,6 +187,7 @@ impl<'a> GmlReferenceResolver<'a> {
     }
 
     /// Traverses `root` following local `#id` `xlink:href` edges with cycle and DAG caps.
+    /// Rejects all non-`#` external/relative `xlink:href` values fail-closed.
     pub fn traverse(&self, root: XmlElementView<'_>) -> Result<GmlTraversalResult, GmlError> {
         let mut active = HashSet::new();
         let mut completed = HashSet::new();
@@ -211,18 +256,15 @@ impl<'a> GmlReferenceResolver<'a> {
             ));
         }
         let nid = el.node_id();
-        if active.contains(&nid) {
+        if !active.insert(nid) {
             return Err(GmlError::new(
                 GmlFailureKind::CycleDetected,
                 "Cycle detected in GML xlink:href graph.",
                 None,
             ));
         }
-        if completed.contains(&nid) {
-            *dag_hits = dag_hits.saturating_add(1);
-            return Ok(());
-        }
         if visited.len() >= self.options.max_graph_nodes {
+            active.remove(&nid);
             return Err(GmlError::new(
                 GmlFailureKind::LimitExceeded,
                 "GML reference traversal exceeded max_graph_nodes.",
@@ -233,28 +275,13 @@ impl<'a> GmlReferenceResolver<'a> {
             *max_depth = depth;
         }
         visited.push(nid);
-        active.insert(nid);
 
-        if let Some(href) = el.attribute("href", XLINK_NS) {
-            if let Some(frag) = href.strip_prefix('#') {
-                *expanded = expanded.saturating_add(1);
-                if *expanded > self.options.max_expanded_references {
-                    return Err(GmlError::new(
-                        GmlFailureKind::LimitExceeded,
-                        "GML expanded xlink:href references exceeded limit.",
-                        Some(href.to_owned()),
-                    ));
-                }
-                let target_id = self.id_index.try_resolve(frag).ok_or_else(|| {
-                    GmlError::new(
-                        GmlFailureKind::ReferenceResolutionFailed,
-                        format!("Unresolved local GML reference '{href}'."),
-                        Some(href.to_owned()),
-                    )
-                })?;
-                if let Some(target_el) = self.document.element(target_id) {
-                    self.dfs(
-                        target_el,
+        let res = (|| -> Result<(), GmlError> {
+            if let Some(raw_href) = el.attribute("href", XLINK_NS) {
+                let trimmed = raw_href.trim();
+                if !trimmed.is_empty() {
+                    self.follow_href(
+                        trimmed,
                         depth.saturating_add(1),
                         active,
                         completed,
@@ -264,29 +291,91 @@ impl<'a> GmlReferenceResolver<'a> {
                         max_depth,
                     )?;
                 }
-            } else if href.contains("://") {
-                return Err(GmlError::new(
-                    GmlFailureKind::ReferenceResolutionFailed,
-                    "Remote xlink:href network fetch is prohibited in offline GML mode.",
-                    Some(href.to_owned()),
-                ));
             }
-        }
-        for child in el.child_elements() {
-            self.dfs(
-                child,
-                depth.saturating_add(1),
-                active,
-                completed,
-                visited,
-                expanded,
-                dag_hits,
-                max_depth,
-            )?;
-        }
+            for child in el.child_elements() {
+                if completed.contains(&child.node_id()) {
+                    continue;
+                }
+                if let Some(raw_href) = child.attribute("href", XLINK_NS)
+                    && !raw_href.trim().is_empty()
+                {
+                    self.follow_href(
+                        raw_href.trim(),
+                        depth.saturating_add(1),
+                        active,
+                        completed,
+                        visited,
+                        expanded,
+                        dag_hits,
+                        max_depth,
+                    )?;
+                } else {
+                    self.dfs(
+                        child,
+                        depth.saturating_add(1),
+                        active,
+                        completed,
+                        visited,
+                        expanded,
+                        dag_hits,
+                        max_depth,
+                    )?;
+                }
+            }
+            Ok(())
+        })();
 
         active.remove(&nid);
         completed.insert(nid);
+        res
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn follow_href(
+        &self,
+        href: &str,
+        next_depth: usize,
+        active: &mut HashSet<NodeId>,
+        completed: &mut HashSet<NodeId>,
+        visited: &mut Vec<NodeId>,
+        expanded: &mut usize,
+        dag_hits: &mut usize,
+        max_depth: &mut usize,
+    ) -> Result<(), GmlError> {
+        *expanded = expanded.saturating_add(1);
+        if *expanded > self.options.max_expanded_references {
+            return Err(GmlError::new(
+                GmlFailureKind::LimitExceeded,
+                "GML expanded xlink:href references exceeded limit.",
+                Some(href.to_owned()),
+            ));
+        }
+        let Some(frag) = href.strip_prefix('#') else {
+            return Err(GmlError::new(
+                GmlFailureKind::ReferenceResolutionFailed,
+                format!(
+                    "External or non-fragment xlink:href '{href}' cannot be fetched during ambient traversal."
+                ),
+                Some(href.to_owned()),
+            ));
+        };
+        let target_id = self.id_index.resolve(frag)?;
+        if active.contains(&target_id) {
+            return Err(GmlError::new(
+                GmlFailureKind::CycleDetected,
+                format!("Cycle detected following xlink:href '{href}'."),
+                Some(href.to_owned()),
+            ));
+        }
+        if completed.contains(&target_id) {
+            *dag_hits = dag_hits.saturating_add(1);
+            return Ok(());
+        }
+        if let Some(target_el) = self.document.element(target_id) {
+            self.dfs(
+                target_el, next_depth, active, completed, visited, expanded, dag_hits, max_depth,
+            )?;
+        }
         Ok(())
     }
 }

@@ -6,6 +6,12 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "Zero-reflection proc-macro derives for CoreXml Rust serialization and deserialization"
+readme = "../../README.md"
+keywords = ["xml", "derive", "proc-macro", "serialization", "corexml"]
+categories = ["development-tools::procedural-macro-helpers", "encoding"]
+
+[package.metadata.docs.rs]
+rustdoc-args = ["--cfg", "docsrs"]
 
 [lib]
 proc-macro = true
@@ -13,7 +19,7 @@ proc-macro = true
 [dependencies]
 proc-macro2 = { workspace = true }
 quote = { workspace = true }
-syn = { workspace = true }
+syn = { workspace = true, features = ["extra-traits"] }
 
 [lints]
 workspace = true

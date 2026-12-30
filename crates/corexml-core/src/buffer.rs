@@ -54,9 +54,31 @@ impl ScrubbedBuf {
         self.inner.capacity()
     }
 
+    /// Appends a single byte into the buffer.
+    #[inline]
+    pub fn push(&mut self, byte: u8) {
+        self.inner.push(byte);
+    }
+
+    /// Reserves capacity for at least `additional` more bytes.
+    #[inline]
+    pub fn reserve(&mut self, additional: usize) {
+        self.inner.reserve(additional);
+    }
+
     /// Appends `slice` into the buffer.
+    #[inline]
     pub fn extend_from_slice(&mut self, slice: &[u8]) {
         self.inner.extend_from_slice(slice);
+    }
+
+    /// Truncates the buffer to `len` bytes, volatile-zeroizing any discarded tail bytes first.
+    #[allow(clippy::disallowed_methods)]
+    pub fn scrub_truncate(&mut self, len: usize) {
+        if let Some(tail) = self.inner.get_mut(len..) {
+            tail.zeroize();
+            self.inner.truncate(len);
+        }
     }
 
     /// Performs a single-pass volatile wipe over the written bytes (`0..len`), then resets
@@ -150,12 +172,20 @@ impl ScrubbedString {
         self.inner.capacity()
     }
 
+    /// Reserves capacity for at least `additional` more bytes.
+    #[inline]
+    pub fn reserve(&mut self, additional: usize) {
+        self.inner.reserve(additional);
+    }
+
     /// Appends a string slice to the end of the buffer.
+    #[inline]
     pub fn push_str(&mut self, value: &str) {
         self.inner.push_str(value);
     }
 
     /// Appends a character to the end of the buffer.
+    #[inline]
     pub fn push(&mut self, ch: char) {
         self.inner.push(ch);
     }

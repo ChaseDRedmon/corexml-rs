@@ -16,6 +16,7 @@ use crate::models::{
 };
 use crate::path::resolve_asset_path;
 
+// corexml-lint: allow(CXML9009) -- SMPTE IMF legacy-SHA1 denylist/opt-in URI constant
 const SHA1_URI: &str = "http://www.w3.org/2000/09/xmldsig#sha1";
 const SHA256_URI: &str = "http://www.w3.org/2001/04/xmlenc#sha256";
 const SHA384_URI: &str = "http://www.w3.org/2001/04/xmldsig-more#sha384";

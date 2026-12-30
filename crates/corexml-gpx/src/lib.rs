@@ -15,5 +15,5 @@ pub use error::{
 pub use models::{
     GpxBounds, GpxDocument, GpxLink, GpxMetadata, GpxPoint, GpxRoute, GpxTrack, GpxTrackSegment,
 };
-pub use reader::GpxReader;
-pub use writer::GpxWriter;
+pub use reader::{GpxItem, GpxItemKind, GpxReader, GpxStreamReader};
+pub use writer::{GpxStreamWriter, GpxWriter};

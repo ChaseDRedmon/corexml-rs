@@ -49,6 +49,7 @@ pub fn write_ebms3_soap_envelope(
     w.write_end_element()?;
     w.write_start_element("env:Body")?;
     if let Some(body) = body_xml_opt {
+        // corexml-lint: allow(CXML8020) -- splices pre-validated SOAP body XML fragment into envelope
         w.write_raw_xml(body)?;
     }
     w.write_end_element()?;
@@ -61,6 +62,70 @@ pub fn write_ebms3_soap_envelope(
         ));
     }
     Ok(out)
+}
+
+/// Parses a standalone `<eb:Messaging>` element (such as verified canonical bytes from
+/// WS-Security signature verification) under bounded limits (DTDs hard-rejected).
+pub fn parse_ebms3_messaging_xml(
+    messaging_xml: &[u8],
+    limits: &As4Limits,
+) -> Result<EbMs3Messaging, As4Error> {
+    limits.validate()?;
+    if messaging_xml.is_empty() {
+        return Err(As4Error::new(
+            As4FailureKind::InvalidInput,
+            "CXML_AS4_EMPTY_INPUT",
+        ));
+    }
+    if messaging_xml.len() > limits.max_soap_bytes {
+        return Err(As4Error::new(
+            As4FailureKind::LimitExceeded,
+            "CXML_AS4_LIMIT_SOAP_BYTES",
+        ));
+    }
+    let doc = XmlDocument::parse(
+        messaging_xml,
+        XmlDocumentOptions {
+            reader_options: Utf8XmlReaderOptions {
+                max_depth: limits.max_depth,
+                max_document_bytes: limits.max_soap_bytes,
+                max_attributes_per_element: limits.max_attributes,
+                allow_dtd: false,
+                ..Utf8XmlReaderOptions::default()
+            },
+            max_document_bytes: limits.max_soap_bytes,
+            ..XmlDocumentOptions::default()
+        },
+    )?;
+    let msg = doc.root();
+    if msg.namespace_uri() != EBMS3_NS || msg.local_name() != "Messaging" {
+        return Err(As4Error::new(
+            As4FailureKind::InvalidInput,
+            "CXML_AS4_INVALID_MESSAGING",
+        ));
+    }
+    let wsu_id = msg.attribute("Id", WSU_NS).map(str::to_owned);
+    let um_el = msg.first_child_element("UserMessage", EBMS3_NS);
+    let sm_el = msg.first_child_element("SignalMessage", EBMS3_NS);
+    if um_el.is_some() == sm_el.is_some() {
+        return Err(As4Error::new(
+            As4FailureKind::InvalidInput,
+            "CXML_AS4_INVALID_MESSAGING",
+        ));
+    }
+    let user_message = match um_el {
+        Some(el) => Some(parse_user_message(el, limits)?),
+        None => None,
+    };
+    let signal_message = match sm_el {
+        Some(el) => Some(parse_signal_message(el)?),
+        None => None,
+    };
+    Ok(EbMs3Messaging {
+        user_message,
+        signal_message,
+        wsu_id,
+    })
 }
 
 /// Parses `<eb:Messaging>` from a SOAP 1.2 envelope (DTDs hard-rejected).
@@ -544,7 +609,7 @@ pub(crate) fn format_utc(unix_secs: i64) -> String {
     )
 }
 
-fn parse_utc(s: &str) -> Result<i64, As4Error> {
+pub(crate) fn parse_utc(s: &str) -> Result<i64, As4Error> {
     let bad = || As4Error::new(As4FailureKind::InvalidInput, "CXML_AS4_INVALID_TIMESTAMP");
     let b = s.as_bytes();
     if b.len() < 20

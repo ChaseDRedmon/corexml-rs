@@ -15,7 +15,7 @@ pub struct CityGmlBuilding {
     pub measured_height: Option<f64>,
     /// Optional storeys above ground.
     pub storeys_above_ground: Option<i32>,
-    /// Optional SRS metadata.
+    /// Optional SRS metadata (from `<boundedBy>/<gml:Envelope>` or building attributes).
     pub srs_metadata: Option<GmlSrsMetadata>,
 }
 
@@ -66,41 +66,33 @@ pub struct OwsExceptionReport {
 pub struct CityGmlOwsBindings;
 
 impl CityGmlOwsBindings {
-    /// Reads a CityGML `<CityModel>` from `document`.
+    /// Reads a CityGML 2.0/3.0 `<CityModel>` from `document`, requiring root `<CityModel>`.
     pub fn read_city_model(document: &XmlDocument) -> Result<CityGmlModel, GmlError> {
         let root = document.root();
-        let name = root
-            .child_elements()
-            .find(|c| c.local_name() == "name")
-            .map(|c| c.inner_text().as_str().trim().to_owned());
+        if root.local_name() != "CityModel" {
+            return Err(GmlError::new(
+                GmlFailureKind::InvalidStructure,
+                format!("Expected root <CityModel>, found <{}>.", root.local_name()),
+                Some(root.local_name().to_owned()),
+            ));
+        }
+
+        let mut name = None;
         let mut buildings = Vec::new();
-        for el in root.descendants(false) {
-            if el.local_name() == "Building" {
-                let gml_id = el
-                    .attribute("id", GML_32_NS)
-                    .or_else(|| el.attribute("id", GML_31_NS))
-                    .map(str::to_owned);
-                let bname = el
-                    .child_elements()
-                    .find(|c| c.local_name() == "name")
-                    .map(|c| c.inner_text().as_str().trim().to_owned());
-                let measured_height = el
-                    .child_elements()
-                    .find(|c| c.local_name() == "measuredHeight")
-                    .and_then(|c| c.inner_text().as_str().trim().parse::<f64>().ok())
-                    .filter(|v| v.is_finite());
-                let storeys_above_ground = el
-                    .child_elements()
-                    .find(|c| c.local_name() == "storeysAboveGround")
-                    .and_then(|c| c.inner_text().as_str().trim().parse::<i32>().ok());
-                let srs_metadata = GmlSrsMetadata::from_element(el, 3).ok();
-                buildings.push(CityGmlBuilding {
-                    gml_id,
-                    name: bname,
-                    measured_height,
-                    storeys_above_ground,
-                    srs_metadata,
-                });
+        for child in root.child_elements() {
+            match child.local_name() {
+                "name" => name = Some(child.inner_text().as_str().trim().to_owned()),
+                "cityObjectMember" => {
+                    for member in child.child_elements() {
+                        if member.local_name() == "Building" {
+                            buildings.push(read_building(member)?);
+                        }
+                    }
+                }
+                "Building" => {
+                    buildings.push(read_building(child)?);
+                }
+                _ => {}
             }
         }
         Ok(CityGmlModel {
@@ -110,7 +102,7 @@ impl CityGmlOwsBindings {
         })
     }
 
-    /// Reads an `<ows:BoundingBox>` element.
+    /// Reads an `<ows:BoundingBox>` element, requiring non-empty equal-length finite corners.
     pub fn read_ows_bounding_box(el: XmlElementView<'_>) -> Result<OwsBoundingBox, GmlError> {
         let crs = el.attribute("crs", "").map(str::to_owned);
         let lower_raw = el
@@ -121,7 +113,7 @@ impl CityGmlOwsBindings {
                 GmlError::new(
                     GmlFailureKind::InvalidStructure,
                     "OWS BoundingBox missing LowerCorner.",
-                    None,
+                    Some(el.local_name().to_owned()),
                 )
             })?;
         let upper_raw = el
@@ -132,16 +124,16 @@ impl CityGmlOwsBindings {
                 GmlError::new(
                     GmlFailureKind::InvalidStructure,
                     "OWS BoundingBox missing UpperCorner.",
-                    None,
+                    Some(el.local_name().to_owned()),
                 )
             })?;
         let lower_corner = parse_corner(&lower_raw)?;
         let upper_corner = parse_corner(&upper_raw)?;
-        if lower_corner.len() != upper_corner.len() {
+        if lower_corner.is_empty() || lower_corner.len() != upper_corner.len() {
             return Err(GmlError::new(
                 GmlFailureKind::InvalidCoordinate,
-                "OWS LowerCorner and UpperCorner dimensions do not match.",
-                None,
+                "OWS BoundingBox LowerCorner and UpperCorner must be non-empty and equal length.",
+                Some(el.local_name().to_owned()),
             ));
         }
         Ok(OwsBoundingBox {
@@ -151,11 +143,21 @@ impl CityGmlOwsBindings {
         })
     }
 
-    /// Reads an `<ows:ExceptionReport>` from `document`.
+    /// Reads an `<ows:ExceptionReport>` from `document`, requiring root `<ExceptionReport>`.
     pub fn read_ows_exception_report(
         document: &XmlDocument,
     ) -> Result<OwsExceptionReport, GmlError> {
         let root = document.root();
+        if root.local_name() != "ExceptionReport" {
+            return Err(GmlError::new(
+                GmlFailureKind::InvalidStructure,
+                format!(
+                    "Expected root <ExceptionReport>, found <{}>.",
+                    root.local_name()
+                ),
+                Some(root.local_name().to_owned()),
+            ));
+        }
         let version = root.attribute("version", "").unwrap_or("").to_owned();
         let mut exceptions = Vec::new();
         for ex in root.child_elements() {
@@ -183,6 +185,61 @@ impl CityGmlOwsBindings {
             exceptions,
         })
     }
+}
+
+fn read_building(el: XmlElementView<'_>) -> Result<CityGmlBuilding, GmlError> {
+    let gml_id = el
+        .attribute("id", GML_32_NS)
+        .or_else(|| el.attribute("id", GML_31_NS))
+        .map(str::to_owned);
+    let mut name = None;
+    let mut measured_height = None;
+    let mut storeys_above_ground = None;
+    let mut srs_metadata = None;
+
+    for ch in el.child_elements() {
+        match ch.local_name() {
+            "name" => name = Some(ch.inner_text().as_str().trim().to_owned()),
+            "measuredHeight" => {
+                if let Ok(h) = ch.inner_text().as_str().trim().parse::<f64>()
+                    && h.is_finite()
+                {
+                    measured_height = Some(h);
+                }
+            }
+            "storeysAboveGround" => {
+                if let Ok(s) = ch.inner_text().as_str().trim().parse::<i32>() {
+                    storeys_above_ground = Some(s);
+                }
+            }
+            "boundedBy" => {
+                if let Some(env) = ch.child_elements().find(|e| {
+                    e.local_name() == "Envelope"
+                        && (e.namespace_uri() == GML_32_NS || e.namespace_uri() == GML_31_NS)
+                }) {
+                    srs_metadata = Some(GmlSrsMetadata::from_element(env, 2)?);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if srs_metadata.is_none()
+        && (el.attribute("srsName", "").is_some()
+            || el.attribute("srsDimension", "").is_some()
+            || el.attribute("axisLabels", "").is_some()
+            || el.attribute("uomLabels", "").is_some())
+    {
+        srs_metadata = Some(GmlSrsMetadata::from_element(el, 3)?);
+    }
+
+    Ok(CityGmlBuilding {
+        gml_id,
+        name,
+        measured_height,
+        storeys_above_ground,
+        srs_metadata,
+    })
 }
 
 fn parse_corner(raw: &str) -> Result<Vec<f64>, GmlError> {

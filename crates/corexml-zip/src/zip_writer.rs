@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::io::Write as _;
 
-use corexml_core::{ScrubbedBuf, Utf8XmlReader, Utf8XmlReaderOptions};
+use corexml_core::{ScrubbedBuf, Utf8XmlReader, Utf8XmlReaderOptions, Utf8XmlWriterOptions};
 use flate2::Compression;
 use flate2::write::DeflateEncoder;
 
@@ -11,6 +11,7 @@ use crate::crc32::crc32_ieee;
 use crate::error::{ZipError, ZipFailureKind};
 use crate::limits::XmlZipPackageLimits;
 use crate::path::{validate_zip_entry_path, zip_collision_key};
+use crate::xml_part::XmlZipXmlPartWriter;
 
 const LFH_SIG: u32 = 0x0403_4B50;
 const CDH_SIG: u32 = 0x0201_4B50;
@@ -145,6 +146,28 @@ impl XmlZipPackageWriter {
             local_offset,
         });
         Ok(())
+    }
+
+    /// Opens a streaming [`XmlZipXmlPartWriter`] targeting entry `name` (validates path up front).
+    pub fn open_xml_part_writer(
+        &mut self,
+        name: &str,
+        writer_opts: Utf8XmlWriterOptions,
+        deflate: bool,
+    ) -> Result<XmlZipXmlPartWriter<'_>, ZipError> {
+        let is_dir = validate_zip_entry_path(name, &self.limits)?;
+        if is_dir {
+            return Err(ZipError::new(
+                ZipFailureKind::InvalidPath,
+                "CXML_ZIP_XML_DIR_PATH",
+            ));
+        }
+        Ok(XmlZipXmlPartWriter::new(
+            self,
+            name.to_owned(),
+            writer_opts,
+            deflate,
+        ))
     }
 
     /// Validates DTD-prohibited well-formedness and writes an XML entry.

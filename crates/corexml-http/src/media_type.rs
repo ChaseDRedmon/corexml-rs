@@ -157,6 +157,70 @@ pub fn is_xml_parsed(parsed: &ParsedMediaType) -> bool {
         && (parsed.subtype == "xml" || parsed.subtype.ends_with("+xml"))
 }
 
+/// Parsed `multipart/related` header supporting both MTOM/XOP (`application/xop+xml`) and
+/// SOAP-with-Attachments (`application/soap+xml` / `text/xml`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MultipartRelatedContentType {
+    /// MIME `boundary` token.
+    pub boundary: String,
+    /// Root part `type` parameter (e.g., `"application/xop+xml"` or `"application/soap+xml"`).
+    pub root_type: String,
+    /// Optional normalized `start` Content-ID (without angle brackets).
+    pub start: Option<String>,
+    /// Optional `start-info` media type.
+    pub start_info: Option<String>,
+}
+
+/// Parses a `multipart/related` header accepting `application/xop+xml`, `application/soap+xml`,
+/// or `text/xml` as the root part media type.
+pub fn parse_multipart_related_content_type(
+    header_value: &str,
+) -> Result<MultipartRelatedContentType, HttpXmlError> {
+    let parsed = parse_media_type(header_value)?;
+    if parsed.media_type != "multipart" || parsed.subtype != "related" {
+        return Err(HttpXmlError::new(
+            HttpXmlFailureKind::UnsupportedMediaType,
+            "CXML_HTTP_NOT_MULTIPART_RELATED",
+        ));
+    }
+    let Some(root_type) = parsed.param("type") else {
+        return Err(HttpXmlError::new(
+            HttpXmlFailureKind::UnsupportedMediaType,
+            "CXML_HTTP_MISSING_MTOM_TYPE",
+        ));
+    };
+    let lower_root = root_type.to_ascii_lowercase();
+    if !matches!(
+        lower_root.as_str(),
+        "application/xop+xml" | "application/soap+xml" | "text/xml"
+    ) {
+        return Err(HttpXmlError::new(
+            HttpXmlFailureKind::UnsupportedMediaType,
+            "CXML_HTTP_UNSUPPORTED_MTOM_TYPE",
+        ));
+    }
+    let Some(boundary) = parsed.param("boundary").filter(|b| !b.is_empty()) else {
+        return Err(HttpXmlError::new(
+            HttpXmlFailureKind::InvalidMediaType,
+            "CXML_HTTP_MISSING_BOUNDARY",
+        ));
+    };
+    if !is_valid_boundary(boundary) {
+        return Err(HttpXmlError::new(
+            HttpXmlFailureKind::InvalidMediaType,
+            "CXML_HTTP_BAD_BOUNDARY",
+        ));
+    }
+    let start = parsed.param("start").map(normalize_cid_str);
+    let start_info = parsed.param("start-info").map(str::to_owned);
+    Ok(MultipartRelatedContentType {
+        boundary: boundary.to_owned(),
+        root_type: lower_root,
+        start,
+        start_info,
+    })
+}
+
 /// Parses an MTOM/XOP `multipart/related; type="application/xop+xml"` header.
 pub fn parse_mtom_content_type(header_value: &str) -> Result<MtomContentType, HttpXmlError> {
     let parsed = parse_media_type(header_value)?;

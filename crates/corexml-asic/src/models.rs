@@ -1,4 +1,4 @@
-//! Models, error types, and verification options for ETSI ASiC-S and ASiC-E containers.
+//! Models, limits, error types, and verification options for ETSI ASiC-S and ASiC-E containers.
 
 use std::fmt;
 
@@ -20,13 +20,13 @@ pub enum AsicContainerProfile {
 /// Structured failure category for ASiC container creation and verification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AsicFailureKind {
-    /// Invalid input or profile layout (e.g., multiple/nested files in ASiC-S).
+    /// Invalid input or profile layout (e.g., multiple/nested files in ASiC-S, unexpected META-INF).
     InvalidContainer,
     /// Stored-first `mimetype` entry invalid or unrecognized.
     InvalidMimetype,
     /// `META-INF/manifest.xml` invalid or failed 1-to-1 bijection with payload entries.
     ManifestMismatch,
-    /// `META-INF/signatures*.xml` missing, malformed, or contained zero signatures.
+    /// `META-INF/signatures*.xml` missing, malformed, duplicate ID, or contained zero signatures.
     InvalidSignaturesWrapper,
     /// DTD, PI, or comment rejected fail-closed inside container metadata XML.
     DisallowedXmlConstruct,
@@ -69,7 +69,13 @@ impl From<ZipError> for AsicError {
 
 impl From<XmlSecurityError> for AsicError {
     fn from(err: XmlSecurityError) -> Self {
-        Self::new(AsicFailureKind::SignatureInvalid, err.code)
+        let kind = match err.code {
+            "CXML_XADES_REFERENCE_COUNT_MISMATCH" | "CXML_XADES_MISSING_TARGET_REFERENCE" => {
+                AsicFailureKind::IncompleteSignatureCoverage
+            }
+            _ => AsicFailureKind::SignatureInvalid,
+        };
+        Self::new(kind, err.code)
     }
 }
 
@@ -81,6 +87,52 @@ impl From<XmlProcessingError> for AsicError {
         };
         Self::new(kind, "CXML_ASIC_XML_ERROR")
     }
+}
+
+/// Resource and DoS-prevention limits enforced by [`crate::AsicContainerReader`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct AsicLimits {
+    /// Maximum `META-INF/signatures*.xml` files per container (default `16`).
+    pub max_signature_files: usize,
+    /// Maximum `<ds:Signature>` elements inside a single signature wrapper file (default `32`).
+    pub max_signatures_per_file: usize,
+    /// Maximum UTF-8 bytes allowed for `META-INF/manifest.xml` (default `4 MiB`).
+    pub max_manifest_bytes: usize,
+    /// Maximum UTF-8 bytes allowed for a single `META-INF/signatures*.xml` file (default `4 MiB`).
+    pub max_signature_file_bytes: usize,
+    /// Maximum references per detached signature (default `4_096`).
+    pub max_references_per_signature: usize,
+    /// Maximum archive entry path length in bytes (default `512`).
+    pub max_path_length: usize,
+    /// Underlying ZIP container limits.
+    pub zip_limits: XmlZipPackageLimits,
+}
+
+impl Default for AsicLimits {
+    fn default() -> Self {
+        Self {
+            max_signature_files: 16,
+            max_signatures_per_file: 32,
+            max_manifest_bytes: 4 * 1024 * 1024,
+            max_signature_file_bytes: 4 * 1024 * 1024,
+            max_references_per_signature: 4_096,
+            max_path_length: 512,
+            zip_limits: XmlZipPackageLimits::default(),
+        }
+    }
+}
+
+/// Metadata for a verified payload entry returned by [`crate::AsicContainerReader`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AsicVerifiedEntry {
+    /// Normalized ZIP entry path.
+    pub path: String,
+    /// RFC 3986 percent-encoded detached `<ds:Reference/@URI>` covered by signatures.
+    pub reference_uri: String,
+    /// Manifest media type (populated for ASiC-E; `None` for ASiC-S).
+    pub media_type: Option<String>,
+    /// Verified actual decompressed payload byte length.
+    pub byte_length: u64,
 }
 
 /// Data object written into an ASiC container.

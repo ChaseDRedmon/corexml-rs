@@ -13,10 +13,10 @@ use corexml_c14n::{
 use corexml_catalogs::{XmlCatalog, XmlCatalogOptions};
 use corexml_compression::{ZstdXmlLimits, decompress_zstd_xml};
 use corexml_core::{
-    MIN_BACKOFF_BYTES, ScrubbedBuf, Utf8XmlReader, Utf8XmlReaderOptions, Utf8XmlWriter,
-    Utf8XmlWriterOptions, Xml10Edition, XmlStreamingRetryState, XmlVersion, decode_xml_bytes,
-    decode_xsd_base64, detect_encoding, parse_xsd_bool, parse_xsd_datetime, parse_xsd_duration,
-    parse_xsi_nil, validate_strict_utf8_no_bom_conflict,
+    MIN_BACKOFF_BYTES, ScrubbedBuf, Utf8TokenReader, Utf8XmlReader, Utf8XmlReaderOptions,
+    Utf8XmlWriter, Utf8XmlWriterOptions, Xml10Edition, XmlStreamingRetryState, XmlVersion,
+    decode_xml_bytes, decode_xsd_base64, detect_encoding, parse_xsd_bool, parse_xsd_datetime,
+    parse_xsd_duration, parse_xsi_nil, validate_strict_utf8_no_bom_conflict,
 };
 use corexml_crypto::{
     AwsLcEcdsaSigner, EcCurve, StaticDecryptionKeyResolver, StaticPublicKeyTrustPolicy,
@@ -96,6 +96,7 @@ pub fn fuzz_utf8_reader(bytes: &[u8]) {
             max_name_length: 1024,
             max_char_ref_length: None,
             allow_dtd: false,
+            fragment_mode: false,
             zero_buffers_on_drop: true,
         },
         Utf8XmlReaderOptions {
@@ -108,6 +109,7 @@ pub fn fuzz_utf8_reader(bytes: &[u8]) {
             max_name_length: 1024,
             max_char_ref_length: None,
             allow_dtd: false,
+            fragment_mode: false,
             zero_buffers_on_drop: true,
         },
         Utf8XmlReaderOptions {
@@ -120,9 +122,16 @@ pub fn fuzz_utf8_reader(bytes: &[u8]) {
             max_name_length: 1024,
             max_char_ref_length: None,
             allow_dtd: false,
+            fragment_mode: false,
             zero_buffers_on_drop: true,
         },
     ];
+
+    if let Some(opts) = variants.first().copied()
+        && let Ok(mut tr) = Utf8TokenReader::new(bounded, opts)
+    {
+        while let Ok(Some(_)) = tr.read_token() {}
+    }
 
     for opts in variants {
         if let Ok(mut reader) = Utf8XmlReader::new(bounded, opts) {
@@ -778,6 +787,7 @@ pub fn fuzz_as4_rm_wsdl(bytes: &[u8]) {
         max_properties: 16,
         max_depth: 16,
         max_attributes: 16,
+        ..As4Limits::default()
     };
     let _ = parse_ebms3_soap_envelope(bounded, &as4_limits);
     let _ = parse_mime_package(bounded, "as4", &as4_limits);

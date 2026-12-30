@@ -4,13 +4,14 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use corexml_core::{Utf8XmlWriter, Utf8XmlWriterOptions};
 use corexml_dom::{XmlDomNodeKind, XmlElementView};
 
 use crate::error::{
-    NS_IX10, NS_IX11, NS_LINK, NS_XBRLI, NS_XLINK, NS_XML, NS_XSI, XbrlDecimal, XbrlError,
-    XbrlFailureKind, XbrlLimits, parse_doc_strict,
+    NS_IX10, NS_IX11, NS_IXT3, NS_IXT4, NS_IXT5, NS_LINK, NS_XBRLI, NS_XLINK, NS_XML, NS_XSI,
+    XbrlDecimal, XbrlError, XbrlFailureKind, XbrlLimits, parse_doc_strict,
 };
-use crate::instance::{parse_context_dom, parse_unit_dom, resolve_qname_on_element};
+use crate::instance::{days_in_month, parse_context_dom, parse_unit_dom, resolve_qname_on_element};
 use crate::model::{XbrlExpandedName, XbrlFact, XbrlFactKind, XbrlFootnote, XbrlInstance};
 
 /// Extractor for XHTML/Inline XBRL 1.0/1.1 documents.
@@ -18,6 +19,15 @@ use crate::model::{XbrlExpandedName, XbrlFact, XbrlFactKind, XbrlFootnote, XbrlI
 pub struct InlineXbrlExtractor;
 
 impl InlineXbrlExtractor {
+    /// Extracts an exact-decimal [`XbrlInstance`] from an XHTML/iXBRL string.
+    pub fn extract_str(
+        xhtml: &str,
+        limits: &XbrlLimits,
+        require_language_on_non_numeric: bool,
+    ) -> Result<XbrlInstance, XbrlError> {
+        Self::extract(xhtml.as_bytes(), limits, require_language_on_non_numeric)
+    }
+
     /// Extracts an exact-decimal [`XbrlInstance`] from UTF-8 XHTML/iXBRL bytes.
     pub fn extract(
         utf8_xhtml: &[u8],
@@ -92,7 +102,7 @@ impl InlineXbrlExtractor {
                             ));
                         }
                         let lang = resolve_inherited_xml_lang(el);
-                        let text = extract_text_without_excluded(el, false)?;
+                        let text = extract_text_without_excluded(el, false, limits)?;
                         footnotes.insert(
                             fid.clone(),
                             XbrlFootnote {
@@ -283,6 +293,16 @@ impl InlineXbrlExtractor {
                         "Invalid ix:nonFraction decimals attribute.",
                     ));
                 }
+                if let Some(p) = precision.as_deref()
+                    && p != "INF"
+                    && p.parse::<u32>().is_err()
+                {
+                    return Err(XbrlError::new(
+                        XbrlFailureKind::InvalidFormat,
+                        "CXML_IXBRL_BAD_PRECISION",
+                        "Invalid ix:nonFraction precision attribute.",
+                    ));
+                }
 
                 let sign_attr = el.attribute("sign", "");
                 let scale_attr = el.attribute("scale", "");
@@ -418,7 +438,7 @@ fn collect_with_continuations<'a>(
     escape_markup: bool,
     limits: &XbrlLimits,
 ) -> Result<String, XbrlError> {
-    let mut out = extract_text_without_excluded(start, escape_markup)?;
+    let mut out = extract_text_without_excluded(start, escape_markup, limits)?;
     let mut next_id = start.attribute("continuedAt", "").map(str::to_owned);
     let mut visited: HashSet<String> = HashSet::new();
     if let Some(id) = start.attribute("id", "") {
@@ -449,7 +469,15 @@ fn collect_with_continuations<'a>(
                 "continuedAt references missing ix:continuation id.",
             ));
         };
-        out.push_str(&extract_text_without_excluded(cont_el, escape_markup)?);
+        let chunk = extract_text_without_excluded(cont_el, escape_markup, limits)?;
+        if out.len().saturating_add(chunk.len()) > limits.max_document_bytes {
+            return Err(XbrlError::new(
+                XbrlFailureKind::LimitExceeded,
+                "CXML_IXBRL_FACT_TOO_LARGE",
+                "Concatenated iXBRL continuation payload exceeded max_document_bytes.",
+            ));
+        }
+        out.push_str(&chunk);
         next_id = cont_el.attribute("continuedAt", "").map(str::to_owned);
     }
 
@@ -459,17 +487,76 @@ fn collect_with_continuations<'a>(
 fn extract_text_without_excluded(
     el: XmlElementView<'_>,
     escape_markup: bool,
+    limits: &XbrlLimits,
 ) -> Result<String, XbrlError> {
+    if escape_markup {
+        let mut w = Utf8XmlWriter::new(Utf8XmlWriterOptions::default());
+        let map_w = |e: corexml_core::XmlProcessingError| {
+            XbrlError::new(
+                XbrlFailureKind::InvalidXml,
+                "CXML_IXBRL_ESCAPE_WRITE",
+                format!("Failed to serialize escaped iXBRL content: {e}"),
+            )
+        };
+        let mut estimated_bytes = 0usize;
+        w.write_start_element("__ix_frag__").map_err(map_w)?;
+        write_escaped_children(el, &mut w, &mut estimated_bytes, limits.max_document_bytes)?;
+        w.write_end_element().map_err(map_w)?;
+        let buf = w.finish().map_err(map_w)?;
+        let full = std::str::from_utf8(buf.as_slice()).map_err(|_| {
+            XbrlError::new(
+                XbrlFailureKind::InvalidXml,
+                "CXML_IXBRL_ESCAPE_UTF8",
+                "Escaped iXBRL fragment was not valid UTF-8.",
+            )
+        })?;
+        let inner = if full == "<__ix_frag__/>" {
+            ""
+        } else {
+            full.strip_prefix("<__ix_frag__>")
+                .and_then(|s| s.strip_suffix("</__ix_frag__>"))
+                .unwrap_or(full)
+        };
+        if inner.len() > limits.max_document_bytes {
+            return Err(XbrlError::new(
+                XbrlFailureKind::LimitExceeded,
+                "CXML_IXBRL_FACT_TOO_LARGE",
+                "Escaped iXBRL content exceeded max_document_bytes.",
+            ));
+        }
+        return Ok(inner.to_owned());
+    }
     let mut out = String::new();
-    append_children_text(el, escape_markup, &mut out);
+    append_children_text(el, &mut out, limits.max_document_bytes)?;
     Ok(out)
 }
 
-fn append_children_text(el: XmlElementView<'_>, escape_markup: bool, out: &mut String) {
+fn write_escaped_children(
+    el: XmlElementView<'_>,
+    w: &mut Utf8XmlWriter,
+    estimated_bytes: &mut usize,
+    max_bytes: usize,
+) -> Result<(), XbrlError> {
+    let map_w = |e: corexml_core::XmlProcessingError| {
+        XbrlError::new(
+            XbrlFailureKind::InvalidXml,
+            "CXML_IXBRL_ESCAPE_WRITE",
+            format!("Failed to serialize escaped iXBRL content: {e}"),
+        )
+    };
     for node in el.child_nodes() {
         match node.kind() {
             XmlDomNodeKind::Text | XmlDomNodeKind::CData | XmlDomNodeKind::Whitespace => {
-                out.push_str(node.text());
+                let txt = node.text();
+                *estimated_bytes = estimated_bytes.saturating_add(txt.len());
+                if *estimated_bytes > max_bytes {
+                    return Err(XbrlError::new(
+                        XbrlFailureKind::LimitExceeded,
+                        "CXML_IXBRL_FACT_TOO_LARGE",
+                        "Escaped iXBRL content exceeded max_document_bytes.",
+                    ));
+                }
+                w.write_text(txt).map_err(map_w)?;
             }
             XmlDomNodeKind::Element => {
                 let Some(ch) = node.as_element() else {
@@ -478,25 +565,119 @@ fn append_children_text(el: XmlElementView<'_>, escape_markup: bool, out: &mut S
                 if is_ix_ns(ch.namespace_uri()) && ch.local_name() == "exclude" {
                     continue;
                 }
-                if escape_markup {
-                    if let Ok(s) = std::str::from_utf8(ch.raw_utf8_slice()) {
-                        out.push_str(s);
-                    }
-                } else {
-                    append_children_text(ch, false, out);
+                let qname = ch.qname();
+                *estimated_bytes =
+                    estimated_bytes.saturating_add(qname.len().saturating_mul(2).saturating_add(5));
+                if *estimated_bytes > max_bytes {
+                    return Err(XbrlError::new(
+                        XbrlFailureKind::LimitExceeded,
+                        "CXML_IXBRL_FACT_TOO_LARGE",
+                        "Escaped iXBRL content exceeded max_document_bytes.",
+                    ));
                 }
+                w.write_start_element(qname).map_err(map_w)?;
+                for decl in ch.namespace_decls() {
+                    let prefix = if decl.prefix().is_empty() {
+                        None
+                    } else {
+                        Some(decl.prefix())
+                    };
+                    *estimated_bytes = estimated_bytes
+                        .saturating_add(decl.prefix().len())
+                        .saturating_add(decl.uri().len())
+                        .saturating_add(10);
+                    w.write_namespace_decl(prefix, decl.uri()).map_err(map_w)?;
+                }
+                for attr in ch.attributes() {
+                    *estimated_bytes = estimated_bytes
+                        .saturating_add(attr.qname().len())
+                        .saturating_add(attr.value().len())
+                        .saturating_add(4);
+                    w.write_attribute(attr.qname(), attr.value())
+                        .map_err(map_w)?;
+                }
+                if *estimated_bytes > max_bytes {
+                    return Err(XbrlError::new(
+                        XbrlFailureKind::LimitExceeded,
+                        "CXML_IXBRL_FACT_TOO_LARGE",
+                        "Escaped iXBRL content exceeded max_document_bytes.",
+                    ));
+                }
+                write_escaped_children(ch, w, estimated_bytes, max_bytes)?;
+                w.write_end_element().map_err(map_w)?;
             }
             _ => {}
         }
     }
+    Ok(())
+}
+
+fn append_children_text(
+    el: XmlElementView<'_>,
+    out: &mut String,
+    max_bytes: usize,
+) -> Result<(), XbrlError> {
+    for node in el.child_nodes() {
+        match node.kind() {
+            XmlDomNodeKind::Text | XmlDomNodeKind::CData | XmlDomNodeKind::Whitespace => {
+                let txt = node.text();
+                if out.len().saturating_add(txt.len()) > max_bytes {
+                    return Err(XbrlError::new(
+                        XbrlFailureKind::LimitExceeded,
+                        "CXML_IXBRL_FACT_TOO_LARGE",
+                        "iXBRL fact text exceeded max_document_bytes.",
+                    ));
+                }
+                out.push_str(txt);
+            }
+            XmlDomNodeKind::Element => {
+                let Some(ch) = node.as_element() else {
+                    continue;
+                };
+                if is_ix_ns(ch.namespace_uri()) && ch.local_name() == "exclude" {
+                    continue;
+                }
+                append_children_text(ch, out, max_bytes)?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn validate_ixt_namespace(format: &XbrlExpandedName) -> Result<(), XbrlError> {
+    if matches!(format.namespace_uri.as_str(), NS_IXT3 | NS_IXT4 | NS_IXT5) {
+        Ok(())
+    } else {
+        Err(XbrlError::new(
+            XbrlFailureKind::InvalidFormat,
+            "CXML_IXBRL_UNKNOWN_IXT_NS",
+            "Unsupported or unregistered ixt transformation namespace.",
+        ))
+    }
+}
+
+fn strip_space_separators(s: &str) -> String {
+    s.chars()
+        .filter(|&c| !c.is_whitespace() && c != '\u{00A0}')
+        .collect()
 }
 
 fn apply_numeric_format(raw: &str, format: &XbrlExpandedName) -> Result<String, XbrlError> {
+    validate_ixt_namespace(format)?;
     let trimmed = raw.trim();
     match format.local_name.as_str() {
-        "num-dot-decimal" | "numdotdecimal" => Ok(trimmed.replace(',', "")),
-        "num-comma-decimal" | "numcommadecimal" => Ok(trimmed.replace('.', "").replace(',', ".")),
-        "fixed-zero" | "zerodash" => Ok("0".to_owned()),
+        "num-dot-decimal" | "numdotdecimal" | "numcommadot" => {
+            Ok(strip_space_separators(trimmed).replace(',', ""))
+        }
+        "num-comma-decimal" | "numcommadecimal" | "numdotcomma" => {
+            Ok(strip_space_separators(trimmed)
+                .replace('.', "")
+                .replace(',', "."))
+        }
+        "numspacedot" => Ok(strip_space_separators(trimmed)),
+        "numspacecomma" => Ok(strip_space_separators(trimmed).replace(',', ".")),
+        "fixed-zero" | "fixedzero" | "zerodash" | "numdash" => Ok("0".to_owned()),
         _ => Err(XbrlError::new(
             XbrlFailureKind::InvalidFormat,
             "CXML_IXBRL_UNKNOWN_NUM_FMT",
@@ -506,12 +687,19 @@ fn apply_numeric_format(raw: &str, format: &XbrlExpandedName) -> Result<String, 
 }
 
 fn apply_non_numeric_format(raw: &str, format: &XbrlExpandedName) -> Result<String, XbrlError> {
+    validate_ixt_namespace(format)?;
     let trimmed = raw.trim();
     match format.local_name.as_str() {
-        "boolean-true" => Ok("true".to_owned()),
-        "boolean-false" => Ok("false".to_owned()),
-        "date-month-day-year" => parse_slash_date(trimmed, true),
-        "date-day-month-year" => parse_slash_date(trimmed, false),
+        "boolean-true" | "booleantrue" | "fixed-true" | "fixedtrue" => Ok("true".to_owned()),
+        "boolean-false" | "booleanfalse" | "fixed-false" | "fixedfalse" => Ok("false".to_owned()),
+        "fixed-empty" | "fixedempty" | "nocontent" => Ok(String::new()),
+        "date-month-day-year" | "datemonthdayyear" | "dateslashus" | "datedotus" => {
+            parse_delimited_date(trimmed, DateOrder::Mdy)
+        }
+        "date-day-month-year" | "datedaymonthyear" | "dateslasheu" | "datedoteu" => {
+            parse_delimited_date(trimmed, DateOrder::Dmy)
+        }
+        "date-year-month-day" | "dateyearmonthday" => parse_delimited_date(trimmed, DateOrder::Ymd),
         _ => Err(XbrlError::new(
             XbrlFailureKind::InvalidFormat,
             "CXML_IXBRL_UNKNOWN_FMT",
@@ -520,49 +708,70 @@ fn apply_non_numeric_format(raw: &str, format: &XbrlExpandedName) -> Result<Stri
     }
 }
 
-fn parse_slash_date(raw: &str, month_first: bool) -> Result<String, XbrlError> {
-    let parts: Vec<&str> = raw.split('/').collect();
-    if parts.len() != 3 {
+#[derive(Clone, Copy)]
+enum DateOrder {
+    Mdy,
+    Dmy,
+    Ymd,
+}
+
+fn parse_delimited_date(raw: &str, order: DateOrder) -> Result<String, XbrlError> {
+    let sep = if raw.contains('/') {
+        '/'
+    } else if raw.contains('.') {
+        '.'
+    } else if raw.contains('-') {
+        '-'
+    } else {
         return Err(XbrlError::new(
             XbrlFailureKind::InvalidFormat,
             "CXML_IXBRL_BAD_DATE",
-            "Expected MM/DD/YYYY or DD/MM/YYYY date format.",
-        ));
-    }
-    let (Some(&p0), Some(&p1), Some(&p2)) = (parts.first(), parts.get(1), parts.get(2)) else {
-        return Err(XbrlError::new(
-            XbrlFailureKind::InvalidFormat,
-            "CXML_IXBRL_BAD_DATE",
-            "Invalid date components.",
+            "Expected delimited date format (/, ., or -).",
         ));
     };
-    let (m, d) = if month_first { (p0, p1) } else { (p1, p0) };
-    let month = m.parse::<u32>().map_err(|_| {
-        XbrlError::new(
+    let parts: Vec<&str> = raw.split(sep).collect();
+    let [p0, p1, p2] = parts.as_slice() else {
+        return Err(XbrlError::new(
             XbrlFailureKind::InvalidFormat,
             "CXML_IXBRL_BAD_DATE",
-            "Invalid date month.",
-        )
-    })?;
-    let day = d.parse::<u32>().map_err(|_| {
-        XbrlError::new(
-            XbrlFailureKind::InvalidFormat,
-            "CXML_IXBRL_BAD_DATE",
-            "Invalid date day.",
-        )
-    })?;
-    let year = p2.parse::<u32>().map_err(|_| {
+            "Expected exactly three date components.",
+        ));
+    };
+    let (y_s, m_s, d_s) = match order {
+        DateOrder::Mdy => (*p2, *p0, *p1),
+        DateOrder::Dmy => (*p2, *p1, *p0),
+        DateOrder::Ymd => (*p0, *p1, *p2),
+    };
+    let year = y_s.parse::<u32>().map_err(|_| {
         XbrlError::new(
             XbrlFailureKind::InvalidFormat,
             "CXML_IXBRL_BAD_DATE",
             "Invalid date year.",
         )
     })?;
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || !(1..=9999).contains(&year) {
+    let month = m_s.parse::<u32>().map_err(|_| {
+        XbrlError::new(
+            XbrlFailureKind::InvalidFormat,
+            "CXML_IXBRL_BAD_DATE",
+            "Invalid date month.",
+        )
+    })?;
+    let day = d_s.parse::<u32>().map_err(|_| {
+        XbrlError::new(
+            XbrlFailureKind::InvalidFormat,
+            "CXML_IXBRL_BAD_DATE",
+            "Invalid date day.",
+        )
+    })?;
+    if !(1..=9999).contains(&year)
+        || !(1..=12).contains(&month)
+        || day == 0
+        || day > days_in_month(year, month)
+    {
         return Err(XbrlError::new(
             XbrlFailureKind::InvalidFormat,
             "CXML_IXBRL_BAD_DATE",
-            "Date out of bounds.",
+            "Date out of calendar bounds.",
         ));
     }
     Ok(format!("{year:04}-{month:02}-{day:02}"))

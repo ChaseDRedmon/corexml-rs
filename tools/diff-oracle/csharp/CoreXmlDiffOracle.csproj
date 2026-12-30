@@ -1,0 +1,57 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <CoreXmlRoot Condition="'$(CoreXmlRoot)' == ''">/home/chase/Coding/CSharp/Personal/Libraries/CoreXml</CoreXmlRoot>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="CoreXml">
+      <HintPath>$(CoreXmlRoot)/src/CoreXml/bin/Debug/net10.0/CoreXml.dll</HintPath>
+    </Reference>
+    <Reference Include="CoreXml.Cryptography">
+      <HintPath>$(CoreXmlRoot)/src/CoreXml.Cryptography/bin/Debug/net10.0/CoreXml.Cryptography.dll</HintPath>
+    </Reference>
+    <Reference Include="CoreXml.XPath">
+      <HintPath>$(CoreXmlRoot)/src/CoreXml.XPath/bin/Debug/net10.0/CoreXml.XPath.dll</HintPath>
+    </Reference>
+    <Reference Include="CoreXml.XPath2">
+      <HintPath>$(CoreXmlRoot)/src/CoreXml.XPath2/bin/Debug/net10.0/CoreXml.XPath2.dll</HintPath>
+    </Reference>
+    <Reference Include="CoreXml.Schema">
+      <HintPath>$(CoreXmlRoot)/src/CoreXml.Schema/bin/Debug/net10.0/CoreXml.Schema.dll</HintPath>
+    </Reference>
+    <Reference Include="CoreXml.Schematron">
+      <HintPath>$(CoreXmlRoot)/src/CoreXml.Schematron/bin/Debug/net10.0/CoreXml.Schematron.dll</HintPath>
+    </Reference>
+    <Reference Include="CoreXml.RelaxNg">
+      <HintPath>$(CoreXmlRoot)/src/CoreXml.RelaxNg/bin/Debug/net10.0/CoreXml.RelaxNg.dll</HintPath>
+    </Reference>
+    <Reference Include="CoreXml.Json">
+      <HintPath>$(CoreXmlRoot)/src/CoreXml.Json/bin/Debug/net10.0/CoreXml.Json.dll</HintPath>
+    </Reference>
+    <Reference Include="CoreXml.Svg.Sanitizer">
+      <HintPath>$(CoreXmlRoot)/src/CoreXml.Svg.Sanitizer/bin/Debug/net10.0/CoreXml.Svg.Sanitizer.dll</HintPath>
+    </Reference>
+    <Reference Include="CoreXml.Iso20022">
+      <HintPath>$(CoreXmlRoot)/src/CoreXml.Iso20022/bin/Debug/net10.0/CoreXml.Iso20022.dll</HintPath>
+    </Reference>
+    <Reference Include="CoreXml.Geospatial.Gpx">
+      <HintPath>$(CoreXmlRoot)/src/CoreXml.Geospatial.Gpx/bin/Debug/net10.0/CoreXml.Geospatial.Gpx.dll</HintPath>
+    </Reference>
+    <Reference Include="CoreXml.Media.TimedText">
+      <HintPath>$(CoreXmlRoot)/src/CoreXml.Media.TimedText/bin/Debug/net10.0/CoreXml.Media.TimedText.dll</HintPath>
+    </Reference>
+    <Reference Include="CoreXml.Xbrl">
+      <HintPath>$(CoreXmlRoot)/src/CoreXml.Xbrl/bin/Debug/net10.0/CoreXml.Xbrl.dll</HintPath>
+    </Reference>
+    <Reference Include="CoreXml.Catalogs">
+      <HintPath>$(CoreXmlRoot)/src/CoreXml.Catalogs/bin/Debug/net10.0/CoreXml.Catalogs.dll</HintPath>
+    </Reference>
+    <Reference Include="CoreXml.Packaging.Zip">
+      <HintPath>$(CoreXmlRoot)/src/CoreXml.Packaging.Zip/bin/Debug/net10.0/CoreXml.Packaging.Zip.dll</HintPath>
+    </Reference>
+  </ItemGroup>
+</Project>

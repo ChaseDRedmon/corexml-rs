@@ -1,0 +1,102 @@
+name: Fuzz and Kani Verification
+
+# Manual trigger only while the repository is private.
+# Uncomment the weekly schedule once the repository is made public.
+on:
+  workflow_dispatch:
+    inputs:
+      fuzz_seconds:
+        description: "Max seconds per libFuzzer target"
+        required: false
+        default: "60"
+        type: string
+  # schedule:
+  #   # Run weekly on Sundays at 03:41 UTC
+  #   - cron: "41 3 * * 0"
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  deterministic-regression:
+    name: Deterministic Fuzz Regression & Invariants (stable)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run corexml-fuzz deterministic regression suite
+        run: cargo test -p corexml-fuzz --release
+
+  libfuzzer:
+    name: libFuzzer (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - fuzz_reader
+          - fuzz_writer
+          - fuzz_dom
+          - fuzz_c14n
+          - fuzz_xmldsig_xsw
+          - fuzz_xmlenc_decrypt
+          - fuzz_scalar_and_retry
+          - fuzz_crypto_legacy_and_xades
+          - fuzz_xpath_eval
+          - fuzz_catalog_parse
+          - fuzz_xsd_compile_and_validate
+          - fuzz_serde_bridge
+          - fuzz_xml_json_transcode
+          - fuzz_schematron_compile_and_validate
+          - fuzz_xpath2_eval
+          - fuzz_relaxng_and_nvdl
+          - fuzz_dtd_infoset
+          - fuzz_saml2_protocol_redirect_metadata
+          - fuzz_as4_rm_wsdl
+          - fuzz_http_axum_soap
+          - fuzz_zip_asic_compression
+          - fuzz_trivia_linking_svg
+          - fuzz_finance_xbrl
+          - fuzz_gov_tax_codelists
+          - fuzz_epub_publishing
+          - fuzz_s1000d_manufacturing
+          - fuzz_geospatial
+          - fuzz_media_buildtools_localization
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: nightly-fuzz-${{ matrix.target }}
+      - name: Install cargo-fuzz
+        run: cargo +nightly install --locked cargo-fuzz
+      - name: Run libFuzzer target
+        working-directory: crates/corexml-fuzz
+        env:
+          FUZZ_SECONDS: ${{ inputs.fuzz_seconds || '60' }}
+        run: |
+          cargo +nightly fuzz run "${{ matrix.target }}" \
+            -- -max_total_time="${FUZZ_SECONDS}" -max_len=65536
+
+  kani:
+    name: Kani Bounded Model Checking
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: kani-corexml-fuzz
+      - name: Install Kani
+        run: |
+          cargo install --locked kani-verifier
+          cargo kani setup
+      - name: Run verified Kani proofs for corexml-fuzz
+        run: |
+          for h in \
+            kani_scrubbed_buf_clear_empties_and_retains_capacity \
+            kani_retry_state_defer_and_reset_never_panics \
+            kani_admission_gate_concurrency_bound \
+            kani_xml_security_limits_validate_invariant; do
+            cargo kani -Z stubbing -p corexml-fuzz --harness "$h"
+          done

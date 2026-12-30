@@ -15,7 +15,6 @@ rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
 corexml-core = { workspace = true }
-corexml-dom = { workspace = true }
 thiserror = { workspace = true }
 
 [lints]

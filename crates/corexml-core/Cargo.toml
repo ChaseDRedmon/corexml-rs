@@ -12,10 +12,16 @@ categories = ["encoding", "parser-implementations"]
 exclude = ["tests/w3c_20130923_corpus.rs", "corpus/**"]
 
 [package.metadata.docs.rs]
+features = ["legacy-encodings"]
 rustdoc-args = ["--cfg", "docsrs"]
+
+[features]
+default = []
+legacy-encodings = ["dep:encoding_rs"]
 
 [dependencies]
 base64 = { workspace = true }
+encoding_rs = { workspace = true, optional = true }
 memchr = { workspace = true }
 thiserror = { workspace = true }
 zeroize = { workspace = true }

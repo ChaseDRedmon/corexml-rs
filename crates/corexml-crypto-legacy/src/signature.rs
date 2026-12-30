@@ -462,6 +462,7 @@ pub fn sign_legacy_enveloped_xml(
         .map_err(XmlSecurityError::from)?;
     w.write_attribute("xmlns:ds", DSIG_NS_URI)
         .map_err(XmlSecurityError::from)?;
+    // corexml-lint: allow(CXML8020) -- writes internally constructed and parsed `<ds:SignedInfo>` XML
     w.write_raw_xml(si_xml.as_str())
         .map_err(XmlSecurityError::from)?;
     w.write_start_element("ds:SignatureValue")

@@ -363,6 +363,15 @@ pub struct XadesVerificationOptions {
     pub tsa_trust_policy: Option<Box<dyn XmlTrustPolicy>>,
     /// Trust policy validating CRL/OCSP issuer/responder certificates for `B-LT` / `B-LTA`.
     pub revocation_trust_policy: Option<Box<dyn XmlTrustPolicy>>,
+    /// Enforce signer certificate `[notBefore, notAfter]` validity window at signing/evaluation
+    /// time (default `true`).
+    pub check_signer_cert_validity: bool,
+    /// Strict ETSI EN 319 102-1 revocation-after-signing rule: require covering CRL `thisUpdate`
+    /// or OCSP `producedAt` to be at or after the `SignatureTimeStamp` `genTime` (default `false`).
+    pub require_revocation_after_signing: bool,
+    /// Optional maximum age in seconds for embedded CRL `thisUpdate` or OCSP
+    /// `thisUpdate`/`producedAt` relative to `evaluation_time_unix` (default `None`).
+    pub max_revocation_age_secs: Option<i64>,
     /// Resource limits.
     pub limits: XadesLimits,
 }
@@ -409,6 +418,9 @@ impl Default for XadesVerificationOptions {
             evaluation_time_unix: 1_760_000_000,
             tsa_trust_policy: None,
             revocation_trust_policy: None,
+            check_signer_cert_validity: true,
+            require_revocation_after_signing: false,
+            max_revocation_age_secs: None,
             limits: XadesLimits::default(),
         }
     }
@@ -472,4 +484,16 @@ pub struct XadesDetachedBinarySignatureInfo {
     pub target_references: Vec<XadesDetachedTargetReference>,
     /// `ArchiveTimeStamp` specs in document order.
     pub archive_timestamps: Vec<XadesArchiveTimestampSpec>,
+}
+
+/// Precomputed raw-octet digest for a single detached binary target reference passed to
+/// [`crate::verify_xades_detached_binary_prehashed`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct XadesDetachedReferenceDigest {
+    /// Exact `ds:Reference/@URI`.
+    pub uri: String,
+    /// Digest algorithm used to compute `digest`.
+    pub digest_algorithm: XmlDigestAlgorithm,
+    /// Raw digest bytes.
+    pub digest: Vec<u8>,
 }

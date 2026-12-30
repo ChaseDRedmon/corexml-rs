@@ -123,6 +123,11 @@ pub struct XmlXPath2Context<'a> {
     pub document_resolver: Option<&'a dyn XmlXPath2DocumentResolver>,
     /// Optional explicit `current()` node override.
     pub current_node: Option<XmlXPathNodeRef>,
+    /// Optional deterministic UTC Unix timestamp (seconds) for `current-dateTime()`,
+    /// `current-date()`, and `current-time()`. Defaults to current wall-clock UTC when `None`.
+    pub evaluation_time_unix: Option<i64>,
+    /// Implicit timezone offset in minutes from UTC (`-840..=840`, default `0` = UTC).
+    pub implicit_timezone_minutes: i32,
 }
 
 impl fmt::Debug for XmlXPath2Context<'_> {
@@ -133,6 +138,8 @@ impl fmt::Debug for XmlXPath2Context<'_> {
             .field("variables_count", &self.variables.len())
             .field("has_document_resolver", &self.document_resolver.is_some())
             .field("current_node", &self.current_node)
+            .field("evaluation_time_unix", &self.evaluation_time_unix)
+            .field("implicit_timezone_minutes", &self.implicit_timezone_minutes)
             .finish()
     }
 }
@@ -153,6 +160,8 @@ impl XmlXPath2Context<'_> {
             variables: HashMap::new(),
             document_resolver: None,
             current_node: None,
+            evaluation_time_unix: None,
+            implicit_timezone_minutes: 0,
         }
     }
 

@@ -1,0 +1,116 @@
+name: Release (crates.io Trusted Publishing)
+
+# Manual trigger only while the repository is private.
+# Keep dry_run = true until ready to publish 0.1.0 to crates.io.
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Run cargo publish --dry-run (leaf tier) and package verification instead of live publishing"
+        required: false
+        default: true
+        type: boolean
+      tier_delay_seconds:
+        description: "Seconds to wait between topological tiers for crates.io index propagation"
+        required: false
+        default: "25"
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  pre-release-verify:
+    name: Pre-Release Quality, Lint & Corpus-Exclusion Gates
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Format, clippy, lint, rustdoc & workspace tests
+        env:
+          RUSTDOCFLAGS: "--cfg docsrs -D warnings"
+        run: |
+          cargo fmt --all --check
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo run -p corexml-lint -- --deny-warnings crates/
+          cargo doc --workspace --no-deps
+          cargo test --workspace
+      - name: Verify zero W3C corpus leakage across all 52 publishable crates
+        shell: bash
+        run: |
+          set -euo pipefail
+          for dir in crates/*; do
+            name="$(basename "$dir")"
+            if [ "$name" = "corexml-fuzz" ]; then
+              continue
+            fi
+            files="$(cargo package --list -p "$name")"
+            if echo "$files" | grep -Eq 'w3c_20130923|(^|/)corpus/'; then
+              echo "ERROR: $name tarball leaks conformance corpus files"
+              exit 1
+            fi
+          done
+
+  publish-crates-io:
+    name: Publish 52 Crates in Topological Order (Tier 0–6)
+    needs: pre-release-verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Authenticate with crates.io Trusted Publishing (OIDC)
+        if: ${{ inputs.dry_run == false }}
+        id: auth
+        uses: rust-lang/crates-io-auth-action@v1
+      - name: Publish (or dry-run) crates in topological Tier 0–6 order
+        shell: bash
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          TIER_DELAY: ${{ inputs.tier_delay_seconds || '25' }}
+        run: |
+          set -euo pipefail
+
+          TIERS=(
+            "corexml-core corexml-derive corexml-lint"
+            "corexml-broadcast corexml-dom corexml-gpx corexml-json corexml-serde corexml-timedtext corexml-trivia"
+            "corexml-buildtools corexml-c14n corexml-catalogs corexml-compression corexml-http corexml-legaldocml corexml-linking corexml-localization corexml-rm corexml-svg-sanitizer corexml-xpath corexml-zip"
+            "corexml-axum corexml-crypto corexml-dash corexml-dtd-infoset corexml-gml corexml-kml corexml-manufacturing corexml-schema corexml-schematron corexml-taxfiling"
+            "corexml-as4 corexml-crypto-legacy corexml-epub corexml-imf corexml-iso20022 corexml-niem corexml-relaxng corexml-saml2 corexml-wsdl corexml-xades corexml-xpath2"
+            "corexml-asic corexml-codelists corexml-fpml corexml-geo-metadata corexml-publishing corexml-s1000d corexml-soap corexml-xbrl"
+            "corexml-einvoicing"
+          )
+
+          if [ "$DRY_RUN" = "true" ]; then
+            echo "=== DRY RUN: verifying Tier 0 cargo publish --dry-run and full 52-crate cargo package --list ==="
+            for crate in ${TIERS[0]}; do
+              cargo publish --dry-run -p "$crate"
+            done
+            for tier in "${TIERS[@]}"; do
+              for crate in $tier; do
+                cargo package --list -p "$crate" > /dev/null
+              done
+            done
+            echo "DRY_RUN_RELEASE_OK"
+            exit 0
+          fi
+
+          for idx in "${!TIERS[@]}"; do
+            echo "=== Publishing Tier ${idx}: ${TIERS[$idx]} ==="
+            for crate in ${TIERS[$idx]}; do
+              cargo publish -p "$crate"
+            done
+            if [ "$idx" -lt "$(( ${#TIERS[@]} - 1 ))" ]; then
+              echo "Waiting ${TIER_DELAY}s for crates.io index propagation..."
+              sleep "${TIER_DELAY}"
+            fi
+          done
+          echo "LIVE_RELEASE_ALL_52_CRATES_OK"

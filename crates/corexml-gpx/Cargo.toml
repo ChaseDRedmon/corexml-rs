@@ -6,10 +6,15 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+readme = "../../README.md"
+keywords = ["xml", "gpx", "gps", "geospatial", "gis"]
+categories = ["science::geo", "encoding"]
+
+[package.metadata.docs.rs]
+rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
 corexml-core.workspace = true
-corexml-dom.workspace = true
 thiserror.workspace = true
 
 [lints]

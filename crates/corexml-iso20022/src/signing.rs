@@ -647,12 +647,14 @@ fn build_canonical_envelope(
             )
         })?;
     }
+    // corexml-lint: allow(CXML8020) -- reassembles verified `<AppHdr>` XML slice into canonical envelope
     writer.write_raw_xml(hdr_str).map_err(|_| {
         Iso20022Error::new(
             Iso20022ErrorCode::MalformedEnvelope,
             "Failed to write verified <AppHdr> into canonical envelope.",
         )
     })?;
+    // corexml-lint: allow(CXML8020) -- reassembles verified `<Document>` XML slice into canonical envelope
     writer.write_raw_xml(doc_str).map_err(|_| {
         Iso20022Error::new(
             Iso20022ErrorCode::MalformedEnvelope,

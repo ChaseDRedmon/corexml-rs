@@ -224,6 +224,8 @@ impl CompiledXPath2Expr {
             variables: vars,
             document_resolver: self.document_resolver.as_deref(),
             current_node: scope.current_node().or(Some(context_node)),
+            evaluation_time_unix: None,
+            implicit_timezone_minutes: 0,
         };
         self.expr
             .evaluate(doc, context_node, &ctx)

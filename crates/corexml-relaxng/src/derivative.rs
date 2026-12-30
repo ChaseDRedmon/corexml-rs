@@ -570,6 +570,7 @@ impl<'a> DerivEngine<'a> {
             return Ok(NOT_ALLOWED_ID);
         };
         match node {
+            CompiledNode::Empty => Ok(NOT_ALLOWED_ID),
             CompiledNode::Data { .. } | CompiledNode::Value { .. } => {
                 if self.value_match(p, tok)? {
                     Ok(EMPTY_ID)
@@ -586,6 +587,13 @@ impl<'a> DerivEngine<'a> {
                 } else {
                     Ok(left)
                 }
+            }
+            CompiledNode::Interleave(a, b) => {
+                let da = self.list_token_deriv(a, tok)?;
+                let left = self.interleave(da, b)?;
+                let db = self.list_token_deriv(b, tok)?;
+                let right = self.interleave(a, db)?;
+                self.choice(left, right)
             }
             CompiledNode::Choice(a, b) => {
                 let da = self.list_token_deriv(a, tok)?;
@@ -691,10 +699,15 @@ impl<'a> DerivEngine<'a> {
                 | CompiledNode::List(_)
                 | CompiledNode::Empty,
             ) => true,
-            Some(CompiledNode::Choice(a, b)) => {
+            Some(
+                CompiledNode::Choice(a, b)
+                | CompiledNode::Group(a, b)
+                | CompiledNode::Interleave(a, b),
+            ) => {
                 self.has_data_or_value_or_empty(*a, seen)
                     || self.has_data_or_value_or_empty(*b, seen)
             }
+            Some(CompiledNode::OneOrMore(a)) => self.has_data_or_value_or_empty(*a, seen),
             _ => false,
         }
     }

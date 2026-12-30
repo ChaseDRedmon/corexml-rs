@@ -131,3 +131,80 @@ path = "fuzz_targets/fuzz_media_buildtools_localization.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "fuzz_scalar_and_retry"
+path = "fuzz_targets/fuzz_scalar_and_retry.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_xpath_eval"
+path = "fuzz_targets/fuzz_xpath_eval.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_catalog_parse"
+path = "fuzz_targets/fuzz_catalog_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_xsd_compile_and_validate"
+path = "fuzz_targets/fuzz_xsd_compile_and_validate.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_serde_bridge"
+path = "fuzz_targets/fuzz_serde_bridge.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_xml_json_transcode"
+path = "fuzz_targets/fuzz_xml_json_transcode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_schematron_compile_and_validate"
+path = "fuzz_targets/fuzz_schematron_compile_and_validate.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_xpath2_eval"
+path = "fuzz_targets/fuzz_xpath2_eval.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_relaxng_and_nvdl"
+path = "fuzz_targets/fuzz_relaxng_and_nvdl.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_dtd_infoset"
+path = "fuzz_targets/fuzz_dtd_infoset.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_xmlenc_decrypt"
+path = "fuzz_targets/fuzz_xmlenc_decrypt.rs"
+test = false
+doc = false
+bench = false

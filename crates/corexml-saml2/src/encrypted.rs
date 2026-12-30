@@ -15,6 +15,7 @@ use crate::models::{Saml2Issuer, Saml2Status, Saml2VerificationOptions, Saml2Ver
 use crate::protocol::{
     format_instant, parse_strict_doc, validate_saml_id, verify_signed_assertion,
 };
+use crate::scanner::inspect_wire_safety;
 
 /// Encrypts a signed `<saml:Assertion>` into `<saml:EncryptedAssertion>` using XML Encryption 1.1.
 pub fn encrypt_assertion(
@@ -43,6 +44,7 @@ pub fn encrypt_assertion(
     let mut w = Utf8XmlWriter::new(Utf8XmlWriterOptions::default());
     w.write_start_element("saml:EncryptedAssertion")?;
     w.write_attribute("xmlns:saml", SAML2_ASSERTION_NS_URI)?;
+    // corexml-lint: allow(CXML8020) -- embeds XML Encryption output from `encrypt_xml_document`
     w.write_raw_xml(enc_str)?;
     w.write_end_element()?;
     w.finish().map_err(Saml2Error::from)
@@ -94,6 +96,7 @@ pub fn wrap_encrypted_assertion_in_response(
         w.write_end_element()?;
     }
     w.write_end_element()?;
+    // corexml-lint: allow(CXML8020) -- embeds pre-parsed `<saml:EncryptedAssertion>` XML validated above
     w.write_raw_xml(ea_str)?;
     w.write_end_element()?;
     w.finish().map_err(Saml2Error::from)
@@ -109,6 +112,13 @@ pub fn decrypt_and_verify_assertion(
     decrypt_options: &XmlDecryptionOptions,
     verify_options: &Saml2VerificationOptions,
 ) -> Result<Saml2VerifiedAssertion, Saml2Error> {
+    let inspection = inspect_wire_safety(response_xml, &verify_options.limits)?;
+    if inspection.any_cipher_reference {
+        return Err(Saml2Error::new(
+            Saml2FailureKind::SecurityViolation,
+            "CXML_SAML2_CIPHER_REFERENCE_FORBIDDEN",
+        ));
+    }
     let doc = parse_strict_doc(response_xml, &verify_options.limits)?;
     if doc.root().namespace_uri() != SAML2_PROTOCOL_NS_URI || doc.root().local_name() != "Response"
     {

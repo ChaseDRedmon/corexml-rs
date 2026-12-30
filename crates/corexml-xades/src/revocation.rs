@@ -2,21 +2,21 @@
 //! OCSP responses (zero network calls).
 
 use corexml_crypto::{
-    XmlDigestAlgorithm, XmlDigestSigner, XmlKeyInfo, XmlSecurityError, XmlSecurityFailureKind,
-    XmlTrustPolicy,
+    X509OfflineCrlValidator, XmlDigestAlgorithm, XmlDigestSigner, XmlKeyInfo, XmlSecurityError,
+    XmlSecurityFailureKind, XmlTrustPolicy,
 };
 
 use crate::constants::{BASIC_OCSP_RESPONSE_OID, OCSP_SIGNING_EKU_OID, digest_for_signature};
 use crate::der_codec::{
     TAG_CTX0_CONSTRUCTED, TAG_CTX0_PRIMITIVE, TAG_CTX1_CONSTRUCTED, TAG_CTX1_PRIMITIVE,
     TAG_CTX2_CONSTRUCTED, TAG_CTX2_PRIMITIVE, TAG_ENUMERATED, TAG_GENERALIZED_TIME, TAG_NULL,
-    TAG_SEQUENCE, TAG_UTC_TIME, bad_der, cert_has_eku, cert_issuer_der, cert_spki_der,
-    cert_subject_der, cert_validity_unix, ct_eq, decode_bit_string_aligned, decode_bool,
-    decode_int_be, decode_octets, decode_oid_tlv, decode_time_unix, der_alg_id_digest,
-    der_alg_id_sig, der_bit_string, der_ctx_constructed, der_enum, der_generalized_time_unix,
-    der_int_u64, der_int_unsigned_be, der_octets, der_oid_str, der_seq, der_tlv, load_cert_bounded,
-    parse_digest_alg_id, parse_sig_alg_id, read_seq_children, read_single_tlv, serial_bytes_eq,
-    sign_cms_der, verify_cms_or_x509_sig,
+    TAG_SEQUENCE, bad_der, cert_has_eku, cert_issuer_der, cert_spki_der, cert_subject_der,
+    cert_validity_unix, ct_eq, decode_bit_string_aligned, decode_int_be, decode_octets,
+    decode_oid_tlv, decode_time_unix, der_alg_id_digest, der_alg_id_sig, der_bit_string,
+    der_ctx_constructed, der_enum, der_generalized_time_unix, der_int_u64, der_int_unsigned_be,
+    der_octets, der_oid_str, der_seq, der_tlv, load_cert_bounded, parse_digest_alg_id,
+    parse_sig_alg_id, read_seq_children, read_single_tlv, serial_bytes_eq, sign_cms_der,
+    verify_cms_or_x509_sig,
 };
 use crate::models::XadesLimits;
 
@@ -27,6 +27,17 @@ pub struct CrlValidationOutcome {
     pub covers_signer: bool,
     /// `true` when the CRL cryptographic signature was verified against the trust policy.
     pub signature_verified: bool,
+}
+
+/// Detailed CRL validation outcome including `thisUpdate` / `nextUpdate` freshness timestamps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DetailedCrlValidationOutcome {
+    /// Core coverage and signature flags.
+    pub outcome: CrlValidationOutcome,
+    /// CRL `thisUpdate` UTC Unix seconds.
+    pub this_update_unix: i64,
+    /// Optional CRL `nextUpdate` UTC Unix seconds.
+    pub next_update_unix: Option<i64>,
 }
 
 /// Certificate revocation status parsed from an RFC 6960 OCSP `SingleResponse`.
@@ -49,7 +60,23 @@ pub struct OcspValidationOutcome {
     pub signature_verified: bool,
 }
 
-/// Strictly validates an embedded DER-encoded X.509 CRL offline (no network).
+/// Detailed OCSP validation outcome including `producedAt`, `thisUpdate`, and `nextUpdate`
+/// freshness timestamps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DetailedOcspValidationOutcome {
+    /// Core coverage and signature flags.
+    pub outcome: OcspValidationOutcome,
+    /// `ResponseData.producedAt` UTC Unix seconds.
+    pub produced_at_unix: i64,
+    /// Matched `SingleResponse.thisUpdate` UTC Unix seconds (when `covers_signer == true`).
+    pub this_update_unix: Option<i64>,
+    /// Matched `SingleResponse.nextUpdate` UTC Unix seconds (if present).
+    pub next_update_unix: Option<i64>,
+}
+
+/// Strictly validates an embedded DER-encoded X.509 CRL offline (no network), delegating
+/// ASN.1 CRL parsing, critical-extension rejection, `cRLSign` KeyUsage checking, and signature
+/// verification to [`corexml_crypto::X509OfflineCrlValidator`].
 #[allow(clippy::too_many_arguments)]
 pub fn validate_crl_der(
     crl_der: &[u8],
@@ -62,6 +89,34 @@ pub fn validate_crl_der(
     min_rsa_bits: usize,
     eval_time_unix: i64,
 ) -> Result<CrlValidationOutcome, XmlSecurityError> {
+    validate_crl_der_detailed(
+        crl_der,
+        signer_cert_der,
+        issuer_certs_der,
+        allowed_digests,
+        limits,
+        rev_trust_policy,
+        require_signature,
+        min_rsa_bits,
+        eval_time_unix,
+    )
+    .map(|d| d.outcome)
+}
+
+/// Strictly validates an embedded DER-encoded X.509 CRL offline and returns its `thisUpdate` /
+/// `nextUpdate` timestamps for ETSI EN 319 132-1 `B-LT` freshness enforcement.
+#[allow(clippy::too_many_arguments)]
+pub fn validate_crl_der_detailed(
+    crl_der: &[u8],
+    signer_cert_der: &[u8],
+    issuer_certs_der: &[Vec<u8>],
+    allowed_digests: &[XmlDigestAlgorithm],
+    limits: &XadesLimits,
+    rev_trust_policy: Option<&dyn XmlTrustPolicy>,
+    require_signature: bool,
+    min_rsa_bits: usize,
+    eval_time_unix: i64,
+) -> Result<DetailedCrlValidationOutcome, XmlSecurityError> {
     if crl_der.is_empty() || crl_der.len() > limits.max_crl_der_bytes {
         return Err(XmlSecurityError::new(
             XmlSecurityFailureKind::LimitExceeded,
@@ -79,36 +134,10 @@ pub fn validate_crl_der(
     let signer_issuer = cert_issuer_der(&signer_cert)?;
     let signer_serial = signer_cert.tbs_certificate.serial_number.as_bytes();
 
-    let cert_list = read_single_tlv(crl_der, TAG_SEQUENCE)?;
-    let cl_ch = read_seq_children(cert_list.value)?;
-    if cl_ch.len() != 3 {
-        return Err(bad_der("CXML_XADES_CRL_MALFORMED_DER"));
-    }
-    let (Some(&tbs_tlv), Some(&outer_alg_tlv), Some(&sig_bits_tlv)) =
-        (cl_ch.first(), cl_ch.get(1), cl_ch.get(2))
-    else {
-        return Err(bad_der("CXML_XADES_CRL_MALFORMED_DER"));
-    };
-    if tbs_tlv.tag != TAG_SEQUENCE {
-        return Err(bad_der("CXML_XADES_CRL_MALFORMED_DER"));
-    }
-    let tbs_ch = read_seq_children(tbs_tlv.value)?;
-    let mut idx = 0usize;
-    if let Some(&first) = tbs_ch.first()
-        && first.tag == crate::der_codec::TAG_INTEGER
-    {
-        let ver = decode_int_be(first)?;
-        if !serial_bytes_eq(&ver, &[0]) && !serial_bytes_eq(&ver, &[1]) {
-            return Err(bad_der("CXML_XADES_CRL_BAD_VERSION"));
-        }
-        idx += 1;
-    }
-    let Some(&inner_alg_tlv) = tbs_ch.get(idx) else {
-        return Err(bad_der("CXML_XADES_CRL_MALFORMED_DER"));
-    };
-    idx += 1;
-    let inner_sig_alg = parse_sig_alg_id(inner_alg_tlv, None)?;
-    let inner_digest = digest_for_signature(inner_sig_alg)?;
+    let parsed = X509OfflineCrlValidator::parse_crl_der(crl_der, limits.max_crl_der_bytes)
+        .map_err(map_crl_parse_error)?;
+
+    let inner_digest = digest_for_signature(parsed.signature_algorithm)?;
     if !allowed_digests.contains(&inner_digest) {
         return Err(XmlSecurityError::new(
             XmlSecurityFailureKind::UnsupportedAlgorithm,
@@ -116,39 +145,18 @@ pub fn validate_crl_der(
         ));
     }
 
-    let Some(&issuer_tlv) = tbs_ch.get(idx) else {
-        return Err(bad_der("CXML_XADES_CRL_MALFORMED_DER"));
-    };
-    idx += 1;
-    if issuer_tlv.tag != TAG_SEQUENCE {
-        return Err(bad_der("CXML_XADES_CRL_MALFORMED_DER"));
-    }
-    let Some(&this_upd_tlv) = tbs_ch.get(idx) else {
-        return Err(bad_der("CXML_XADES_CRL_MALFORMED_DER"));
-    };
-    idx += 1;
-    let this_update = decode_time_unix(this_upd_tlv)?;
-    let next_update = if let Some(&nu_tlv) = tbs_ch.get(idx)
-        && (nu_tlv.tag == TAG_UTC_TIME || nu_tlv.tag == TAG_GENERALIZED_TIME)
-    {
-        idx += 1;
-        Some(decode_time_unix(nu_tlv)?)
-    } else {
-        None
-    };
-
-    if let Some(nu) = next_update
-        && nu < this_update
+    if let Some(nu) = parsed.next_update_unix
+        && nu < parsed.this_update_unix
     {
         return Err(bad_der("CXML_XADES_CRL_INVALID_WINDOW"));
     }
-    if eval_time_unix < this_update {
+    if eval_time_unix < parsed.this_update_unix {
         return Err(XmlSecurityError::new(
             XmlSecurityFailureKind::UntrustedSigner,
             "CXML_XADES_CRL_NOT_YET_VALID",
         ));
     }
-    if let Some(nu) = next_update
+    if let Some(nu) = parsed.next_update_unix
         && eval_time_unix > nu
     {
         return Err(XmlSecurityError::new(
@@ -157,66 +165,37 @@ pub fn validate_crl_der(
         ));
     }
 
-    let covers_signer = ct_eq(issuer_tlv.raw, &signer_issuer);
-
-    if let Some(&rev_tlv) = tbs_ch.get(idx)
-        && rev_tlv.tag == TAG_SEQUENCE
-    {
-        idx += 1;
-        for entry in read_seq_children(rev_tlv.value)? {
-            let e_ch = read_seq_children(entry.value)?;
-            let Some(&ser_tlv) = e_ch.first() else {
-                return Err(bad_der("CXML_XADES_CRL_MALFORMED_DER"));
-            };
-            let revoked_ser = decode_int_be(ser_tlv)?;
-            if covers_signer && serial_bytes_eq(&revoked_ser, signer_serial) {
-                return Err(XmlSecurityError::new(
-                    XmlSecurityFailureKind::UntrustedSigner,
-                    "CXML_XADES_SIGNER_CERT_REVOKED",
-                ));
-            }
-        }
-    }
-
-    if let Some(&ext_ctx) = tbs_ch.get(idx)
-        && ext_ctx.tag == TAG_CTX0_CONSTRUCTED
-    {
-        let ext_seq = read_single_tlv(ext_ctx.value, TAG_SEQUENCE)?;
-        for ext in read_seq_children(ext_seq.value)? {
-            let e_ch = read_seq_children(ext.value)?;
-            if let Some(&maybe_crit) = e_ch.get(1)
-                && maybe_crit.tag == crate::der_codec::TAG_BOOLEAN
-                && decode_bool(maybe_crit)?
-            {
-                return Err(XmlSecurityError::new(
-                    XmlSecurityFailureKind::ProfileMismatch,
-                    "CXML_XADES_CRL_UNHANDLED_CRITICAL_EXT",
-                ));
-            }
-        }
-    }
-
-    let outer_sig_alg = parse_sig_alg_id(outer_alg_tlv, None)?;
-    if outer_sig_alg != inner_sig_alg {
+    let covers_signer = ct_eq(parsed.issuer_der, &signer_issuer);
+    if covers_signer && parsed.is_serial_revoked(signer_serial) {
         return Err(XmlSecurityError::new(
-            XmlSecurityFailureKind::ProfileMismatch,
-            "CXML_XADES_CRL_ALG_MISMATCH",
+            XmlSecurityFailureKind::UntrustedSigner,
+            "CXML_XADES_SIGNER_CERT_REVOKED",
         ));
     }
-    let sig_bytes = decode_bit_string_aligned(sig_bits_tlv)?;
 
     let mut signature_verified = false;
     if let Some(trust) = rev_trust_policy {
-        let ki = XmlKeyInfo {
-            x509_certificates_der: issuer_certs_der.to_vec(),
-            key_name: None,
-        };
+        // Filter embedded issuer certificates: if any matches the CRL issuer subject and carries
+        // a KeyUsage extension lacking `cRLSign`, reject fail-closed.
+        let mut eligible_issuers = Vec::with_capacity(issuer_certs_der.len());
+        for ic_der in issuer_certs_der {
+            if let Ok(ic) = load_cert_bounded(ic_der, limits.max_certificate_der_bytes)
+                && let Ok(sub_der) = cert_subject_der(&ic)
+                && ct_eq(&sub_der, parsed.issuer_der)
+                && !X509OfflineCrlValidator::issuer_can_sign_crl(ic_der, false)?
+            {
+                return Err(XmlSecurityError::new(
+                    XmlSecurityFailureKind::UntrustedSigner,
+                    "CXML_XADES_CRL_SIGNATURE_INVALID",
+                ));
+            }
+            eligible_issuers.push(ic_der.clone());
+        }
+        let ki = XmlKeyInfo::from_certificates(eligible_issuers);
         let candidates = trust.resolve_verification_keys(&ki)?;
         let mut ok = false;
         for key in &candidates {
-            if verify_raw_pubkey_sig(key, outer_sig_alg, min_rsa_bits, tbs_tlv.raw, sig_bytes)
-                .is_ok()
-            {
+            if X509OfflineCrlValidator::verify_crl_signature(&parsed, key, min_rsa_bits).is_ok() {
                 ok = true;
                 break;
             }
@@ -230,10 +209,37 @@ pub fn validate_crl_der(
         signature_verified = true;
     }
 
-    Ok(CrlValidationOutcome {
-        covers_signer,
-        signature_verified,
+    Ok(DetailedCrlValidationOutcome {
+        outcome: CrlValidationOutcome {
+            covers_signer,
+            signature_verified,
+        },
+        this_update_unix: parsed.this_update_unix,
+        next_update_unix: parsed.next_update_unix,
     })
+}
+
+fn map_crl_parse_error(err: XmlSecurityError) -> XmlSecurityError {
+    match err.code {
+        "CXML_TRUST_CRL_SIZE_INVALID" => XmlSecurityError::new(
+            XmlSecurityFailureKind::LimitExceeded,
+            "CXML_XADES_CRL_SIZE_INVALID",
+        ),
+        "CXML_TRUST_CRL_BAD_VERSION" => bad_der("CXML_XADES_CRL_BAD_VERSION"),
+        "CXML_TRUST_CRL_ALG_MISMATCH" => XmlSecurityError::new(
+            XmlSecurityFailureKind::ProfileMismatch,
+            "CXML_XADES_CRL_ALG_MISMATCH",
+        ),
+        "CXML_TRUST_CRL_CRITICAL_EXT" => XmlSecurityError::new(
+            XmlSecurityFailureKind::ProfileMismatch,
+            "CXML_XADES_CRL_UNHANDLED_CRITICAL_EXT",
+        ),
+        "CXML_TRUST_ALGORITHM_UNSUPPORTED" => XmlSecurityError::new(
+            XmlSecurityFailureKind::UnsupportedAlgorithm,
+            "CXML_XADES_CRL_DISALLOWED_ALG",
+        ),
+        _ => bad_der("CXML_XADES_CRL_MALFORMED_DER"),
+    }
 }
 
 /// Strictly validates an embedded DER-encoded RFC 6960 OCSP response offline (no network).
@@ -249,6 +255,34 @@ pub fn validate_ocsp_response_der(
     min_rsa_bits: usize,
     eval_time_unix: i64,
 ) -> Result<OcspValidationOutcome, XmlSecurityError> {
+    validate_ocsp_response_der_detailed(
+        ocsp_der,
+        signer_cert_der,
+        issuer_certs_der,
+        allowed_digests,
+        limits,
+        rev_trust_policy,
+        require_signature,
+        min_rsa_bits,
+        eval_time_unix,
+    )
+    .map(|d| d.outcome)
+}
+
+/// Strictly validates an embedded DER-encoded RFC 6960 OCSP response offline and returns its
+/// `producedAt`, `thisUpdate`, and `nextUpdate` timestamps for `B-LT` freshness enforcement.
+#[allow(clippy::too_many_arguments)]
+pub fn validate_ocsp_response_der_detailed(
+    ocsp_der: &[u8],
+    signer_cert_der: &[u8],
+    issuer_certs_der: &[Vec<u8>],
+    allowed_digests: &[XmlDigestAlgorithm],
+    limits: &XadesLimits,
+    rev_trust_policy: Option<&dyn XmlTrustPolicy>,
+    require_signature: bool,
+    min_rsa_bits: usize,
+    eval_time_unix: i64,
+) -> Result<DetailedOcspValidationOutcome, XmlSecurityError> {
     if ocsp_der.is_empty() || ocsp_der.len() > limits.max_ocsp_der_bytes {
         return Err(XmlSecurityError::new(
             XmlSecurityFailureKind::LimitExceeded,
@@ -350,6 +384,8 @@ pub fn validate_ocsp_response_der(
     }
 
     let mut covers_signer = false;
+    let mut matched_this_update: Option<i64> = None;
+    let mut matched_next_update: Option<i64> = None;
     for single in singles {
         let s_ch = read_seq_children(single.value)?;
         if s_ch.len() < 3 {
@@ -413,17 +449,22 @@ pub fn validate_ocsp_response_der(
                 "CXML_XADES_OCSP_NOT_YET_VALID",
             ));
         }
+        matched_this_update = Some(this_upd);
         if let Some(&nu_ctx) = s_ch.get(3)
             && nu_ctx.tag == TAG_CTX0_CONSTRUCTED
         {
             let nu_tlv = read_single_tlv(nu_ctx.value, TAG_GENERALIZED_TIME)?;
             let next_upd = decode_time_unix(nu_tlv)?;
+            if next_upd < this_upd {
+                return Err(bad_der("CXML_XADES_OCSP_INVALID_WINDOW"));
+            }
             if eval_time_unix > next_upd {
                 return Err(XmlSecurityError::new(
                     XmlSecurityFailureKind::UntrustedSigner,
                     "CXML_XADES_OCSP_EXPIRED",
                 ));
             }
+            matched_next_update = Some(next_upd);
         }
         match status_tlv.tag {
             TAG_CTX0_PRIMITIVE => {} // good
@@ -475,10 +516,7 @@ pub fn validate_ocsp_response_der(
                     "CXML_XADES_OCSP_CERT_EXPIRED",
                 ));
             }
-            let ki = XmlKeyInfo {
-                x509_certificates_der: vec![resp_der.clone()],
-                key_name: None,
-            };
+            let ki = XmlKeyInfo::from_certificates(vec![resp_der.clone()]);
             let trusted = trust.resolve_verification_keys(&ki)?;
             if !trusted.is_empty()
                 && verify_cms_or_x509_sig(tbs_tlv.raw, sig_bytes, sig_alg, &resp_cert, min_rsa_bits)
@@ -504,9 +542,14 @@ pub fn validate_ocsp_response_der(
         signature_verified = true;
     }
 
-    Ok(OcspValidationOutcome {
-        covers_signer,
-        signature_verified,
+    Ok(DetailedOcspValidationOutcome {
+        outcome: OcspValidationOutcome {
+            covers_signer,
+            signature_verified,
+        },
+        produced_at_unix: produced_at,
+        this_update_unix: matched_this_update,
+        next_update_unix: matched_next_update,
     })
 }
 

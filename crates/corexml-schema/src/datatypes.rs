@@ -422,12 +422,15 @@ pub fn validate_facets(
         ));
     }
 
-    // 3. Length facets (character count for strings, decoded byte len for binary).
+    // 3. Length facets (character count for strings, decoded byte len for binary, token count for built-in lists).
     let measured_len = match base {
         XsdBuiltInType::Base64Binary => decode_xsd_base64(normalized, 16 * 1024 * 1024)
             .map(|b| b.len())
             .unwrap_or(0),
         XsdBuiltInType::HexBinary => normalized.len() / 2,
+        XsdBuiltInType::NmTokens | XsdBuiltInType::IdRefs | XsdBuiltInType::Entities => {
+            normalized.split(' ').filter(|s| !s.is_empty()).count()
+        }
         _ => normalized.chars().count(),
     };
     if let Some(exact) = facets.length

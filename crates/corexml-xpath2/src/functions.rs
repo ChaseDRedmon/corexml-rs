@@ -1,17 +1,27 @@
 //! Built-in W3C XPath 2.0 / 3.1 function library with bounded linear-time regex support.
 
 use std::collections::HashSet;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use corexml_core::is_xml_whitespace;
+use corexml_core::{XsdDateTime, is_xml_whitespace, parse_xsd_datetime, parse_xsi_nil};
+use corexml_schema::validate_xsd_regex_bounds;
 use corexml_xpath::{XmlXPathDocument, XmlXPathNodeKind, XmlXPathNodeRef, xpath_round};
 use regex::{Regex, RegexBuilder};
 
 use crate::error::{XmlXPath2Error, XmlXPath2FailureKind};
 use crate::evaluator::EvalState;
-use crate::xdm::{XdmAtomic, XdmItem, XdmSequence, atomic_eq, compare_atomic};
+use crate::xdm::{
+    ParsedDate, ParsedTime, XdmAtomic, XdmItem, XdmSequence, atomic_eq, compare_atomic,
+    datetime_to_utc_nanos, dt_to_xsd_duration, format_date_parts, format_decimal_f64,
+    format_time_parts, parse_date_parts, parse_time_parts, time_to_utc_nanos,
+    utc_nanos_to_datetime, xsd_duration_to_dt_nanos, xsd_duration_to_ym,
+};
 
 const XS_NS: &str = "http://www.w3.org/2001/XMLSchema";
 const FN_NS: &str = "http://www.w3.org/2005/xpath-functions";
+const XSI_NS: &str = "http://www.w3.org/2001/XMLSchema-instance";
+const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
+const CODEPOINT_COLLATION: &str = "http://www.w3.org/2005/xpath-functions/collation/codepoint";
 
 pub(crate) struct CallFrame<'a> {
     pub(crate) ctx_node: XmlXPathNodeRef,
@@ -242,6 +252,53 @@ pub(crate) fn call_function(
         }
         "sum" => {
             let atomics = require_one_arg(local, &args)?.atomize(doc, b, max_s)?;
+            if atomics.is_empty() {
+                return if let Some(zero_arg) = args.get(1) {
+                    Ok(zero_arg.clone())
+                } else {
+                    Ok(XdmSequence::int_val(0))
+                };
+            }
+            if matches!(atomics.first(), Some(XdmAtomic::YearMonthDuration(_))) {
+                let mut total = 0i64;
+                for a in &atomics {
+                    let XdmAtomic::YearMonthDuration(m) = a else {
+                        return Err(XmlXPath2Error::new(
+                            XmlXPath2FailureKind::TypeError,
+                            "FORG0006",
+                            "Mixed types in sum() over yearMonthDuration.",
+                        ));
+                    };
+                    total = total.checked_add(*m).ok_or_else(|| {
+                        XmlXPath2Error::new(
+                            XmlXPath2FailureKind::DynamicError,
+                            "FOAR0002",
+                            "Duration overflow in sum().",
+                        )
+                    })?;
+                }
+                return Ok(XdmSequence::atomic(XdmAtomic::YearMonthDuration(total)));
+            }
+            if matches!(atomics.first(), Some(XdmAtomic::DayTimeDuration(_))) {
+                let mut total = 0i128;
+                for a in &atomics {
+                    let XdmAtomic::DayTimeDuration(ns) = a else {
+                        return Err(XmlXPath2Error::new(
+                            XmlXPath2FailureKind::TypeError,
+                            "FORG0006",
+                            "Mixed types in sum() over dayTimeDuration.",
+                        ));
+                    };
+                    total = total.checked_add(*ns).ok_or_else(|| {
+                        XmlXPath2Error::new(
+                            XmlXPath2FailureKind::DynamicError,
+                            "FOAR0002",
+                            "Duration overflow in sum().",
+                        )
+                    })?;
+                }
+                return Ok(XdmSequence::atomic(XdmAtomic::DayTimeDuration(total)));
+            }
             let mut acc = 0.0f64;
             for a in &atomics {
                 let Some(f) = a.as_f64() else {
@@ -527,6 +584,16 @@ pub(crate) fn call_function(
         }
         "tokenize" => {
             let input = s_arg(0)?;
+            if args.len() == 1 {
+                // XPath 3.1 1-argument tokenize($input): split on XML whitespace runs.
+                let parts: Vec<XdmItem> = input
+                    .split(|c: char| c.is_ascii() && is_xml_whitespace(c as u8))
+                    .filter(|p| !p.is_empty())
+                    .map(|p| XdmItem::Atomic(XdmAtomic::string(p)))
+                    .collect();
+                state.check_seq_len(parts.len())?;
+                return Ok(XdmSequence(parts));
+            }
             let pattern = s_arg(1)?;
             let flags = if args.len() >= 3 {
                 s_arg(2)?
@@ -545,6 +612,555 @@ pub(crate) fn call_function(
                 .collect();
             state.check_seq_len(parts.len())?;
             Ok(XdmSequence(parts))
+        }
+        "unordered" => Ok(require_one_arg(local, &args)?.clone()),
+        "error" => {
+            let err_label = if let Some(first) = args.first() {
+                let atomics = first.atomize(doc, b, max_s)?;
+                match atomics.first() {
+                    Some(XdmAtomic::QName { local_name, .. }) => local_name.clone(),
+                    Some(other) => other.to_string_value(),
+                    None => "FOER0000".to_owned(),
+                }
+            } else {
+                "FOER0000".to_owned()
+            };
+            let msg = if args.len() >= 2 {
+                format!("{err_label}: {}", s_arg(1)?)
+            } else {
+                format!("{err_label}: fn:error() raised dynamic error.")
+            };
+            Err(XmlXPath2Error::new(
+                XmlXPath2FailureKind::DynamicError,
+                "FOER0000",
+                msg,
+            ))
+        }
+        "codepoint-equal" => {
+            let a = require_one_arg(local, &args)?.atomize(doc, b, max_s)?;
+            let c = args
+                .get(1)
+                .ok_or_else(|| arity_err(local))?
+                .atomize(doc, b, max_s)?;
+            let (Some(x), Some(y)) = (a.first(), c.first()) else {
+                return Ok(XdmSequence::empty());
+            };
+            Ok(XdmSequence::bool_val(
+                x.to_string_value() == y.to_string_value(),
+            ))
+        }
+        "normalize-unicode" => {
+            let s = s_arg(0)?;
+            let form = if args.len() >= 2 {
+                s_arg(1)?.trim().to_ascii_uppercase()
+            } else {
+                "NFC".to_owned()
+            };
+            match form.as_str() {
+                "" | "NFC" | "NFD" => Ok(XdmSequence::string_val(&s)),
+                _ => Err(XmlXPath2Error::new(
+                    XmlXPath2FailureKind::DynamicError,
+                    "FOCH0003",
+                    format!("Unsupported Unicode normalization form '{form}'."),
+                )),
+            }
+        }
+        "iri-to-uri" => {
+            let s = s_arg(0)?;
+            let mut out = String::with_capacity(s.len());
+            for ch in s.chars() {
+                if ch.is_ascii()
+                    && !ch.is_ascii_control()
+                    && !matches!(
+                        ch,
+                        ' ' | '<' | '>' | '"' | '{' | '}' | '|' | '\\' | '^' | '`'
+                    )
+                {
+                    out.push(ch);
+                } else {
+                    let mut buf = [0u8; 4];
+                    for &byte in ch.encode_utf8(&mut buf).as_bytes() {
+                        out.push_str(&format!("%{byte:02X}"));
+                    }
+                }
+            }
+            state.charge_str(out.len())?;
+            Ok(XdmSequence::string_val(&out))
+        }
+        "escape-html-uri" => {
+            let s = s_arg(0)?;
+            let mut out = String::with_capacity(s.len());
+            for ch in s.chars() {
+                let cp = ch as u32;
+                if (0x20..=0x7E).contains(&cp) {
+                    out.push(ch);
+                } else {
+                    let mut buf = [0u8; 4];
+                    for &byte in ch.encode_utf8(&mut buf).as_bytes() {
+                        out.push_str(&format!("%{byte:02X}"));
+                    }
+                }
+            }
+            state.charge_str(out.len())?;
+            Ok(XdmSequence::string_val(&out))
+        }
+        "resolve-uri" => {
+            let rel = s_arg(0)?;
+            if rel.contains("://") || rel.starts_with("urn:") {
+                return Ok(XdmSequence::atomic(XdmAtomic::AnyUri(rel)));
+            }
+            let base = if args.len() >= 2 {
+                s_arg(1)?
+            } else {
+                String::new()
+            };
+            if base.is_empty() {
+                return Ok(XdmSequence::atomic(XdmAtomic::AnyUri(rel)));
+            }
+            let resolved = resolve_relative_uri(&base, &rel);
+            Ok(XdmSequence::atomic(XdmAtomic::AnyUri(resolved)))
+        }
+        "default-collation" => Ok(XdmSequence::string_val(CODEPOINT_COLLATION)),
+        "static-base-uri" => Ok(XdmSequence::empty()),
+        "contains-token" => {
+            let input = s_arg(0)?;
+            let token = s_arg(1)?;
+            let needle = token.trim();
+            if needle.is_empty() {
+                return Ok(XdmSequence::bool_val(false));
+            }
+            let found = input
+                .split(|c: char| c.is_ascii() && is_xml_whitespace(c as u8))
+                .any(|t| t == needle);
+            Ok(XdmSequence::bool_val(found))
+        }
+        // --- QName, Namespace & Node functions ---
+        "QName" => {
+            let uri = s_arg(0)?;
+            let qname = s_arg(1)?;
+            let (prefix, local_name) = match qname.split_once(':') {
+                Some((p, l)) => {
+                    if uri.is_empty() {
+                        return Err(XmlXPath2Error::new(
+                            XmlXPath2FailureKind::DynamicError,
+                            "FOCA0002",
+                            "Prefixed QName requires a non-empty namespace URI.",
+                        ));
+                    }
+                    (p.to_owned(), l.to_owned())
+                }
+                None => (String::new(), qname),
+            };
+            Ok(XdmSequence::atomic(XdmAtomic::QName {
+                namespace_uri: uri,
+                local_name,
+                prefix,
+            }))
+        }
+        "resolve-QName" => {
+            let q_atomics = require_one_arg(local, &args)?.atomize(doc, b, max_s)?;
+            let Some(q_first) = q_atomics.first() else {
+                return Ok(XdmSequence::empty());
+            };
+            let elem = first_node_or(args.get(1), ctx_node)?;
+            let raw = q_first.to_string_value();
+            let trimmed = raw.trim();
+            let Some(view) = doc.element_view(elem) else {
+                return Err(XmlXPath2Error::new(
+                    XmlXPath2FailureKind::TypeError,
+                    "XPTY0004",
+                    "resolve-QName() second argument must be an element node.",
+                ));
+            };
+            let bindings = view.in_scope_namespaces();
+            let (prefix, local_name, ns) = match trimmed.split_once(':') {
+                Some((p, l)) => {
+                    let uri = if p == "xml" {
+                        XML_NS
+                    } else {
+                        bindings
+                            .iter()
+                            .find(|(bp, _)| *bp == p)
+                            .map(|(_, u)| *u)
+                            .ok_or_else(|| {
+                                XmlXPath2Error::new(
+                                    XmlXPath2FailureKind::DynamicError,
+                                    "FONS0004",
+                                    format!("No namespace found for prefix '{p}'."),
+                                )
+                            })?
+                    };
+                    (p.to_owned(), l.to_owned(), uri.to_owned())
+                }
+                None => {
+                    let uri = bindings
+                        .iter()
+                        .find(|(bp, _)| bp.is_empty())
+                        .map_or("", |(_, u)| *u);
+                    (String::new(), trimmed.to_owned(), uri.to_owned())
+                }
+            };
+            Ok(XdmSequence::atomic(XdmAtomic::QName {
+                namespace_uri: ns,
+                local_name,
+                prefix,
+            }))
+        }
+        "prefix-from-QName" => {
+            let atomics = require_one_arg(local, &args)?.atomize(doc, b, max_s)?;
+            let Some(first) = atomics.first() else {
+                return Ok(XdmSequence::empty());
+            };
+            let XdmAtomic::QName { prefix, .. } = first else {
+                return Err(qname_type_err(local));
+            };
+            if prefix.is_empty() {
+                Ok(XdmSequence::empty())
+            } else {
+                Ok(XdmSequence::string_val(prefix))
+            }
+        }
+        "local-name-from-QName" => {
+            let atomics = require_one_arg(local, &args)?.atomize(doc, b, max_s)?;
+            let Some(first) = atomics.first() else {
+                return Ok(XdmSequence::empty());
+            };
+            let XdmAtomic::QName { local_name, .. } = first else {
+                return Err(qname_type_err(local));
+            };
+            Ok(XdmSequence::string_val(local_name))
+        }
+        "namespace-uri-from-QName" => {
+            let atomics = require_one_arg(local, &args)?.atomize(doc, b, max_s)?;
+            let Some(first) = atomics.first() else {
+                return Ok(XdmSequence::empty());
+            };
+            let XdmAtomic::QName { namespace_uri, .. } = first else {
+                return Err(qname_type_err(local));
+            };
+            Ok(XdmSequence::atomic(XdmAtomic::AnyUri(
+                namespace_uri.clone(),
+            )))
+        }
+        "in-scope-prefixes" => {
+            let target = first_node_or(args.first(), ctx_node)?;
+            let Some(view) = doc.element_view(target) else {
+                return Err(XmlXPath2Error::new(
+                    XmlXPath2FailureKind::TypeError,
+                    "XPTY0004",
+                    "in-scope-prefixes() requires an element node.",
+                ));
+            };
+            let mut items = Vec::new();
+            let mut has_xml = false;
+            for (p, u) in view.in_scope_namespaces() {
+                if u.is_empty() && p.is_empty() {
+                    continue;
+                }
+                if p == "xml" {
+                    has_xml = true;
+                }
+                items.push(XdmItem::Atomic(XdmAtomic::string(p)));
+            }
+            if !has_xml {
+                items.push(XdmItem::Atomic(XdmAtomic::string("xml")));
+            }
+            Ok(XdmSequence(items))
+        }
+        "namespace-uri-for-prefix" => {
+            let prefix = s_arg(0)?;
+            let target = first_node_or(args.get(1), ctx_node)?;
+            let Some(view) = doc.element_view(target) else {
+                return Err(XmlXPath2Error::new(
+                    XmlXPath2FailureKind::TypeError,
+                    "XPTY0004",
+                    "namespace-uri-for-prefix() second argument must be an element node.",
+                ));
+            };
+            if prefix == "xml" {
+                return Ok(XdmSequence::atomic(XdmAtomic::AnyUri(XML_NS.to_owned())));
+            }
+            for (p, u) in view.in_scope_namespaces() {
+                if p == prefix {
+                    return if u.is_empty() {
+                        Ok(XdmSequence::empty())
+                    } else {
+                        Ok(XdmSequence::atomic(XdmAtomic::AnyUri(u.to_owned())))
+                    };
+                }
+            }
+            Ok(XdmSequence::empty())
+        }
+        "node-name" => {
+            let target = first_node_or(args.first(), ctx_node)?;
+            let ln = doc.local_name(target);
+            if ln.is_empty() {
+                return Ok(XdmSequence::empty());
+            }
+            Ok(XdmSequence::atomic(XdmAtomic::QName {
+                namespace_uri: doc.namespace_uri(target).to_owned(),
+                local_name: ln.to_owned(),
+                prefix: doc.prefix(target).to_owned(),
+            }))
+        }
+        "base-uri" => {
+            let mut cur = Some(first_node_or(args.first(), ctx_node)?);
+            let mut segments: Vec<String> = Vec::new();
+            while let Some(n) = cur {
+                if doc.node_kind(n) == XmlXPathNodeKind::Element
+                    && let Some(b_val) = doc.element_attribute(n, XML_NS, "base")
+                {
+                    segments.push(b_val.to_owned());
+                }
+                cur = doc.parent(n);
+            }
+            if segments.is_empty() {
+                return Ok(XdmSequence::empty());
+            }
+            segments.reverse();
+            let mut acc = String::new();
+            for seg in segments {
+                if acc.is_empty() || seg.contains("://") {
+                    acc = seg;
+                } else {
+                    acc = resolve_relative_uri(&acc, &seg);
+                }
+            }
+            Ok(XdmSequence::atomic(XdmAtomic::AnyUri(acc)))
+        }
+        "nilled" => {
+            let target = first_node_or(args.first(), ctx_node)?;
+            if doc.node_kind(target) != XmlXPathNodeKind::Element {
+                return Ok(XdmSequence::empty());
+            }
+            let is_nil = doc
+                .element_attribute(target, XSI_NS, "nil")
+                .is_some_and(|v| parse_xsi_nil(v).unwrap_or(false));
+            Ok(XdmSequence::bool_val(is_nil))
+        }
+        // --- Temporal & Duration Extraction / Timezone Adjustment functions ---
+        "year-from-dateTime"
+        | "month-from-dateTime"
+        | "day-from-dateTime"
+        | "hours-from-dateTime"
+        | "minutes-from-dateTime"
+        | "seconds-from-dateTime"
+        | "timezone-from-dateTime" => {
+            let Some(dt) = extract_datetime_arg(local, &args, doc, b, max_s)? else {
+                return Ok(XdmSequence::empty());
+            };
+            match local {
+                "year-from-dateTime" => Ok(XdmSequence::int_val(i128::from(dt.year))),
+                "month-from-dateTime" => Ok(XdmSequence::int_val(i128::from(dt.month))),
+                "day-from-dateTime" => Ok(XdmSequence::int_val(i128::from(dt.day))),
+                "hours-from-dateTime" => Ok(XdmSequence::int_val(i128::from(dt.hour))),
+                "minutes-from-dateTime" => Ok(XdmSequence::int_val(i128::from(dt.minute))),
+                "seconds-from-dateTime" => {
+                    Ok(seconds_decimal(u64::from(dt.second), dt.nanoseconds, false))
+                }
+                "timezone-from-dateTime" => Ok(tz_minutes_to_seq(dt.offset_minutes)),
+                _ => Ok(XdmSequence::empty()),
+            }
+        }
+        "year-from-date" | "month-from-date" | "day-from-date" | "timezone-from-date" => {
+            let Some(p) = extract_date_arg(local, &args, doc, b, max_s)? else {
+                return Ok(XdmSequence::empty());
+            };
+            match local {
+                "year-from-date" => Ok(XdmSequence::int_val(i128::from(p.year))),
+                "month-from-date" => Ok(XdmSequence::int_val(i128::from(p.month))),
+                "day-from-date" => Ok(XdmSequence::int_val(i128::from(p.day))),
+                "timezone-from-date" => Ok(tz_minutes_to_seq(p.offset_minutes)),
+                _ => Ok(XdmSequence::empty()),
+            }
+        }
+        "hours-from-time" | "minutes-from-time" | "seconds-from-time" | "timezone-from-time" => {
+            let Some(p) = extract_time_arg(local, &args, doc, b, max_s)? else {
+                return Ok(XdmSequence::empty());
+            };
+            match local {
+                "hours-from-time" => Ok(XdmSequence::int_val(i128::from(p.hour))),
+                "minutes-from-time" => Ok(XdmSequence::int_val(i128::from(p.minute))),
+                "seconds-from-time" => {
+                    Ok(seconds_decimal(u64::from(p.second), p.nanoseconds, false))
+                }
+                "timezone-from-time" => Ok(tz_minutes_to_seq(p.offset_minutes)),
+                _ => Ok(XdmSequence::empty()),
+            }
+        }
+        "years-from-duration"
+        | "months-from-duration"
+        | "days-from-duration"
+        | "hours-from-duration"
+        | "minutes-from-duration"
+        | "seconds-from-duration" => {
+            let atomics = require_one_arg(local, &args)?.atomize(doc, b, max_s)?;
+            let Some(first) = atomics.first() else {
+                return Ok(XdmSequence::empty());
+            };
+            let (total_ym, total_dt_ns) = match first {
+                XdmAtomic::Duration(d) => (xsd_duration_to_ym(d), xsd_duration_to_dt_nanos(d)),
+                XdmAtomic::YearMonthDuration(m) => (*m, 0),
+                XdmAtomic::DayTimeDuration(ns) => (0, *ns),
+                _ => {
+                    return Err(XmlXPath2Error::new(
+                        XmlXPath2FailureKind::TypeError,
+                        "XPTY0004",
+                        format!("{local}() expects a duration argument."),
+                    ));
+                }
+            };
+            match local {
+                "years-from-duration" => Ok(XdmSequence::int_val(i128::from(total_ym / 12))),
+                "months-from-duration" => Ok(XdmSequence::int_val(i128::from(total_ym % 12))),
+                _ => {
+                    let dur = dt_to_xsd_duration(total_dt_ns);
+                    let sign: i128 = if dur.negative { -1 } else { 1 };
+                    match local {
+                        "days-from-duration" => {
+                            Ok(XdmSequence::int_val(sign * i128::from(dur.days)))
+                        }
+                        "hours-from-duration" => {
+                            Ok(XdmSequence::int_val(sign * i128::from(dur.hours)))
+                        }
+                        "minutes-from-duration" => {
+                            Ok(XdmSequence::int_val(sign * i128::from(dur.minutes)))
+                        }
+                        "seconds-from-duration" => {
+                            Ok(seconds_decimal(dur.seconds, dur.nanoseconds, dur.negative))
+                        }
+                        _ => Ok(XdmSequence::empty()),
+                    }
+                }
+            }
+        }
+        "adjust-dateTime-to-timezone" => {
+            let Some(dt) = extract_datetime_arg(local, &args, doc, b, max_s)? else {
+                return Ok(XdmSequence::empty());
+            };
+            let target_tz =
+                extract_target_tz_arg(args.get(1), state.implicit_timezone_minutes, doc, b, max_s)?;
+            let adjusted = match (dt.offset_minutes, target_tz) {
+                (None, tz) => XsdDateTime {
+                    offset_minutes: tz,
+                    ..dt
+                },
+                (Some(_), None) => XsdDateTime {
+                    offset_minutes: None,
+                    ..dt
+                },
+                (Some(_), Some(tz)) => {
+                    let utc = datetime_to_utc_nanos(&dt, state.implicit_timezone_minutes);
+                    utc_nanos_to_datetime(utc, Some(tz))
+                }
+            };
+            Ok(XdmSequence::atomic(XdmAtomic::DateTime(adjusted)))
+        }
+        "adjust-date-to-timezone" => {
+            let Some(p) = extract_date_arg(local, &args, doc, b, max_s)? else {
+                return Ok(XdmSequence::empty());
+            };
+            let target_tz =
+                extract_target_tz_arg(args.get(1), state.implicit_timezone_minutes, doc, b, max_s)?;
+            let adjusted = match (p.offset_minutes, target_tz) {
+                (None, tz) => ParsedDate {
+                    offset_minutes: tz,
+                    ..p
+                },
+                (Some(_), None) => ParsedDate {
+                    offset_minutes: None,
+                    ..p
+                },
+                (Some(_), Some(tz)) => {
+                    let dt = XsdDateTime {
+                        year: p.year,
+                        month: p.month,
+                        day: p.day,
+                        hour: 0,
+                        minute: 0,
+                        second: 0,
+                        nanoseconds: 0,
+                        offset_minutes: p.offset_minutes,
+                    };
+                    let utc = datetime_to_utc_nanos(&dt, state.implicit_timezone_minutes);
+                    let shifted = utc_nanos_to_datetime(utc, Some(tz));
+                    ParsedDate {
+                        year: shifted.year,
+                        month: shifted.month,
+                        day: shifted.day,
+                        offset_minutes: Some(tz),
+                    }
+                }
+            };
+            Ok(XdmSequence::atomic(XdmAtomic::Date(format_date_parts(
+                adjusted,
+            ))))
+        }
+        "adjust-time-to-timezone" => {
+            let Some(p) = extract_time_arg(local, &args, doc, b, max_s)? else {
+                return Ok(XdmSequence::empty());
+            };
+            let target_tz =
+                extract_target_tz_arg(args.get(1), state.implicit_timezone_minutes, doc, b, max_s)?;
+            let adjusted = match (p.offset_minutes, target_tz) {
+                (None, tz) => ParsedTime {
+                    offset_minutes: tz,
+                    ..p
+                },
+                (Some(_), None) => ParsedTime {
+                    offset_minutes: None,
+                    ..p
+                },
+                (Some(_), Some(tz)) => {
+                    let utc = time_to_utc_nanos(&p, state.implicit_timezone_minutes);
+                    let local_ns = utc
+                        .saturating_add(i128::from(tz) * 60 * 1_000_000_000)
+                        .rem_euclid(86_400 * 1_000_000_000);
+                    let total_secs = (local_ns / 1_000_000_000) as u32;
+                    let nanos = (local_ns % 1_000_000_000) as u32;
+                    ParsedTime {
+                        hour: (total_secs / 3_600) as u8,
+                        minute: ((total_secs % 3_600) / 60) as u8,
+                        second: (total_secs % 60) as u8,
+                        nanoseconds: nanos,
+                        offset_minutes: Some(tz),
+                    }
+                }
+            };
+            Ok(XdmSequence::atomic(XdmAtomic::Time(format_time_parts(
+                adjusted,
+            ))))
+        }
+        "current-dateTime" => {
+            let dt = current_datetime_from_state(state);
+            Ok(XdmSequence::atomic(XdmAtomic::DateTime(dt)))
+        }
+        "current-date" => {
+            let dt = current_datetime_from_state(state);
+            Ok(XdmSequence::atomic(XdmAtomic::Date(format_date_parts(
+                ParsedDate {
+                    year: dt.year,
+                    month: dt.month,
+                    day: dt.day,
+                    offset_minutes: dt.offset_minutes,
+                },
+            ))))
+        }
+        "current-time" => {
+            let dt = current_datetime_from_state(state);
+            Ok(XdmSequence::atomic(XdmAtomic::Time(format_time_parts(
+                ParsedTime {
+                    hour: dt.hour,
+                    minute: dt.minute,
+                    second: dt.second,
+                    nanoseconds: dt.nanoseconds,
+                    offset_minutes: dt.offset_minutes,
+                },
+            ))))
+        }
+        "implicit-timezone" => {
+            let nanos = i128::from(state.implicit_timezone_minutes) * 60 * 1_000_000_000;
+            Ok(XdmSequence::atomic(XdmAtomic::DayTimeDuration(nanos)))
         }
         "position" => Ok(XdmSequence::int_val(pos as i128)),
         "last" => Ok(XdmSequence::int_val(last as i128)),
@@ -677,7 +1293,8 @@ fn first_node_or(
     }
 }
 
-/// Validates regex pattern length, finite quantifier bounds, and compiles using linear-time `regex`.
+/// Validates regex pattern length, nested quantifier multiplication bounds (via
+/// `corexml-schema`), and compiles using linear-time `regex`.
 pub(crate) fn compile_bounded_regex(
     pattern: &str,
     flags: &str,
@@ -691,7 +1308,17 @@ pub(crate) fn compile_bounded_regex(
             "Regex pattern exceeded max_regex_pattern_length.",
         ));
     }
-    check_regex_quantifiers(pattern, max_quantifier)?;
+    validate_xsd_regex_bounds(pattern, max_quantifier).map_err(|err| {
+        if err.code == corexml_schema::XmlSchemaErrorCode::LimitExceeded {
+            XmlXPath2Error::new(
+                XmlXPath2FailureKind::LimitExceeded,
+                "CXML_XP2_LIMIT_REGEX_QUANT",
+                err.message,
+            )
+        } else {
+            XmlXPath2Error::new(XmlXPath2FailureKind::InvalidRegex, "FORX0002", err.message)
+        }
+    })?;
 
     let mut case_insensitive = false;
     let mut multi_line = false;
@@ -729,55 +1356,191 @@ pub(crate) fn compile_bounded_regex(
         })
 }
 
-fn check_regex_quantifiers(pattern: &str, max_quant: u64) -> Result<(), XmlXPath2Error> {
-    let bytes = pattern.as_bytes();
-    let mut i = 0usize;
-    let mut in_class = false;
-    while let Some(&b) = bytes.get(i) {
-        if b == b'\\' {
-            i = i.saturating_add(2);
-            continue;
+fn qname_type_err(name: &str) -> XmlXPath2Error {
+    XmlXPath2Error::new(
+        XmlXPath2FailureKind::TypeError,
+        "XPTY0004",
+        format!("{name}() requires an xs:QName argument."),
+    )
+}
+
+fn extract_datetime_arg(
+    name: &str,
+    args: &[XdmSequence],
+    doc: &XmlXPathDocument<'_>,
+    budget: &corexml_xpath::XmlXPathExecutionBudget,
+    max_s: usize,
+) -> Result<Option<XsdDateTime>, XmlXPath2Error> {
+    let atomics = require_one_arg(name, args)?.atomize(doc, budget, max_s)?;
+    let Some(first) = atomics.first() else {
+        return Ok(None);
+    };
+    match first {
+        XdmAtomic::DateTime(dt) => Ok(Some(*dt)),
+        XdmAtomic::UntypedAtomic(s) => {
+            parse_xsd_datetime(s.as_str().trim())
+                .map(Some)
+                .map_err(|_| {
+                    XmlXPath2Error::new(
+                        XmlXPath2FailureKind::DynamicError,
+                        "FORG0001",
+                        format!("{name}() received invalid xs:dateTime."),
+                    )
+                })
         }
-        if b == b'[' {
-            in_class = true;
-            i = i.saturating_add(1);
-            continue;
-        }
-        if b == b']' {
-            in_class = false;
-            i = i.saturating_add(1);
-            continue;
-        }
-        if !in_class && b == b'{' {
-            let start = i.saturating_add(1);
-            let mut j = start;
-            while let Some(&c) = bytes.get(j) {
-                if c == b'}' {
-                    break;
-                }
-                j = j.saturating_add(1);
-            }
-            if bytes.get(j) == Some(&b'}')
-                && let Some(body) = pattern.get(start..j)
-            {
-                for part in body.split(',') {
-                    let trimmed = part.trim();
-                    if !trimmed.is_empty() && trimmed.bytes().all(|x| x.is_ascii_digit()) {
-                        let val = trimmed.parse::<u64>().unwrap_or(u64::MAX);
-                        if val > max_quant {
-                            return Err(XmlXPath2Error::new(
-                                XmlXPath2FailureKind::LimitExceeded,
-                                "CXML_XP2_LIMIT_REGEX_QUANT",
-                                "Regex quantifier exceeded max_regex_quantifier.",
-                            ));
-                        }
-                    }
-                }
-            }
-            i = j.saturating_add(1);
-            continue;
-        }
-        i = i.saturating_add(1);
+        _ => Err(XmlXPath2Error::new(
+            XmlXPath2FailureKind::TypeError,
+            "XPTY0004",
+            format!("{name}() expects an xs:dateTime argument."),
+        )),
     }
-    Ok(())
+}
+
+fn extract_date_arg(
+    name: &str,
+    args: &[XdmSequence],
+    doc: &XmlXPathDocument<'_>,
+    budget: &corexml_xpath::XmlXPathExecutionBudget,
+    max_s: usize,
+) -> Result<Option<ParsedDate>, XmlXPath2Error> {
+    let atomics = require_one_arg(name, args)?.atomize(doc, budget, max_s)?;
+    let Some(first) = atomics.first() else {
+        return Ok(None);
+    };
+    match first {
+        XdmAtomic::Date(d) => parse_date_parts(d).map(Some).ok_or_else(|| {
+            XmlXPath2Error::new(
+                XmlXPath2FailureKind::DynamicError,
+                "FORG0001",
+                format!("{name}() received invalid xs:date."),
+            )
+        }),
+        XdmAtomic::UntypedAtomic(s) => parse_date_parts(s.as_str()).map(Some).ok_or_else(|| {
+            XmlXPath2Error::new(
+                XmlXPath2FailureKind::DynamicError,
+                "FORG0001",
+                format!("{name}() received invalid xs:date."),
+            )
+        }),
+        _ => Err(XmlXPath2Error::new(
+            XmlXPath2FailureKind::TypeError,
+            "XPTY0004",
+            format!("{name}() expects an xs:date argument."),
+        )),
+    }
+}
+
+fn extract_time_arg(
+    name: &str,
+    args: &[XdmSequence],
+    doc: &XmlXPathDocument<'_>,
+    budget: &corexml_xpath::XmlXPathExecutionBudget,
+    max_s: usize,
+) -> Result<Option<ParsedTime>, XmlXPath2Error> {
+    let atomics = require_one_arg(name, args)?.atomize(doc, budget, max_s)?;
+    let Some(first) = atomics.first() else {
+        return Ok(None);
+    };
+    match first {
+        XdmAtomic::Time(t) => parse_time_parts(t).map(Some).ok_or_else(|| {
+            XmlXPath2Error::new(
+                XmlXPath2FailureKind::DynamicError,
+                "FORG0001",
+                format!("{name}() received invalid xs:time."),
+            )
+        }),
+        XdmAtomic::UntypedAtomic(s) => parse_time_parts(s.as_str()).map(Some).ok_or_else(|| {
+            XmlXPath2Error::new(
+                XmlXPath2FailureKind::DynamicError,
+                "FORG0001",
+                format!("{name}() received invalid xs:time."),
+            )
+        }),
+        _ => Err(XmlXPath2Error::new(
+            XmlXPath2FailureKind::TypeError,
+            "XPTY0004",
+            format!("{name}() expects an xs:time argument."),
+        )),
+    }
+}
+
+fn extract_target_tz_arg(
+    arg: Option<&XdmSequence>,
+    implicit_tz_minutes: i32,
+    doc: &XmlXPathDocument<'_>,
+    budget: &corexml_xpath::XmlXPathExecutionBudget,
+    max_s: usize,
+) -> Result<Option<i16>, XmlXPath2Error> {
+    let Some(seq) = arg else {
+        return Ok(Some(implicit_tz_minutes.clamp(-840, 840) as i16));
+    };
+    let atomics = seq.atomize(doc, budget, max_s)?;
+    let Some(first) = atomics.first() else {
+        return Ok(None);
+    };
+    let nanos = match first {
+        XdmAtomic::DayTimeDuration(ns) => *ns,
+        XdmAtomic::Duration(d) => xsd_duration_to_dt_nanos(d),
+        _ => {
+            return Err(XmlXPath2Error::new(
+                XmlXPath2FailureKind::TypeError,
+                "XPTY0004",
+                "Timezone argument must be xs:dayTimeDuration.",
+            ));
+        }
+    };
+    let minute_ns: i128 = 60 * 1_000_000_000;
+    if nanos % minute_ns != 0 {
+        return Err(XmlXPath2Error::new(
+            XmlXPath2FailureKind::DynamicError,
+            "FODT0003",
+            "Timezone duration must be an integral number of minutes.",
+        ));
+    }
+    let mins = nanos / minute_ns;
+    if !(-840..=840).contains(&mins) {
+        return Err(XmlXPath2Error::new(
+            XmlXPath2FailureKind::DynamicError,
+            "FODT0003",
+            "Timezone offset out of range (-PT14H..=PT14H).",
+        ));
+    }
+    Ok(Some(mins as i16))
+}
+
+fn tz_minutes_to_seq(offset_minutes: Option<i16>) -> XdmSequence {
+    match offset_minutes {
+        Some(m) => XdmSequence::atomic(XdmAtomic::DayTimeDuration(
+            i128::from(m) * 60 * 1_000_000_000,
+        )),
+        None => XdmSequence::empty(),
+    }
+}
+
+fn seconds_decimal(secs: u64, nanos: u32, negative: bool) -> XdmSequence {
+    let mut val = (secs as f64) + (f64::from(nanos) / 1_000_000_000.0);
+    if negative && val != 0.0 {
+        val = -val;
+    }
+    XdmSequence::atomic(XdmAtomic::Decimal(format_decimal_f64(val)))
+}
+
+fn current_datetime_from_state(state: &EvalState<'_>) -> XsdDateTime {
+    let unix_secs = state.evaluation_time_unix.unwrap_or_else(|| {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+            .unwrap_or(0)
+    });
+    let tz = state.implicit_timezone_minutes.clamp(-840, 840) as i16;
+    utc_nanos_to_datetime(i128::from(unix_secs) * 1_000_000_000, Some(tz))
+}
+
+fn resolve_relative_uri(base: &str, rel: &str) -> String {
+    if let Some(slash) = base.rfind('/') {
+        let prefix = base.get(..=slash).unwrap_or("");
+        format!("{prefix}{rel}")
+    } else {
+        rel.to_owned()
+    }
 }

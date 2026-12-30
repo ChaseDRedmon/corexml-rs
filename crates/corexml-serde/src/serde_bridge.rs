@@ -1,10 +1,13 @@
 //! Zero-`unsafe`, bounded `serde` serializer/deserializer bridge over `corexml-core`.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
+use std::fmt::Write as _;
 
+use corexml_core::scan::{StackFmtBuf, format_i128_stack, format_u128_stack};
 use corexml_core::{
-    ScrubbedBuf, ScrubbedString, Utf8XmlReader, XmlEvent, decode_xsd_base64, encode_xsd_base64,
-    parse_xsd_bool, parse_xsi_nil,
+    ScrubbedBuf, ScrubbedString, Utf8TokenReader, XmlToken, decode_xsd_base64, encode_xsd_base64,
+    normalize_eol_into, parse_xsd_bool, parse_xsi_nil, unescape_attr_into, unescape_text_into,
 };
 use serde::de::{
     self, DeserializeOwned, Deserializer, MapAccess, SeqAccess, VariantAccess, Visitor,
@@ -15,6 +18,8 @@ use crate::error::{XmlSerdeError, XmlSerdeErrorKind};
 use crate::options::{XmlSerdeOptions, XmlUnmappedMemberHandling};
 use crate::session::{XSI_NS_URI, XmlWriteSession, is_only_xml_whitespace, scrubbed_string};
 
+const XML_NS_URI: &str = "http://www.w3.org/XML/1998/namespace";
+
 /// Serializes any `serde::Serialize` value into a zero-on-drop UTF-8 XML [`ScrubbedBuf`].
 pub fn serde_to_xml_bytes<T: Serialize>(
     value: &T,
@@ -24,10 +29,10 @@ pub fn serde_to_xml_bytes<T: Serialize>(
     let mut node = value.serialize(NodeBuilderSerializer {
         options,
         depth: 0,
-        field_name: Some(root.to_owned()),
+        field_name: Some(Cow::Owned(root.to_owned())),
     })?;
     if node.name.is_empty() {
-        node.name = root.to_owned();
+        node.name = Cow::Owned(root.to_owned());
     }
     let mut writer = XmlWriteSession::new(options.clone())?;
     emit_node(
@@ -98,15 +103,16 @@ pub fn serde_from_xml_str<T: DeserializeOwned>(
 
 #[derive(Debug, Default)]
 struct BuildNode {
-    name: String,
-    attrs: Vec<(String, ScrubbedString)>,
+    name: Cow<'static, str>,
+    attrs: Vec<(Cow<'static, str>, ScrubbedString)>,
     text: Option<ScrubbedString>,
     children: Vec<BuildNode>,
     is_nil: bool,
 }
 
 impl BuildNode {
-    fn named(name: String) -> Self {
+    #[inline]
+    fn named(name: Cow<'static, str>) -> Self {
         Self {
             name,
             attrs: Vec::new(),
@@ -147,13 +153,13 @@ fn emit_node(
     }
     writer.write_start_element_ns(None, name, namespace)?;
     for (k, v) in &node.attrs {
-        writer.write_attribute(k.as_str(), v.as_str())?;
+        writer.write_attribute(k.as_ref(), v.as_str())?;
     }
     if let Some(ref t) = node.text {
         writer.write_text(t.as_str())?;
     }
     for child in &node.children {
-        emit_node(child, writer, child.name.as_str(), None, next_depth)?;
+        emit_node(child, writer, child.name.as_ref(), None, next_depth)?;
     }
     writer.write_end_element()
 }
@@ -161,14 +167,16 @@ fn emit_node(
 struct NodeBuilderSerializer<'a> {
     options: &'a XmlSerdeOptions,
     depth: usize,
-    field_name: Option<String>,
+    field_name: Option<Cow<'static, str>>,
 }
 
 impl<'a> NodeBuilderSerializer<'a> {
-    fn node_name(&self) -> String {
-        self.field_name.clone().unwrap_or_else(|| "item".to_owned())
+    #[inline]
+    fn node_name(&self) -> Cow<'static, str> {
+        self.field_name.clone().unwrap_or(Cow::Borrowed("item"))
     }
 
+    #[inline]
     fn scalar(&self, value: &str) -> Result<BuildNode, XmlSerdeError> {
         if value.len() > self.options.max_text_bytes {
             return Err(XmlSerdeError::new(
@@ -181,6 +189,21 @@ impl<'a> NodeBuilderSerializer<'a> {
         Ok(node)
     }
 
+    #[inline]
+    fn scalar_i128(&self, v: i128) -> Result<BuildNode, XmlSerdeError> {
+        let mut tmp = [0u8; 40];
+        let s = std::str::from_utf8(format_i128_stack(v, &mut tmp)).unwrap_or("0");
+        self.scalar(s)
+    }
+
+    #[inline]
+    fn scalar_u128(&self, v: u128) -> Result<BuildNode, XmlSerdeError> {
+        let mut tmp = [0u8; 40];
+        let s = std::str::from_utf8(format_u128_stack(v, &mut tmp)).unwrap_or("0");
+        self.scalar(s)
+    }
+
+    #[inline]
     fn next_depth(&self) -> Result<usize, XmlSerdeError> {
         let d = self.depth.saturating_add(1);
         if d > self.options.max_depth {
@@ -208,34 +231,34 @@ impl<'a> ser::Serializer for NodeBuilderSerializer<'a> {
         self.scalar(if v { "true" } else { "false" })
     }
     fn serialize_i8(self, v: i8) -> Result<Self::Ok, Self::Error> {
-        self.scalar(&v.to_string())
+        self.scalar_i128(i128::from(v))
     }
     fn serialize_i16(self, v: i16) -> Result<Self::Ok, Self::Error> {
-        self.scalar(&v.to_string())
+        self.scalar_i128(i128::from(v))
     }
     fn serialize_i32(self, v: i32) -> Result<Self::Ok, Self::Error> {
-        self.scalar(&v.to_string())
+        self.scalar_i128(i128::from(v))
     }
     fn serialize_i64(self, v: i64) -> Result<Self::Ok, Self::Error> {
-        self.scalar(&v.to_string())
+        self.scalar_i128(i128::from(v))
     }
     fn serialize_i128(self, v: i128) -> Result<Self::Ok, Self::Error> {
-        self.scalar(&v.to_string())
+        self.scalar_i128(v)
     }
     fn serialize_u8(self, v: u8) -> Result<Self::Ok, Self::Error> {
-        self.scalar(&v.to_string())
+        self.scalar_u128(u128::from(v))
     }
     fn serialize_u16(self, v: u16) -> Result<Self::Ok, Self::Error> {
-        self.scalar(&v.to_string())
+        self.scalar_u128(u128::from(v))
     }
     fn serialize_u32(self, v: u32) -> Result<Self::Ok, Self::Error> {
-        self.scalar(&v.to_string())
+        self.scalar_u128(u128::from(v))
     }
     fn serialize_u64(self, v: u64) -> Result<Self::Ok, Self::Error> {
-        self.scalar(&v.to_string())
+        self.scalar_u128(u128::from(v))
     }
     fn serialize_u128(self, v: u128) -> Result<Self::Ok, Self::Error> {
-        self.scalar(&v.to_string())
+        self.scalar_u128(v)
     }
     fn serialize_f32(self, v: f32) -> Result<Self::Ok, Self::Error> {
         if !v.is_finite() && !self.options.allow_non_finite_floats {
@@ -244,7 +267,9 @@ impl<'a> ser::Serializer for NodeBuilderSerializer<'a> {
                 "Non-finite floating-point value is disallowed.",
             ));
         }
-        self.scalar(&v.to_string())
+        let mut tmp = StackFmtBuf::<64>::new();
+        let _ = write!(&mut tmp, "{v}");
+        self.scalar(tmp.as_str())
     }
     fn serialize_f64(self, v: f64) -> Result<Self::Ok, Self::Error> {
         if !v.is_finite() && !self.options.allow_non_finite_floats {
@@ -253,7 +278,9 @@ impl<'a> ser::Serializer for NodeBuilderSerializer<'a> {
                 "Non-finite floating-point value is disallowed.",
             ));
         }
-        self.scalar(&v.to_string())
+        let mut tmp = StackFmtBuf::<64>::new();
+        let _ = write!(&mut tmp, "{v}");
+        self.scalar(tmp.as_str())
     }
     fn serialize_char(self, v: char) -> Result<Self::Ok, Self::Error> {
         let mut buf = [0u8; 4];
@@ -284,7 +311,7 @@ impl<'a> ser::Serializer for NodeBuilderSerializer<'a> {
     }
     fn serialize_unit_struct(self, name: &'static str) -> Result<Self::Ok, Self::Error> {
         Ok(BuildNode::named(
-            self.field_name.unwrap_or_else(|| name.to_owned()),
+            self.field_name.unwrap_or(Cow::Borrowed(name)),
         ))
     }
     fn serialize_unit_variant(
@@ -303,7 +330,7 @@ impl<'a> ser::Serializer for NodeBuilderSerializer<'a> {
         value.serialize(NodeBuilderSerializer {
             options: self.options,
             depth: self.depth,
-            field_name: Some(self.field_name.unwrap_or_else(|| name.to_owned())),
+            field_name: Some(self.field_name.unwrap_or(Cow::Borrowed(name))),
         })
     }
     fn serialize_newtype_variant<T: ?Sized + Serialize>(
@@ -317,43 +344,43 @@ impl<'a> ser::Serializer for NodeBuilderSerializer<'a> {
         let child = value.serialize(NodeBuilderSerializer {
             options: self.options,
             depth: next,
-            field_name: Some(variant.to_owned()),
+            field_name: Some(Cow::Borrowed(variant)),
         })?;
         let mut node = BuildNode::named(self.node_name());
         node.children = vec![child];
         Ok(node)
     }
-    fn serialize_seq(self, _len: Option<usize>) -> Result<Self::SerializeSeq, Self::Error> {
+    fn serialize_seq(self, len: Option<usize>) -> Result<Self::SerializeSeq, Self::Error> {
         Ok(SeqBuilder {
             options: self.options,
             depth: self.next_depth()?,
             name: self.node_name(),
-            items: Vec::new(),
+            items: Vec::with_capacity(len.unwrap_or(0).min(1024)),
         })
     }
-    fn serialize_tuple(self, _len: usize) -> Result<Self::SerializeTuple, Self::Error> {
-        self.serialize_seq(None)
+    fn serialize_tuple(self, len: usize) -> Result<Self::SerializeTuple, Self::Error> {
+        self.serialize_seq(Some(len))
     }
     fn serialize_tuple_struct(
         self,
         _name: &'static str,
-        _len: usize,
+        len: usize,
     ) -> Result<Self::SerializeTupleStruct, Self::Error> {
-        self.serialize_seq(None)
+        self.serialize_seq(Some(len))
     }
     fn serialize_tuple_variant(
         self,
         _name: &'static str,
         _variant_index: u32,
         variant: &'static str,
-        _len: usize,
+        len: usize,
     ) -> Result<Self::SerializeTupleVariant, Self::Error> {
         Ok(VariantSeqBuilder {
             options: self.options,
             depth: self.next_depth()?,
             outer_name: self.node_name(),
-            variant_name: variant.to_owned(),
-            items: Vec::new(),
+            variant_name: Cow::Borrowed(variant),
+            items: Vec::with_capacity(len.min(1024)),
         })
     }
     fn serialize_map(self, _len: Option<usize>) -> Result<Self::SerializeMap, Self::Error> {
@@ -372,7 +399,7 @@ impl<'a> ser::Serializer for NodeBuilderSerializer<'a> {
         Ok(StructBuilder {
             options: self.options,
             depth: self.next_depth()?,
-            node: BuildNode::named(self.field_name.unwrap_or_else(|| name.to_owned())),
+            node: BuildNode::named(self.field_name.unwrap_or(Cow::Borrowed(name))),
         })
     }
     fn serialize_struct_variant(
@@ -386,7 +413,7 @@ impl<'a> ser::Serializer for NodeBuilderSerializer<'a> {
             options: self.options,
             depth: self.next_depth()?,
             outer_name: self.node_name(),
-            inner: BuildNode::named(variant.to_owned()),
+            inner: BuildNode::named(Cow::Borrowed(variant)),
         })
     }
 }
@@ -394,7 +421,7 @@ impl<'a> ser::Serializer for NodeBuilderSerializer<'a> {
 struct SeqBuilder<'a> {
     options: &'a XmlSerdeOptions,
     depth: usize,
-    name: String,
+    name: Cow<'static, str>,
     items: Vec<BuildNode>,
 }
 
@@ -417,8 +444,7 @@ impl<'a> SeqBuilder<'a> {
     }
 
     fn finish(self) -> BuildNode {
-        // Store repeated elements inside a marker node unpacked by parent StructBuilder/MapBuilder.
-        let mut node = BuildNode::named(format!("\x01{}", self.name));
+        let mut node = BuildNode::named(Cow::Owned(format!("\x01{}", self.name)));
         node.children = self.items;
         node
     }
@@ -460,8 +486,8 @@ impl ser::SerializeTupleStruct for SeqBuilder<'_> {
 struct VariantSeqBuilder<'a> {
     options: &'a XmlSerdeOptions,
     depth: usize,
-    outer_name: String,
-    variant_name: String,
+    outer_name: Cow<'static, str>,
+    variant_name: Cow<'static, str>,
     items: Vec<BuildNode>,
 }
 
@@ -479,7 +505,7 @@ impl ser::SerializeTupleVariant for VariantSeqBuilder<'_> {
         let child = value.serialize(NodeBuilderSerializer {
             options: self.options,
             depth: self.depth,
-            field_name: Some("item".to_owned()),
+            field_name: Some(Cow::Borrowed("item")),
         })?;
         self.items.push(child);
         Ok(())
@@ -496,6 +522,7 @@ impl ser::SerializeTupleVariant for VariantSeqBuilder<'_> {
 fn attach_field(
     parent: &mut BuildNode,
     key: &str,
+    static_key: Option<&'static str>,
     mut val: BuildNode,
     options: &XmlSerdeOptions,
 ) -> Result<(), XmlSerdeError> {
@@ -510,7 +537,11 @@ fn attach_field(
             ));
         }
         let text = val.text.take().unwrap_or_default();
-        parent.attrs.push((attr_name.to_owned(), text));
+        let cow_name = match static_key.and_then(|s| s.strip_prefix('@')) {
+            Some(s) => Cow::Borrowed(s),
+            None => Cow::Owned(attr_name.to_owned()),
+        };
+        parent.attrs.push((cow_name, text));
         return Ok(());
     }
     if key == "$text" || key == "$value" {
@@ -580,9 +611,9 @@ impl ser::SerializeMap for MapBuilder<'_> {
         let val = value.serialize(NodeBuilderSerializer {
             options: self.options,
             depth: self.depth,
-            field_name: Some(key.clone()),
+            field_name: Some(Cow::Owned(key.clone())),
         })?;
-        attach_field(&mut self.node, &key, val, self.options)
+        attach_field(&mut self.node, &key, None, val, self.options)
     }
     fn end(self) -> Result<Self::Ok, Self::Error> {
         Ok(self.node)
@@ -606,9 +637,9 @@ impl ser::SerializeStruct for StructBuilder<'_> {
         let val = value.serialize(NodeBuilderSerializer {
             options: self.options,
             depth: self.depth,
-            field_name: Some(key.to_owned()),
+            field_name: Some(Cow::Borrowed(key)),
         })?;
-        attach_field(&mut self.node, key, val, self.options)
+        attach_field(&mut self.node, key, Some(key), val, self.options)
     }
     fn end(self) -> Result<Self::Ok, Self::Error> {
         Ok(self.node)
@@ -618,7 +649,7 @@ impl ser::SerializeStruct for StructBuilder<'_> {
 struct StructVariantBuilder<'a> {
     options: &'a XmlSerdeOptions,
     depth: usize,
-    outer_name: String,
+    outer_name: Cow<'static, str>,
     inner: BuildNode,
 }
 
@@ -633,9 +664,9 @@ impl ser::SerializeStructVariant for StructVariantBuilder<'_> {
         let val = value.serialize(NodeBuilderSerializer {
             options: self.options,
             depth: self.depth,
-            field_name: Some(key.to_owned()),
+            field_name: Some(Cow::Borrowed(key)),
         })?;
-        attach_field(&mut self.inner, key, val, self.options)
+        attach_field(&mut self.inner, key, Some(key), val, self.options)
     }
     fn end(self) -> Result<Self::Ok, Self::Error> {
         let mut outer = BuildNode::named(self.outer_name);
@@ -645,50 +676,78 @@ impl ser::SerializeStructVariant for StructVariantBuilder<'_> {
 }
 
 // ============================================================================
-// Deserializer (bounded scrubbed arena parsed from Utf8XmlReader)
+// Deserializer (zero-copy borrowed slices over Utf8TokenReader, scrubbed owned)
 // ============================================================================
 
 #[derive(Debug)]
-struct ArenaNode {
-    name: String,
-    attrs: Vec<(String, ScrubbedString)>,
-    text: ScrubbedString,
+enum StrSlice<'a> {
+    Borrowed(&'a str),
+    Owned(ScrubbedString),
+}
+
+impl StrSlice<'_> {
+    #[inline]
+    fn as_str(&self) -> &str {
+        match self {
+            Self::Borrowed(s) => s,
+            Self::Owned(s) => s.as_str(),
+        }
+    }
+
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.as_str().is_empty()
+    }
+}
+
+#[derive(Debug)]
+struct ArenaNode<'a> {
+    name: &'a str,
+    attrs: Vec<(&'a str, StrSlice<'a>)>,
+    text: StrSlice<'a>,
     children: Vec<usize>,
     is_nil: bool,
 }
 
-impl Drop for ArenaNode {
+impl Drop for ArenaNode<'_> {
     fn drop(&mut self) {
-        self.text.scrub_clear();
+        if let StrSlice::Owned(ref mut s) = self.text {
+            s.scrub_clear();
+        }
         for (_, v) in &mut self.attrs {
-            v.scrub_clear();
+            if let StrSlice::Owned(ref mut s) = *v {
+                s.scrub_clear();
+            }
         }
     }
 }
 
 #[derive(Debug)]
-struct SerdeNodeArena {
-    nodes: Vec<ArenaNode>,
+struct SerdeNodeArena<'a> {
+    nodes: Vec<ArenaNode<'a>>,
     root_idx: Option<usize>,
 }
 
-impl SerdeNodeArena {
-    fn parse(utf8_xml: &[u8], options: &XmlSerdeOptions) -> Result<Self, XmlSerdeError> {
+impl<'a> SerdeNodeArena<'a> {
+    fn parse(utf8_xml: &'a [u8], options: &XmlSerdeOptions) -> Result<Self, XmlSerdeError> {
         if utf8_xml.len() > options.max_document_bytes {
             return Err(XmlSerdeError::new(
                 XmlSerdeErrorKind::LimitExceeded,
                 "XML input exceeds max_document_bytes.",
             ));
         }
-        let mut reader = Utf8XmlReader::new(utf8_xml, options.reader_options())?;
-        let mut nodes: Vec<ArenaNode> = Vec::new();
-        let mut stack: Vec<usize> = Vec::new();
+        let reader_opts = options.reader_options();
+        let version = reader_opts.version;
+        let mut reader = Utf8TokenReader::new(utf8_xml, reader_opts)?;
+        let est = (utf8_xml.len() / 24).clamp(4, options.max_elements.max(4));
+        let mut nodes: Vec<ArenaNode<'a>> = Vec::with_capacity(est);
+        let mut stack: Vec<usize> = Vec::with_capacity(16);
         let mut root_idx: Option<usize> = None;
 
-        while let Some(ev) = reader.read_event()? {
-            match ev {
-                XmlEvent::XmlDeclaration(_) | XmlEvent::Comment(_) => {}
-                XmlEvent::ProcessingInstruction { .. } => {
+        while let Some(tok) = reader.read_token()? {
+            match tok {
+                XmlToken::XmlDeclaration { .. } | XmlToken::Comment { .. } => {}
+                XmlToken::ProcessingInstruction { .. } => {
                     if options.reject_processing_instructions {
                         return Err(XmlSerdeError::new(
                             XmlSerdeErrorKind::ProcessingInstructionProhibited,
@@ -696,11 +755,7 @@ impl SerdeNodeArena {
                         ));
                     }
                 }
-                XmlEvent::StartElement {
-                    local_name,
-                    attributes,
-                    ..
-                } => {
+                XmlToken::StartElement { local_name, .. } => {
                     let next_count = nodes.len().saturating_add(1);
                     if next_count > options.max_elements {
                         return Err(XmlSerdeError::new(
@@ -708,11 +763,36 @@ impl SerdeNodeArena {
                             "XML element count exceeds max_elements.",
                         ));
                     }
+                    let mut raw_attrs: Vec<(Option<&'a str>, &'a str, StrSlice<'a>)> = Vec::new();
+                    while let Some(sub) = reader.next_start_tag_token()? {
+                        if let XmlToken::Attribute {
+                            prefix: ap,
+                            local_name: al,
+                            raw_value,
+                            is_escaped,
+                            ..
+                        } = sub
+                        {
+                            let val = if !is_escaped {
+                                StrSlice::Borrowed(raw_value)
+                            } else {
+                                let mut s = ScrubbedString::with_capacity(raw_value.len());
+                                unescape_attr_into(raw_value, version, &mut s)?;
+                                StrSlice::Owned(s)
+                            };
+                            raw_attrs.push((ap, al, val));
+                        }
+                    }
                     let mut is_nil = false;
-                    let mut attrs = Vec::with_capacity(attributes.len());
-                    for a in attributes {
-                        if a.namespace_uri.as_deref() == Some(XSI_NS_URI) && a.local_name == "nil" {
-                            is_nil = parse_xsi_nil(a.value.as_str()).map_err(|_| {
+                    let mut attrs = Vec::with_capacity(raw_attrs.len());
+                    for (ap, al, val) in raw_attrs {
+                        let attr_ns = match ap {
+                            None => None,
+                            Some("xml") => Some(XML_NS_URI),
+                            Some(p) => reader.lookup_namespace(Some(p)),
+                        };
+                        if attr_ns == Some(XSI_NS_URI) && al == "nil" {
+                            is_nil = parse_xsi_nil(val.as_str()).map_err(|_| {
                                 XmlSerdeError::new(
                                     XmlSerdeErrorKind::NilViolation,
                                     "Invalid xsi:nil lexical value.",
@@ -720,16 +800,16 @@ impl SerdeNodeArena {
                             })?;
                             continue;
                         }
-                        if a.namespace_uri.as_deref() == Some(XSI_NS_URI) {
+                        if attr_ns == Some(XSI_NS_URI) {
                             continue;
                         }
-                        attrs.push((a.local_name, a.value));
+                        attrs.push((al, val));
                     }
                     let idx = nodes.len();
                     nodes.push(ArenaNode {
                         name: local_name,
                         attrs,
-                        text: ScrubbedString::new(),
+                        text: StrSlice::Borrowed(""),
                         children: Vec::new(),
                         is_nil,
                     });
@@ -748,37 +828,101 @@ impl SerdeNodeArena {
                     }
                     stack.push(idx);
                 }
-                XmlEvent::Text(t) | XmlEvent::CData(t) => {
+                XmlToken::Text { raw, is_escaped } => {
                     if let Some(&cur_idx) = stack.last()
                         && let Some(node) = nodes.get_mut(cur_idx)
                     {
-                        if node.is_nil
-                            && options.strict_xsi_nil
-                            && !is_only_xml_whitespace(t.as_str())
-                        {
-                            return Err(XmlSerdeError::new(
-                                XmlSerdeErrorKind::NilViolation,
-                                "Nilled element (xsi:nil='true') cannot contain non-whitespace text.",
-                            ));
+                        if node.is_nil && options.strict_xsi_nil {
+                            let ws = if !is_escaped {
+                                is_only_xml_whitespace(raw)
+                            } else {
+                                let mut s = ScrubbedString::with_capacity(raw.len());
+                                unescape_text_into(raw, version, &mut s)?;
+                                is_only_xml_whitespace(s.as_str())
+                            };
+                            if !ws {
+                                return Err(XmlSerdeError::new(
+                                    XmlSerdeErrorKind::NilViolation,
+                                    "Nilled element (xsi:nil='true') cannot contain non-whitespace text.",
+                                ));
+                            }
+                            continue;
                         }
-                        let next_len = node.text.len().saturating_add(t.len());
-                        if next_len > options.max_text_bytes {
-                            return Err(XmlSerdeError::new(
-                                XmlSerdeErrorKind::LimitExceeded,
-                                "Element text exceeds max_text_bytes.",
-                            ));
+                        if node.text.is_empty() && !is_escaped {
+                            if raw.len() > options.max_text_bytes {
+                                return Err(XmlSerdeError::new(
+                                    XmlSerdeErrorKind::LimitExceeded,
+                                    "Element text exceeds max_text_bytes.",
+                                ));
+                            }
+                            node.text = StrSlice::Borrowed(raw);
+                        } else {
+                            let mut combined = ScrubbedString::with_capacity(
+                                node.text.as_str().len().saturating_add(raw.len()),
+                            );
+                            combined.push_str(node.text.as_str());
+                            if is_escaped {
+                                unescape_text_into(raw, version, &mut combined)?;
+                            } else {
+                                combined.push_str(raw);
+                            }
+                            if combined.len() > options.max_text_bytes {
+                                return Err(XmlSerdeError::new(
+                                    XmlSerdeErrorKind::LimitExceeded,
+                                    "Element text exceeds max_text_bytes.",
+                                ));
+                            }
+                            node.text = StrSlice::Owned(combined);
                         }
-                        node.text.push_str(t.as_str());
-                    } else if !is_only_xml_whitespace(t.as_str()) {
+                    } else if !is_escaped && !is_only_xml_whitespace(raw) {
                         return Err(XmlSerdeError::new(
                             XmlSerdeErrorKind::XmlProcessing,
                             "Unexpected non-whitespace text outside root element.",
                         ));
                     }
                 }
-                XmlEvent::EndElement { .. } => {
+                XmlToken::CData { raw, is_escaped } => {
+                    if let Some(&cur_idx) = stack.last()
+                        && let Some(node) = nodes.get_mut(cur_idx)
+                    {
+                        if node.is_nil && options.strict_xsi_nil && !is_only_xml_whitespace(raw) {
+                            return Err(XmlSerdeError::new(
+                                XmlSerdeErrorKind::NilViolation,
+                                "Nilled element (xsi:nil='true') cannot contain non-whitespace text.",
+                            ));
+                        }
+                        if node.text.is_empty() && !is_escaped {
+                            if raw.len() > options.max_text_bytes {
+                                return Err(XmlSerdeError::new(
+                                    XmlSerdeErrorKind::LimitExceeded,
+                                    "Element text exceeds max_text_bytes.",
+                                ));
+                            }
+                            node.text = StrSlice::Borrowed(raw);
+                        } else {
+                            let mut combined = ScrubbedString::with_capacity(
+                                node.text.as_str().len().saturating_add(raw.len()),
+                            );
+                            combined.push_str(node.text.as_str());
+                            if is_escaped {
+                                normalize_eol_into(raw, version, &mut combined);
+                            } else {
+                                combined.push_str(raw);
+                            }
+                            if combined.len() > options.max_text_bytes {
+                                return Err(XmlSerdeError::new(
+                                    XmlSerdeErrorKind::LimitExceeded,
+                                    "Element text exceeds max_text_bytes.",
+                                ));
+                            }
+                            node.text = StrSlice::Owned(combined);
+                        }
+                    }
+                }
+                XmlToken::EndElement { .. } => {
                     let _ = stack.pop();
                 }
+                XmlToken::NamespaceDecl { .. } | XmlToken::Attribute { .. } => {}
             }
         }
 
@@ -786,15 +930,15 @@ impl SerdeNodeArena {
     }
 }
 
-struct ArenaNodeDeserializer<'a> {
-    arena: &'a SerdeNodeArena,
+struct ArenaNodeDeserializer<'a, 'b> {
+    arena: &'a SerdeNodeArena<'b>,
     node_idx: usize,
     sibling_count: usize,
     options: &'a XmlSerdeOptions,
 }
 
-impl<'a> ArenaNodeDeserializer<'a> {
-    fn node(&self) -> Result<&'a ArenaNode, XmlSerdeError> {
+impl<'a, 'b> ArenaNodeDeserializer<'a, 'b> {
+    fn node(&self) -> Result<&'a ArenaNode<'b>, XmlSerdeError> {
         self.arena.nodes.get(self.node_idx).ok_or_else(|| {
             XmlSerdeError::new(
                 XmlSerdeErrorKind::XmlProcessing,
@@ -826,7 +970,7 @@ impl<'a> ArenaNodeDeserializer<'a> {
     }
 }
 
-impl<'de, 'a> de::Deserializer<'de> for ArenaNodeDeserializer<'a> {
+impl<'de, 'a, 'b> de::Deserializer<'de> for ArenaNodeDeserializer<'a, 'b> {
     type Error = XmlSerdeError;
 
     fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
@@ -1010,26 +1154,30 @@ impl<'de, 'a> de::Deserializer<'de> for ArenaNodeDeserializer<'a> {
     fn deserialize_map<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
         self.reject_duplicate()?;
         let n = self.node()?;
-        let mut entries: Vec<MapEntry<'a>> = Vec::new();
+        let mut entries: Vec<MapEntry<'a>> = Vec::with_capacity(
+            n.attrs
+                .len()
+                .saturating_add(n.children.len())
+                .saturating_add(1),
+        );
         for (k, v) in &n.attrs {
-            entries.push(MapEntry::Attr(k.as_str(), v.as_str()));
+            entries.push(MapEntry::Attr(k, v.as_str()));
         }
         if !n.text.is_empty() && !is_only_xml_whitespace(n.text.as_str()) {
             entries.push(MapEntry::Text(n.text.as_str()));
         }
-        // Group sibling child elements by local name preserving first-seen order.
         let mut index_by_name: HashMap<&'a str, usize> = HashMap::new();
         let mut grouped: Vec<(&'a str, Vec<usize>)> = Vec::new();
         for &child_idx in &n.children {
             if let Some(child) = self.arena.nodes.get(child_idx) {
-                if let Some(&pos) = index_by_name.get(child.name.as_str()) {
+                if let Some(&pos) = index_by_name.get(child.name) {
                     if let Some((_, list)) = grouped.get_mut(pos) {
                         list.push(child_idx);
                     }
                 } else {
                     let pos = grouped.len();
-                    index_by_name.insert(child.name.as_str(), pos);
-                    grouped.push((child.name.as_str(), vec![child_idx]));
+                    index_by_name.insert(child.name, pos);
+                    grouped.push((child.name, vec![child_idx]));
                 }
             }
         }
@@ -1080,7 +1228,7 @@ impl<'de, 'a> de::Deserializer<'de> for ArenaNodeDeserializer<'a> {
                 .arena
                 .nodes
                 .get(child_idx)
-                .map(|c| c.name.as_str())
+                .map(|c| c.name)
                 .unwrap_or("");
             visitor.visit_enum(ElementEnumAccess {
                 arena: self.arena,
@@ -1117,15 +1265,15 @@ enum MapEntry<'a> {
     Elements(&'a str, Vec<usize>),
 }
 
-struct ArenaMapAccess<'a> {
-    arena: &'a SerdeNodeArena,
+struct ArenaMapAccess<'a, 'b> {
+    arena: &'a SerdeNodeArena<'b>,
     entries: Vec<MapEntry<'a>>,
     pos: usize,
     current: Option<MapEntry<'a>>,
     options: &'a XmlSerdeOptions,
 }
 
-impl<'de, 'a> MapAccess<'de> for ArenaMapAccess<'a> {
+impl<'de, 'a, 'b> MapAccess<'de> for ArenaMapAccess<'a, 'b> {
     type Error = XmlSerdeError;
 
     fn next_key_seed<K: de::DeserializeSeed<'de>>(
@@ -1142,15 +1290,27 @@ impl<'de, 'a> MapAccess<'de> for ArenaMapAccess<'a> {
             None => return Ok(None),
         };
         self.pos = self.pos.saturating_add(1);
-        let key_str = match &entry {
-            MapEntry::Attr(k, _) => format!("@{k}"),
-            MapEntry::Text(_) => "$text".to_owned(),
-            MapEntry::Elements(k, _) => (*k).to_owned(),
+        let mut stack_key = StackFmtBuf::<128>::new();
+        let owned_key: String;
+        let is_attr = matches!(entry, MapEntry::Attr(_, _));
+        let key_str: &str = match &entry {
+            MapEntry::Attr(k, _) => {
+                if k.len() < 127 {
+                    let _ = stack_key.push_bytes(b"@");
+                    let _ = stack_key.push_bytes(k.as_bytes());
+                    stack_key.as_str()
+                } else {
+                    owned_key = format!("@{k}");
+                    owned_key.as_str()
+                }
+            }
+            MapEntry::Text(_) => "$text",
+            MapEntry::Elements(k, _) => k,
         };
         self.current = Some(entry);
         seed.deserialize(ScalarStrDeserializer {
-            value: key_str.as_str(),
-            is_attr: matches!(self.current, Some(MapEntry::Attr(_, _))),
+            value: key_str,
+            is_attr,
             options: self.options,
         })
         .map(Some)
@@ -1198,13 +1358,13 @@ impl<'de, 'a> MapAccess<'de> for ArenaMapAccess<'a> {
     }
 }
 
-struct MultiElementDeserializer<'a> {
-    arena: &'a SerdeNodeArena,
+struct MultiElementDeserializer<'a, 'b> {
+    arena: &'a SerdeNodeArena<'b>,
     indices: Vec<usize>,
     options: &'a XmlSerdeOptions,
 }
 
-impl<'de, 'a> de::Deserializer<'de> for MultiElementDeserializer<'a> {
+impl<'de, 'a, 'b> de::Deserializer<'de> for MultiElementDeserializer<'a, 'b> {
     type Error = XmlSerdeError;
 
     fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
@@ -1340,7 +1500,7 @@ impl<'de, 'a> de::Deserializer<'de> for MultiElementDeserializer<'a> {
     }
 }
 
-impl MultiElementDeserializer<'_> {
+impl MultiElementDeserializer<'_, '_> {
     fn dup(&self) -> XmlSerdeError {
         XmlSerdeError::new(
             XmlSerdeErrorKind::DuplicateMember,
@@ -1349,14 +1509,14 @@ impl MultiElementDeserializer<'_> {
     }
 }
 
-struct SingleNodeSeqAccess<'a> {
-    arena: &'a SerdeNodeArena,
+struct SingleNodeSeqAccess<'a, 'b> {
+    arena: &'a SerdeNodeArena<'b>,
     indices: Vec<usize>,
     pos: usize,
     options: &'a XmlSerdeOptions,
 }
 
-impl<'de, 'a> SeqAccess<'de> for SingleNodeSeqAccess<'a> {
+impl<'de, 'a, 'b> SeqAccess<'de> for SingleNodeSeqAccess<'a, 'b> {
     type Error = XmlSerdeError;
 
     fn next_element_seed<T: de::DeserializeSeed<'de>>(
@@ -1570,14 +1730,14 @@ impl<'de, 'a> VariantAccess<'de> for UnitEnumAccess<'a> {
     }
 }
 
-struct ElementEnumAccess<'a> {
-    arena: &'a SerdeNodeArena,
+struct ElementEnumAccess<'a, 'b> {
+    arena: &'a SerdeNodeArena<'b>,
     variant: &'a str,
     child_idx: usize,
     options: &'a XmlSerdeOptions,
 }
 
-impl<'de, 'a> de::EnumAccess<'de> for ElementEnumAccess<'a> {
+impl<'de, 'a, 'b> de::EnumAccess<'de> for ElementEnumAccess<'a, 'b> {
     type Error = XmlSerdeError;
     type Variant = Self;
     fn variant_seed<V: de::DeserializeSeed<'de>>(
@@ -1593,7 +1753,7 @@ impl<'de, 'a> de::EnumAccess<'de> for ElementEnumAccess<'a> {
     }
 }
 
-impl<'de, 'a> VariantAccess<'de> for ElementEnumAccess<'a> {
+impl<'de, 'a, 'b> VariantAccess<'de> for ElementEnumAccess<'a, 'b> {
     type Error = XmlSerdeError;
     fn unit_variant(self) -> Result<(), Self::Error> {
         Ok(())

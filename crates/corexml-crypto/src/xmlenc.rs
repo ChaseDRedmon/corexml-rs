@@ -220,6 +220,22 @@ pub fn encrypt_detached_binary(
     recipient: &XmlEncryptionRecipient,
     options: &XmlEncryptionOptions,
 ) -> Result<DetachedEncryptedBinaryResult, XmlSecurityError> {
+    encrypt_detached_binary_with_type(plaintext, cipher_reference_uri, None, recipient, options)
+}
+
+/// Encrypts detached binary bytes into raw `IV[12] || Ciphertext || Tag[16]` and emits an
+/// `<xenc:EncryptedData>` XML descriptor carrying `<xenc:CipherReference URI="...">` and an
+/// optional `Type` URI (for example, OASIS SwA 1.1.1 `#Attachment-Content-Only` or
+/// `#Attachment-Complete`).
+///
+/// Fails closed unless `options.profile.allow_detached_cipher_reference == true`.
+pub fn encrypt_detached_binary_with_type(
+    plaintext: &[u8],
+    cipher_reference_uri: &str,
+    type_uri: Option<&str>,
+    recipient: &XmlEncryptionRecipient,
+    options: &XmlEncryptionOptions,
+) -> Result<DetachedEncryptedBinaryResult, XmlSecurityError> {
     options.limits.validate()?;
     if !options.profile.allow_detached_cipher_reference {
         return Err(XmlSecurityError::new(
@@ -258,6 +274,7 @@ pub fn encrypt_detached_binary(
         options.content_algorithm,
         options.key_management_algorithm,
         None,
+        type_uri,
         recipient,
         options.include_recipient_certificate,
         &wrapped,
@@ -469,6 +486,7 @@ fn encrypt_selected_element(
         options.content_algorithm,
         options.key_management_algorithm,
         Some(mode),
+        None,
         recipient,
         options.include_recipient_certificate,
         &wrapped,
@@ -1022,10 +1040,12 @@ fn aes_kw_unwrap(
     Ok(out)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_encrypted_data_xml(
     content_alg: XmlContentEncryptionAlgorithm,
     km_alg: XmlKeyManagementAlgorithm,
     mode: Option<XmlEncryptionMode>,
+    type_uri_override: Option<&str>,
     recipient: &XmlEncryptionRecipient,
     include_cert: bool,
     wrapped: &WrappedKeyMaterial,
@@ -1036,6 +1056,8 @@ fn write_encrypted_data_xml(
     w.write_namespace_decl(Some("xenc"), XMLENC_NS_URI)?;
     if let Some(m) = mode {
         w.write_attribute("Type", m.type_uri())?;
+    } else if let Some(t) = type_uri_override {
+        w.write_attribute("Type", t)?;
     }
 
     w.write_start_element("xenc:EncryptionMethod")?;
@@ -1207,6 +1229,7 @@ fn parse_encrypted_data(
     aggregate_b64: &mut usize,
 ) -> Result<ParsedEncryptedData, XmlSecurityError> {
     let mode = match el.attribute("Type", "") {
+        Some(_) if expect_detached => XmlEncryptionMode::Element,
         Some(t) => XmlEncryptionMode::from_type_uri(t)?,
         None => XmlEncryptionMode::Element,
     };

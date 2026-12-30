@@ -98,7 +98,7 @@ impl MfgDecimal {
         } else {
             (false, s)
         };
-        if body.is_empty() {
+        if body.is_empty() || body.ends_with('.') {
             return Err(ManufacturingError::new(
                 ManufacturingFailureKind::InvalidValue,
                 "MFG_DEC_SYNTAX",
@@ -108,6 +108,7 @@ impl MfgDecimal {
         let mut mantissa = 0i128;
         let mut scale = 0u32;
         let mut seen_dot = false;
+        let mut saw_digit = false;
         let mut sig_digits = 0usize;
         let mut saw_nonzero = false;
 
@@ -130,6 +131,7 @@ impl MfgDecimal {
                     "Decimal contains invalid non-digit characters.",
                 ));
             }
+            saw_digit = true;
             let d = (b - b'0') as i128;
             if d != 0 || saw_nonzero {
                 saw_nonzero = true;
@@ -163,6 +165,13 @@ impl MfgDecimal {
                     )
                 })?;
         }
+        if !saw_digit {
+            return Err(ManufacturingError::new(
+                ManufacturingFailureKind::InvalidValue,
+                "MFG_DEC_SYNTAX",
+                "Decimal must contain at least one digit.",
+            ));
+        }
         if neg {
             mantissa = mantissa.checked_neg().ok_or_else(|| {
                 ManufacturingError::new(
@@ -175,7 +184,14 @@ impl MfgDecimal {
         Ok(Self { mantissa, scale })
     }
 
+    /// Returns `true` when this decimal is strictly negative.
+    #[must_use]
+    pub const fn is_negative(self) -> bool {
+        self.mantissa < 0
+    }
+
     /// Exact checked addition aligning scales without rounding.
+    #[must_use]
     pub fn checked_add(self, other: Self) -> Option<Self> {
         let target_scale = self.scale.max(other.scale);
         let a = scale_up(self.mantissa, target_scale.saturating_sub(self.scale))?;
@@ -184,6 +200,40 @@ impl MfgDecimal {
             mantissa: a.checked_add(b)?,
             scale: target_scale,
         })
+    }
+
+    /// Exact checked subtraction aligning scales without rounding.
+    #[must_use]
+    pub fn checked_sub(self, other: Self) -> Option<Self> {
+        let target_scale = self.scale.max(other.scale);
+        let a = scale_up(self.mantissa, target_scale.saturating_sub(self.scale))?;
+        let b = scale_up(other.mantissa, target_scale.saturating_sub(other.scale))?;
+        Some(Self {
+            mantissa: a.checked_sub(b)?,
+            scale: target_scale,
+        })
+    }
+
+    /// Exact scale-aligned ordering comparison without rounding.
+    #[must_use]
+    pub fn cmp_exact(self, other: Self) -> Option<std::cmp::Ordering> {
+        let a = self.normalized();
+        let b = other.normalized();
+        let target_scale = a.scale.max(b.scale);
+        let am = scale_up(a.mantissa, target_scale.saturating_sub(a.scale))?;
+        let bm = scale_up(b.mantissa, target_scale.saturating_sub(b.scale))?;
+        Some(am.cmp(&bm))
+    }
+
+    fn normalized(mut self) -> Self {
+        if self.mantissa == 0 {
+            return Self::ZERO;
+        }
+        while self.scale > 0 && self.mantissa % 10 == 0 {
+            self.mantissa /= 10;
+            self.scale = self.scale.saturating_sub(1);
+        }
+        self
     }
 }
 

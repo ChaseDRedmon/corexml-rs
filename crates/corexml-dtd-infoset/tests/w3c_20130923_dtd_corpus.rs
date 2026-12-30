@@ -629,35 +629,6 @@ fn render_second_canonical_form(
     if version == XmlVersion::Xml11 {
         out.push_str("<?xml version=\"1.1\"?>");
     }
-    if !doc.notations().is_empty()
-        && let Some(meta) = doc.dtd_metadata()
-    {
-        out.push_str("<!DOCTYPE ");
-        out.push_str(&meta.root_name);
-        out.push_str(" [\n");
-        let mut notations: Vec<_> = doc.notations().values().collect();
-        notations.sort_by(|a, b| a.name.cmp(&b.name));
-        for n in notations {
-            out.push_str("<!NOTATION ");
-            out.push_str(&n.name);
-            if let Some(pub_id) = n.public_id.as_deref() {
-                out.push_str(" PUBLIC '");
-                out.push_str(&normalize_pubid(pub_id));
-                out.push('\'');
-            }
-            if let Some(sys_id) = n.system_id.as_deref() {
-                if n.public_id.is_none() {
-                    out.push_str(" SYSTEM '");
-                } else {
-                    out.push_str(" '");
-                }
-                out.push_str(sys_id);
-                out.push('\'');
-            }
-            out.push_str(">\n");
-        }
-        out.push_str("]>\n");
-    }
 
     let utf8 = std::str::from_utf8(doc.utf8_bytes())
         .map_err(|e| format!("invalid UTF-8 from DtdInfosetReader: {e}"))?;
@@ -673,12 +644,13 @@ fn render_second_canonical_form(
             max_document_bytes: MAX_INPUT_BYTES,
             max_char_ref_length: None,
             allow_dtd: false,
+            fragment_mode: false,
             zero_buffers_on_drop: true,
         },
     )
     .map_err(|e| format!("reader init error: {}", e.message))?;
 
-    let mut emitted_subset_pis = false;
+    let mut emitted_prolog_tail = false;
     while let Some(ev) = reader
         .read_event()
         .map_err(|e| format!("reader event error: {}", e.message))?
@@ -699,14 +671,45 @@ fn render_second_canonical_form(
                 namespaces,
                 ..
             } => {
-                if !emitted_subset_pis {
-                    emitted_subset_pis = true;
+                if !emitted_prolog_tail {
+                    emitted_prolog_tail = true;
+                    // Second Canonical Form (`C2 ::= (PI)* DTD? element (PI)*`): emit internal
+                    // DTD subset PIs after any prolog PIs and immediately before the notation DTD.
                     for pi in doc.internal_subset_pis() {
                         out.push_str("<?");
                         out.push_str(&pi.target);
                         out.push(' ');
                         out.push_str(&pi.data);
                         out.push_str("?>");
+                    }
+                    if !doc.notations().is_empty()
+                        && let Some(meta) = doc.dtd_metadata()
+                    {
+                        out.push_str("<!DOCTYPE ");
+                        out.push_str(&meta.root_name);
+                        out.push_str(" [\n");
+                        let mut notations: Vec<_> = doc.notations().values().collect();
+                        notations.sort_by(|a, b| a.name.cmp(&b.name));
+                        for n in notations {
+                            out.push_str("<!NOTATION ");
+                            out.push_str(&n.name);
+                            if let Some(pub_id) = n.public_id.as_deref() {
+                                out.push_str(" PUBLIC '");
+                                out.push_str(&normalize_pubid(pub_id));
+                                out.push('\'');
+                            }
+                            if let Some(sys_id) = n.system_id.as_deref() {
+                                if n.public_id.is_none() {
+                                    out.push_str(" SYSTEM '");
+                                } else {
+                                    out.push_str(" '");
+                                }
+                                out.push_str(sys_id);
+                                out.push('\'');
+                            }
+                            out.push_str(">\n");
+                        }
+                        out.push_str("]>\n");
                     }
                 }
                 out.push('<');
@@ -915,7 +918,7 @@ fn w3c_20130923_second_canonical_form_output_comparison() {
     let opts_5e = dtd_options(Xml10Edition::Fifth, XmlVersion::Xml10);
     let mut evaluated = 0usize;
     let mut exact_matches = 0usize;
-    let mut known_mismatches: Vec<String> = Vec::new();
+    let known_mismatches: Vec<String> = Vec::new();
     let mut unexpected_mismatches: Vec<String> = Vec::new();
 
     for case in &cases {
@@ -962,11 +965,6 @@ fn w3c_20130923_second_canonical_form_output_comparison() {
 
         if actual.as_bytes() == expected.as_slice() {
             exact_matches += 1;
-        } else if case.id == "ibm-valid-P29-ibm29v01.xml"
-            && expected.starts_with(b"<?")
-            && !doc.internal_subset_pis().is_empty()
-        {
-            known_mismatches.push(case.id.clone());
         } else {
             let exp_s = String::from_utf8(expected).unwrap_or_default();
             unexpected_mismatches.push(format!(
@@ -1015,8 +1013,12 @@ fn w3c_20130923_second_canonical_form_output_comparison() {
         "expected >=227 evaluated 5e valid OUTPUT cases, got {evaluated}"
     );
     assert!(
-        exact_matches >= 225,
-        "expected >=225 exact matches on 5e valid OUTPUT cases, got {exact_matches}"
+        known_mismatches.is_empty(),
+        "expected zero known OUTPUT mismatches, got {known_mismatches:?}"
+    );
+    assert_eq!(
+        exact_matches, evaluated,
+        "expected 100% exact matches on 5e valid OUTPUT cases ({exact_matches}/{evaluated})"
     );
     assert_eq!(xml11_exact, 3, "expected 3/3 XML 1.1 OUTPUT exact matches");
     assert!(

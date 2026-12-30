@@ -15,6 +15,12 @@ pub(crate) const FLAG_HAS_ORDINARY_ATTRS: u8 = 1 << 0;
 /// Flag set on [`RowKind::Element`] rows parsed from a self-closing tag (`<elem/>`).
 pub(crate) const FLAG_IS_EMPTY_ELEMENT: u8 = 1 << 1;
 
+/// Flag indicating this row's name/target slice lives in `XmlDocument::raw_utf8` instead of `text_arena`.
+pub(crate) const FLAG_NAME_IN_RAW_UTF8: u8 = 1 << 2;
+
+/// Flag indicating this row's value/text/URI slice lives in `XmlDocument::raw_utf8` instead of `text_arena`.
+pub(crate) const FLAG_VALUE_IN_RAW_UTF8: u8 = 1 << 3;
+
 /// 4-bit node tag stored in bits `28..=31` of [`Row::prefix_and_flags`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
@@ -118,6 +124,16 @@ impl Row {
     #[must_use]
     pub(crate) const fn is_empty_element(self) -> bool {
         (self.flags() & FLAG_IS_EMPTY_ELEMENT) != 0
+    }
+
+    #[must_use]
+    pub(crate) const fn name_in_raw_utf8(self) -> bool {
+        (self.flags() & FLAG_NAME_IN_RAW_UTF8) != 0
+    }
+
+    #[must_use]
+    pub(crate) const fn value_in_raw_utf8(self) -> bool {
+        (self.flags() & FLAG_VALUE_IN_RAW_UTF8) != 0
     }
 }
 

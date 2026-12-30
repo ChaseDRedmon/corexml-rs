@@ -93,6 +93,48 @@ impl Default for GpxOptions {
     }
 }
 
+impl GpxOptions {
+    /// Validates option quotas and optional elevation bounds.
+    pub fn validate(&self) -> Result<(), GpxError> {
+        if self.max_document_bytes == 0
+            || self.max_depth == 0
+            || self.max_attributes == 0
+            || self.max_points == 0
+            || self.max_extension_bytes == 0
+        {
+            return Err(GpxError::new(
+                GpxFailureKind::InvalidValue,
+                "GPX quota options must all be positive.",
+            ));
+        }
+        if let Some(min_e) = self.min_elevation
+            && !min_e.is_finite()
+        {
+            return Err(GpxError::new(
+                GpxFailureKind::InvalidValue,
+                "min_elevation must be finite.",
+            ));
+        }
+        if let Some(max_e) = self.max_elevation
+            && !max_e.is_finite()
+        {
+            return Err(GpxError::new(
+                GpxFailureKind::InvalidValue,
+                "max_elevation must be finite.",
+            ));
+        }
+        if let (Some(min_e), Some(max_e)) = (self.min_elevation, self.max_elevation)
+            && min_e > max_e
+        {
+            return Err(GpxError::new(
+                GpxFailureKind::InvalidValue,
+                "min_elevation cannot exceed max_elevation.",
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Validates finite WGS84 latitude (`[-90, 90]`), longitude (`[-180, 180]`), and optional elevation.
 pub fn validate_coordinate(
     latitude: f64,

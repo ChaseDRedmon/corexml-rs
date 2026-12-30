@@ -34,6 +34,11 @@ pub struct SmpteTtDocument {
 pub struct SmpteTtReader;
 
 impl SmpteTtReader {
+    /// Parses a SMPTE-TT XML string and decodes bounded `<smpte:image>` Base64 payloads.
+    pub fn read_str(xml: &str, options: &TtmlOptions) -> Result<SmpteTtDocument, TtmlError> {
+        Self::read_utf8(xml.as_bytes(), options)
+    }
+
     /// Parses a SMPTE-TT UTF-8 XML document and decodes bounded `<smpte:image>` Base64 payloads.
     pub fn read_utf8(utf8_xml: &[u8], options: &TtmlOptions) -> Result<SmpteTtDocument, TtmlError> {
         let ttml = TtmlDocument::parse_utf8(utf8_xml, options)?;

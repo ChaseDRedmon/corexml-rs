@@ -16,7 +16,11 @@ use crate::functions::{CallFrame, call_function};
 use crate::lexer::tokenize;
 use crate::options::{XmlXPath2Context, XmlXPath2DocumentResolver, XmlXPath2Options};
 use crate::parser::parse_xpath2;
-use crate::xdm::{XdmAtomic, XdmItem, XdmSequence, compare_atomic};
+use crate::xdm::{
+    XdmAtomic, XdmItem, XdmSequence, add_months_to_datetime, compare_atomic, datetime_to_utc_nanos,
+    format_decimal_f64, parse_date_parts, parse_time_parts, time_to_utc_nanos,
+    utc_nanos_to_datetime, xsd_duration_to_dt_nanos, xsd_duration_to_ym,
+};
 
 /// Compiled, immutable, thread-safe W3C XPath 2.0 / 3.1 expression.
 #[derive(Debug, Clone)]
@@ -85,6 +89,8 @@ impl XmlXPath2Expression {
             budget,
             doc_resolver: context.document_resolver,
             current_node: context.current_node,
+            evaluation_time_unix: context.evaluation_time_unix,
+            implicit_timezone_minutes: context.implicit_timezone_minutes,
         };
         let root_item = XdmItem::Node(context_node);
         let ctx = EvalCtx {
@@ -104,6 +110,8 @@ pub(crate) struct EvalState<'a> {
     pub(crate) budget: Arc<XmlXPathExecutionBudget>,
     pub(crate) doc_resolver: Option<&'a dyn XmlXPath2DocumentResolver>,
     pub(crate) current_node: Option<XmlXPathNodeRef>,
+    pub(crate) evaluation_time_unix: Option<i64>,
+    pub(crate) implicit_timezone_minutes: i32,
 }
 
 impl EvalState<'_> {
@@ -264,6 +272,17 @@ fn eval_expr(
         Expr2::InstanceOf { expr, ty } => {
             let seq = eval_expr(state, expr, doc, &next, vars)?;
             Ok(XdmSequence::bool_val(matches_sequence_type(&seq, ty, doc)))
+        }
+        Expr2::TreatAs { expr, ty } => {
+            let seq = eval_expr(state, expr, doc, &next, vars)?;
+            if !matches_sequence_type(&seq, ty, doc) {
+                return Err(XmlXPath2Error::new(
+                    XmlXPath2FailureKind::TypeError,
+                    "XPDY0050",
+                    "Dynamic type of operand does not match `treat as` sequence type.",
+                ));
+            }
+            Ok(seq)
         }
         Expr2::CastAs {
             expr,
@@ -547,26 +566,7 @@ fn eval_binary(
             Ok(XdmSequence(items))
         }
         BinOp2::Add | BinOp2::Sub | BinOp2::Mul | BinOp2::Div | BinOp2::Idiv | BinOp2::Mod => {
-            let ln = lv.to_number(doc, b, max_s)?;
-            let rn = rv.to_number(doc, b, max_s)?;
-            match op {
-                BinOp2::Add => Ok(XdmSequence::atomic(XdmAtomic::Double(ln + rn))),
-                BinOp2::Sub => Ok(XdmSequence::atomic(XdmAtomic::Double(ln - rn))),
-                BinOp2::Mul => Ok(XdmSequence::atomic(XdmAtomic::Double(ln * rn))),
-                BinOp2::Div => Ok(XdmSequence::atomic(XdmAtomic::Double(ln / rn))),
-                BinOp2::Idiv => {
-                    if rn == 0.0 || rn.is_nan() || ln.is_nan() {
-                        return Err(XmlXPath2Error::new(
-                            XmlXPath2FailureKind::DynamicError,
-                            "FOAR0001",
-                            "Division by zero or NaN in idiv.",
-                        ));
-                    }
-                    Ok(XdmSequence::int_val((ln / rn).trunc() as i128))
-                }
-                BinOp2::Mod => Ok(XdmSequence::atomic(XdmAtomic::Double(ln % rn))),
-                _ => Ok(XdmSequence::empty()),
-            }
+            eval_arithmetic(op, &lv, &rv, doc, b, max_s, state.implicit_timezone_minutes)
         }
         BinOp2::GenEq
         | BinOp2::GenNe
@@ -909,4 +909,357 @@ fn node_matches(
         }
         NodeTest2::AttributeName(None) => kind == XmlXPathNodeKind::Attribute,
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum NumericRank {
+    Integer,
+    Decimal,
+    Float,
+    Double,
+}
+
+fn numeric_rank(a: &XdmAtomic) -> Option<NumericRank> {
+    match a {
+        XdmAtomic::Integer(_) => Some(NumericRank::Integer),
+        XdmAtomic::Decimal(_) => Some(NumericRank::Decimal),
+        XdmAtomic::Float(_) => Some(NumericRank::Float),
+        XdmAtomic::Double(_) | XdmAtomic::UntypedAtomic(_) => Some(NumericRank::Double),
+        _ => None,
+    }
+}
+
+fn eval_arithmetic(
+    op: BinOp2,
+    lv: &XdmSequence,
+    rv: &XdmSequence,
+    doc: &XmlXPathDocument<'_>,
+    budget: &XmlXPathExecutionBudget,
+    max_s: usize,
+    implicit_tz_minutes: i32,
+) -> Result<XdmSequence, XmlXPath2Error> {
+    let la = lv.atomize(doc, budget, max_s)?;
+    let ra = rv.atomize(doc, budget, max_s)?;
+    let (Some(l), Some(r)) = (la.first(), ra.first()) else {
+        return Ok(XdmSequence::empty());
+    };
+    if la.len() > 1 || ra.len() > 1 {
+        return Err(XmlXPath2Error::new(
+            XmlXPath2FailureKind::TypeError,
+            "XPTY0004",
+            "Arithmetic operand must be a single atomic value.",
+        ));
+    }
+
+    // 1. Temporal and duration arithmetic.
+    if let Some(res) = try_temporal_arithmetic(op, l, r, implicit_tz_minutes)? {
+        return Ok(XdmSequence::atomic(res));
+    }
+
+    // 2. Numeric subtype promotion: Integer -> Decimal -> Float -> Double.
+    let (Some(lr), Some(rr)) = (numeric_rank(l), numeric_rank(r)) else {
+        return Err(XmlXPath2Error::new(
+            XmlXPath2FailureKind::TypeError,
+            "XPTY0004",
+            "Unsupported operand types for arithmetic operator.",
+        ));
+    };
+    let promoted = lr.max(rr);
+
+    if promoted == NumericRank::Integer
+        && let (XdmAtomic::Integer(a), XdmAtomic::Integer(b)) = (l, r)
+    {
+        return match op {
+            BinOp2::Add => a
+                .checked_add(*b)
+                .map(XdmSequence::int_val)
+                .ok_or_else(overflow_err),
+            BinOp2::Sub => a
+                .checked_sub(*b)
+                .map(XdmSequence::int_val)
+                .ok_or_else(overflow_err),
+            BinOp2::Mul => a
+                .checked_mul(*b)
+                .map(XdmSequence::int_val)
+                .ok_or_else(overflow_err),
+            BinOp2::Div => {
+                if *b == 0 {
+                    return Err(div_zero_err());
+                }
+                Ok(XdmSequence::atomic(XdmAtomic::Decimal(format_decimal_f64(
+                    (*a as f64) / (*b as f64),
+                ))))
+            }
+            BinOp2::Idiv => {
+                if *b == 0 {
+                    return Err(div_zero_err());
+                }
+                a.checked_div(*b)
+                    .map(XdmSequence::int_val)
+                    .ok_or_else(overflow_err)
+            }
+            BinOp2::Mod => {
+                if *b == 0 {
+                    return Err(div_zero_err());
+                }
+                a.checked_rem(*b)
+                    .map(XdmSequence::int_val)
+                    .ok_or_else(overflow_err)
+            }
+            _ => Ok(XdmSequence::empty()),
+        };
+    }
+
+    let ln = l.as_f64().ok_or_else(|| {
+        XmlXPath2Error::new(
+            XmlXPath2FailureKind::DynamicError,
+            "FORG0001",
+            "Cannot convert left arithmetic operand to numeric value.",
+        )
+    })?;
+    let rn = r.as_f64().ok_or_else(|| {
+        XmlXPath2Error::new(
+            XmlXPath2FailureKind::DynamicError,
+            "FORG0001",
+            "Cannot convert right arithmetic operand to numeric value.",
+        )
+    })?;
+
+    if op == BinOp2::Idiv {
+        if rn == 0.0 || rn.is_nan() || ln.is_nan() || ln.is_infinite() {
+            return Err(div_zero_err());
+        }
+        return Ok(XdmSequence::int_val((ln / rn).trunc() as i128));
+    }
+
+    match promoted {
+        NumericRank::Decimal => {
+            if matches!(op, BinOp2::Div | BinOp2::Mod) && rn == 0.0 {
+                return Err(div_zero_err());
+            }
+            let v = match op {
+                BinOp2::Add => ln + rn,
+                BinOp2::Sub => ln - rn,
+                BinOp2::Mul => ln * rn,
+                BinOp2::Div => ln / rn,
+                BinOp2::Mod => ln % rn,
+                _ => 0.0,
+            };
+            if !v.is_finite() {
+                return Err(overflow_err());
+            }
+            Ok(XdmSequence::atomic(XdmAtomic::Decimal(format_decimal_f64(
+                v,
+            ))))
+        }
+        NumericRank::Float => {
+            let lf = ln as f32;
+            let rf = rn as f32;
+            let v = match op {
+                BinOp2::Add => lf + rf,
+                BinOp2::Sub => lf - rf,
+                BinOp2::Mul => lf * rf,
+                BinOp2::Div => lf / rf,
+                BinOp2::Mod => lf % rf,
+                _ => 0.0,
+            };
+            Ok(XdmSequence::atomic(XdmAtomic::Float(v)))
+        }
+        NumericRank::Double | NumericRank::Integer => {
+            let v = match op {
+                BinOp2::Add => ln + rn,
+                BinOp2::Sub => ln - rn,
+                BinOp2::Mul => ln * rn,
+                BinOp2::Div => ln / rn,
+                BinOp2::Mod => ln % rn,
+                _ => 0.0,
+            };
+            Ok(XdmSequence::atomic(XdmAtomic::Double(v)))
+        }
+    }
+}
+
+fn try_temporal_arithmetic(
+    op: BinOp2,
+    l: &XdmAtomic,
+    r: &XdmAtomic,
+    implicit_tz_minutes: i32,
+) -> Result<Option<XdmAtomic>, XmlXPath2Error> {
+    match (op, l, r) {
+        (BinOp2::Add, XdmAtomic::YearMonthDuration(a), XdmAtomic::YearMonthDuration(b)) => {
+            Ok(Some(XdmAtomic::YearMonthDuration(
+                a.checked_add(*b).ok_or_else(overflow_err)?,
+            )))
+        }
+        (BinOp2::Sub, XdmAtomic::YearMonthDuration(a), XdmAtomic::YearMonthDuration(b)) => {
+            Ok(Some(XdmAtomic::YearMonthDuration(
+                a.checked_sub(*b).ok_or_else(overflow_err)?,
+            )))
+        }
+        (BinOp2::Mul, XdmAtomic::YearMonthDuration(m), n)
+        | (BinOp2::Mul, n, XdmAtomic::YearMonthDuration(m))
+            if n.is_numeric() =>
+        {
+            let factor = n.as_f64().unwrap_or(f64::NAN);
+            if !factor.is_finite() {
+                return Err(overflow_err());
+            }
+            Ok(Some(XdmAtomic::YearMonthDuration(
+                ((*m as f64) * factor).round() as i64,
+            )))
+        }
+        (BinOp2::Div, XdmAtomic::YearMonthDuration(m), n) if n.is_numeric() => {
+            let d = n.as_f64().unwrap_or(0.0);
+            if d == 0.0 || d.is_nan() {
+                return Err(div_zero_err());
+            }
+            Ok(Some(XdmAtomic::YearMonthDuration(
+                ((*m as f64) / d).round() as i64,
+            )))
+        }
+        (BinOp2::Div, XdmAtomic::YearMonthDuration(a), XdmAtomic::YearMonthDuration(b)) => {
+            if *b == 0 {
+                return Err(div_zero_err());
+            }
+            Ok(Some(XdmAtomic::Decimal(format_decimal_f64(
+                (*a as f64) / (*b as f64),
+            ))))
+        }
+        (BinOp2::Add, XdmAtomic::DayTimeDuration(a), XdmAtomic::DayTimeDuration(b)) => Ok(Some(
+            XdmAtomic::DayTimeDuration(a.checked_add(*b).ok_or_else(overflow_err)?),
+        )),
+        (BinOp2::Sub, XdmAtomic::DayTimeDuration(a), XdmAtomic::DayTimeDuration(b)) => Ok(Some(
+            XdmAtomic::DayTimeDuration(a.checked_sub(*b).ok_or_else(overflow_err)?),
+        )),
+        (BinOp2::Mul, XdmAtomic::DayTimeDuration(ns), n)
+        | (BinOp2::Mul, n, XdmAtomic::DayTimeDuration(ns))
+            if n.is_numeric() =>
+        {
+            let factor = n.as_f64().unwrap_or(f64::NAN);
+            if !factor.is_finite() {
+                return Err(overflow_err());
+            }
+            Ok(Some(XdmAtomic::DayTimeDuration(
+                ((*ns as f64) * factor).round() as i128,
+            )))
+        }
+        (BinOp2::Div, XdmAtomic::DayTimeDuration(ns), n) if n.is_numeric() => {
+            let d = n.as_f64().unwrap_or(0.0);
+            if d == 0.0 || d.is_nan() {
+                return Err(div_zero_err());
+            }
+            Ok(Some(XdmAtomic::DayTimeDuration(
+                ((*ns as f64) / d).round() as i128
+            )))
+        }
+        (BinOp2::Div, XdmAtomic::DayTimeDuration(a), XdmAtomic::DayTimeDuration(b)) => {
+            if *b == 0 {
+                return Err(div_zero_err());
+            }
+            Ok(Some(XdmAtomic::Decimal(format_decimal_f64(
+                (*a as f64) / (*b as f64),
+            ))))
+        }
+        (BinOp2::Sub, XdmAtomic::DateTime(a), XdmAtomic::DateTime(b)) => {
+            let diff = datetime_to_utc_nanos(a, implicit_tz_minutes)
+                .saturating_sub(datetime_to_utc_nanos(b, implicit_tz_minutes));
+            Ok(Some(XdmAtomic::DayTimeDuration(diff)))
+        }
+        (BinOp2::Add, XdmAtomic::DateTime(dt), XdmAtomic::YearMonthDuration(m))
+        | (BinOp2::Add, XdmAtomic::YearMonthDuration(m), XdmAtomic::DateTime(dt)) => {
+            Ok(Some(XdmAtomic::DateTime(add_months_to_datetime(dt, *m))))
+        }
+        (BinOp2::Sub, XdmAtomic::DateTime(dt), XdmAtomic::YearMonthDuration(m)) => {
+            Ok(Some(XdmAtomic::DateTime(add_months_to_datetime(dt, -*m))))
+        }
+        (BinOp2::Add, XdmAtomic::DateTime(dt), XdmAtomic::DayTimeDuration(ns))
+        | (BinOp2::Add, XdmAtomic::DayTimeDuration(ns), XdmAtomic::DateTime(dt)) => {
+            let utc = datetime_to_utc_nanos(dt, implicit_tz_minutes).saturating_add(*ns);
+            Ok(Some(XdmAtomic::DateTime(utc_nanos_to_datetime(
+                utc,
+                dt.offset_minutes,
+            ))))
+        }
+        (BinOp2::Sub, XdmAtomic::DateTime(dt), XdmAtomic::DayTimeDuration(ns)) => {
+            let utc = datetime_to_utc_nanos(dt, implicit_tz_minutes).saturating_sub(*ns);
+            Ok(Some(XdmAtomic::DateTime(utc_nanos_to_datetime(
+                utc,
+                dt.offset_minutes,
+            ))))
+        }
+        (BinOp2::Add, XdmAtomic::DateTime(dt), XdmAtomic::Duration(dur))
+        | (BinOp2::Add, XdmAtomic::Duration(dur), XdmAtomic::DateTime(dt)) => {
+            let shifted = add_months_to_datetime(dt, xsd_duration_to_ym(dur));
+            let utc = datetime_to_utc_nanos(&shifted, implicit_tz_minutes)
+                .saturating_add(xsd_duration_to_dt_nanos(dur));
+            Ok(Some(XdmAtomic::DateTime(utc_nanos_to_datetime(
+                utc,
+                dt.offset_minutes,
+            ))))
+        }
+        (BinOp2::Sub, XdmAtomic::DateTime(dt), XdmAtomic::Duration(dur)) => {
+            let shifted = add_months_to_datetime(dt, -xsd_duration_to_ym(dur));
+            let utc = datetime_to_utc_nanos(&shifted, implicit_tz_minutes)
+                .saturating_sub(xsd_duration_to_dt_nanos(dur));
+            Ok(Some(XdmAtomic::DateTime(utc_nanos_to_datetime(
+                utc,
+                dt.offset_minutes,
+            ))))
+        }
+        (BinOp2::Sub, XdmAtomic::Date(a), XdmAtomic::Date(b)) => {
+            if let (Some(pa), Some(pb)) = (parse_date_parts(a), parse_date_parts(b)) {
+                let da = corexml_core::XsdDateTime {
+                    year: pa.year,
+                    month: pa.month,
+                    day: pa.day,
+                    hour: 0,
+                    minute: 0,
+                    second: 0,
+                    nanoseconds: 0,
+                    offset_minutes: pa.offset_minutes,
+                };
+                let db = corexml_core::XsdDateTime {
+                    year: pb.year,
+                    month: pb.month,
+                    day: pb.day,
+                    hour: 0,
+                    minute: 0,
+                    second: 0,
+                    nanoseconds: 0,
+                    offset_minutes: pb.offset_minutes,
+                };
+                let diff = datetime_to_utc_nanos(&da, implicit_tz_minutes)
+                    .saturating_sub(datetime_to_utc_nanos(&db, implicit_tz_minutes));
+                Ok(Some(XdmAtomic::DayTimeDuration(diff)))
+            } else {
+                Ok(None)
+            }
+        }
+        (BinOp2::Sub, XdmAtomic::Time(a), XdmAtomic::Time(b)) => {
+            if let (Some(pa), Some(pb)) = (parse_time_parts(a), parse_time_parts(b)) {
+                let diff = time_to_utc_nanos(&pa, implicit_tz_minutes)
+                    .saturating_sub(time_to_utc_nanos(&pb, implicit_tz_minutes));
+                Ok(Some(XdmAtomic::DayTimeDuration(diff)))
+            } else {
+                Ok(None)
+            }
+        }
+        _ => Ok(None),
+    }
+}
+
+fn div_zero_err() -> XmlXPath2Error {
+    XmlXPath2Error::new(
+        XmlXPath2FailureKind::DynamicError,
+        "FOAR0001",
+        "Division by zero.",
+    )
+}
+
+fn overflow_err() -> XmlXPath2Error {
+    XmlXPath2Error::new(
+        XmlXPath2FailureKind::DynamicError,
+        "FOAR0002",
+        "Numeric or duration arithmetic overflow.",
+    )
 }
