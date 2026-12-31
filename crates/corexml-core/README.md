@@ -23,20 +23,14 @@ corexml-core = "0.1"
 
 ## Key Public APIs
 
-- `ScrubbedBuf`
+- `ScrubbedBuf` (allocator-aware `ScrubbedBuf<A: Allocator = Global>` with growth-copy scrubbing)
 - `ScrubbedString`
-- `is_name_char`
-- `is_name_char_4e`
-- `is_name_char_5e`
-- `is_name_start_char`
-- `is_name_start_char_4e`
-- `is_name_start_char_5e`
-- `is_ncname`
-- `is_ncname_4e`
-- `is_ncname_5e`
-- `is_valid_xml_10_char`
-- `is_valid_xml_11_char_ref`
-- `is_valid_xml_11_raw_char`
+- `ScrubbedBufPool` & `PooledScrubbedBuf`
+- `scrub_slice_guard`, `scrub_buf_guard`, `scrub_string_guard` (`core::mem::DropGuard` helpers)
+- `Utf8TokenReader`, `Utf8XmlReader`, `Utf8XmlWriter`
+- `XmlStreamingRetryState`
+- `is_name_char`, `is_name_start_char`, `is_ncname`
+- `is_valid_xml_10_char`, `is_valid_xml_11_char_ref`, `is_valid_xml_11_raw_char`
 
 ## Security & Memory-Safety Posture
 

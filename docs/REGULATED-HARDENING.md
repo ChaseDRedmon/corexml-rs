@@ -8,10 +8,10 @@ This guide defines the boundary between **controls enforced by `corexml-rs` in c
 
 ## 1. Rust & OS Memory Boundaries (NIST SP 800-53 SC-4)
 
-`corexml-rs` enforces `#![forbid(unsafe_code)]`, bans raw `Vec::clear` and `String::clear` in [`clippy.toml`](../clippy.toml), and wipes reusable scratch, DOM, canonicalization, and cryptographic buffers via `ScrubbedBuf`, `ScrubbedString`, and `zeroize::Zeroizing` (single-pass volatile writes resisting dead-store elimination).
+`corexml-rs` (Rust `1.100.1+`) enforces `#![forbid(unsafe_code)]`, bans raw `Vec::clear` and `String::clear` in [`clippy.toml`](../clippy.toml), and wipes reusable scratch, DOM, canonicalization, and cryptographic buffers via allocator-aware `ScrubbedBuf<A: Allocator = Global>`, `ScrubbedString`, `ScrubbedBufPool`, `core::mem::DropGuard` transactional scrub guards (`scrub_slice_guard`/`scrub_buf_guard`/`scrub_string_guard`), and `zeroize::Zeroizing` (single-pass volatile writes resisting dead-store elimination). Both `ScrubbedBuf` and `ScrubbedString` also scrub previous backing allocations on reallocation growth (`grow_scrubbed`).
 
 However, **operating systems and allocators still impose boundaries** that no pure-Rust library can eliminate on its own:
-- **Allocator re-allocation & copy-on-grow:** If caller code clones sensitive strings into plain `String`/`Vec<u8>` or grows buffers outside `ScrubbedBuf`, previous backing slabs remain unzeroed until overwritten by the allocator or OS.
+- **Caller-owned allocations outside scrubbed types:** If caller code clones sensitive strings into plain `String`/`Vec<u8>` outside `ScrubbedBuf`/`ScrubbedString` (or does not pair `ScrubbedBuf::with_capacity_in` with a scrubbing slab allocator), caller-side allocations remain unzeroed until overwritten by the allocator or OS.
 - **CPU registers & stack frames:** Intermediate scalar values reside temporarily in registers and thread stacks during execution.
 - **OS swap, page cache & core dumps:** Unencrypted swap partitions, hibernation files, or crash dumps (`core.*`) can persist process memory to disk even if buffers are wiped on normal `Drop`.
 

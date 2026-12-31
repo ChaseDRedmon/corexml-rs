@@ -57,6 +57,7 @@ pub struct XmlSerdeError {
 impl XmlSerdeError {
     /// Creates a new [`XmlSerdeError`].
     #[cold]
+    #[optimize(size)]
     #[must_use]
     pub fn new(kind: XmlSerdeErrorKind, message: impl Into<String>) -> Self {
         Self {

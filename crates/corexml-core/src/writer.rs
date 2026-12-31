@@ -856,6 +856,7 @@ impl Utf8XmlWriter {
     }
 
     #[cold]
+    #[optimize(size)]
     fn validate_pending_expanded_attrs(&self) -> Result<(), XmlProcessingError> {
         let base = self.attr_names.as_slice();
         let mut seen: DedupSet<(Option<&str>, &[u8])> =

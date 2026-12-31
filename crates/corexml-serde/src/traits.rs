@@ -261,6 +261,7 @@ pub fn from_xml_bytes<T: XmlDeserialize>(
 
 #[cold]
 #[inline(never)]
+#[optimize(size)]
 fn from_xml_bytes_tier2<T: XmlDeserialize>(
     validated: &str,
     options: &XmlSerdeOptions,

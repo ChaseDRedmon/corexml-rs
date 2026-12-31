@@ -1,7 +1,6 @@
 //! Generic Layer 3–5 type-state Tower pipeline and WS-Addressing action router.
 
 use std::collections::{HashMap, HashSet};
-use std::convert::Infallible;
 use std::future::Future;
 use std::marker::PhantomData;
 use std::pin::Pin;
@@ -1023,7 +1022,7 @@ where
     ReqBody: Send + 'static,
 {
     type Response = Response<SoapResponseBody>;
-    type Error = Infallible;
+    type Error = !;
     type Future = BoxFuture<'static, Result<Self::Response, Self::Error>>;
 
     fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {

@@ -1,0 +1,5 @@
+# Cargo 1.100+ supply-chain cooldown: skip newly published crates.io versions
+# younger than 7 days during dependency resolution to reduce exposure to
+# freshly hijacked releases.
+[registries.crates-io]
+min-publish-age = "7 days"

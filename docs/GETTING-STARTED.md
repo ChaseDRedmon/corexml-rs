@@ -1,6 +1,6 @@
 # Getting Started with `corexml-rs`
 
-`corexml-rs` targets **Rust `1.95+` (Edition 2024)** across **53 workspace crates** (**52** publishable crates + `corexml-fuzz` with `publish = false`). Every crate enforces `#![forbid(unsafe_code)]`, fail-closed XML defaults (`allow_dtd = false`), bounded resource quotas, and NIST SP 800-53 SC-4 zero-on-reuse buffer scrubbing. This independent library is currently at `0.1.0` (pre-1.0).
+`corexml-rs` targets **Rust `1.100.1+` (Edition 2024)** across **53 workspace crates** (**52** publishable crates + `corexml-fuzz` with `publish = false`). Every crate enforces `#![forbid(unsafe_code)]`, fail-closed XML defaults (`allow_dtd = false`), bounded resource quotas, and NIST SP 800-53 SC-4 zero-on-reuse buffer scrubbing. This independent library is currently at `0.1.0` (pre-1.0).
 
 ## Which Crate Should I Add?
 

@@ -456,6 +456,7 @@ pub fn split_ascii_qname(name: &str) -> Option<(Option<&str>, &str)> {
 
 /// Writes XML-escaped element text directly into `out` using 32-byte chunk scanning with a
 /// dense-escape fallback.
+#[optimize(speed)]
 pub fn write_escaped_text_into(
     out: &mut ScrubbedBuf,
     text: &str,
@@ -466,6 +467,7 @@ pub fn write_escaped_text_into(
 
 /// Writes XML-escaped double-quoted attribute text directly into `out` using 32-byte chunk
 /// scanning with a dense-escape fallback.
+#[optimize(speed)]
 pub fn write_escaped_attr_into(
     out: &mut ScrubbedBuf,
     text: &str,
@@ -474,6 +476,7 @@ pub fn write_escaped_attr_into(
     write_escaped_into(out, text, true, version)
 }
 
+#[optimize(speed)]
 fn write_escaped_into(
     out: &mut ScrubbedBuf,
     text: &str,

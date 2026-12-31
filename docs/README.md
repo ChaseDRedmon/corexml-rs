@@ -1,6 +1,6 @@
 # `corexml-rs` Documentation Hub
 
-Welcome to the documentation index for `corexml-rs` (`0.1.0`, Rust `1.95+` / Edition 2024, **53** workspace crates — **52** publishable crates + `corexml-fuzz` with `publish = false`, `#![forbid(unsafe_code)]` everywhere).
+Welcome to the documentation index for `corexml-rs` (`0.1.0`, Rust `1.100.1+` / Edition 2024, **53** workspace crates — **52** publishable crates + `corexml-fuzz` with `publish = false`, `#![forbid(unsafe_code)]` everywhere).
 
 ---
 

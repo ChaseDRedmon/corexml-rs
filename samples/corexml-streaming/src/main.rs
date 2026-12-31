@@ -1,12 +1,14 @@
 #![forbid(unsafe_code)]
 
+use core::mem::DropGuard;
+use std::alloc::System;
 use std::error::Error;
 use std::sync::Arc;
 
 use bytes::Bytes;
 use corexml_core::{
-    MIN_BACKOFF_BYTES, ScrubbedBuf, Utf8XmlReader, Utf8XmlReaderOptions, XmlEvent,
-    XmlStreamingRetryState,
+    MIN_BACKOFF_BYTES, ScrubbedBuf, ScrubbedBufPool, Utf8XmlReader, Utf8XmlReaderOptions, XmlEvent,
+    XmlStreamingRetryState, scrub_buf_guard,
 };
 use corexml_http::streaming_mtom::{
     AttachmentStore, EncryptedTempFileStore, MtomBody, MtomQuotas, OutboundPart,
@@ -27,9 +29,20 @@ async fn main() -> Result<(), Box<dyn Error>> {
     assert!(!retry.should_defer(&partial, false));
     retry.reset();
 
-    let mut scratch = ScrubbedBuf::with_capacity(64);
-    scratch
-        .extend_from_slice(b"<Batch><Item id=\"1\">Alpha</Item><Item id=\"2\">Beta</Item></Batch>");
+    let mut scratch = ScrubbedBuf::with_capacity_in(64, System);
+    {
+        let mut guard = scrub_buf_guard(&mut scratch);
+        guard.extend_from_slice(
+            b"<Batch><Item id=\"1\">Alpha</Item><Item id=\"2\">Beta</Item></Batch>",
+        );
+        let _ = DropGuard::dismiss(guard);
+    }
+    let pool = ScrubbedBufPool::new(4, 4096);
+    {
+        let mut pooled = pool.checkout(64);
+        pooled.extend_from_slice(b"ephemeral-request-scratch");
+    }
+    assert_eq!(pool.pooled_count(), 1);
     let mut reader = Utf8XmlReader::new(scratch.as_slice(), Utf8XmlReaderOptions::default())?;
     let mut items = Vec::new();
     let mut in_item = false;

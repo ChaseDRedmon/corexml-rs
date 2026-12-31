@@ -1,6 +1,6 @@
 # corexml-rs
 
-`corexml-rs` is a `#![forbid(unsafe_code)]`, zero-on-reuse, fail-closed Rust XML stack (Rust `1.95+`, Edition 2024) ported from [`CoreXml`](https://github.com/ChaseDRedmon/CoreXml) for high-trust healthcare and enterprise systems. It combines zero-reflection `#[derive(XmlSerialize, XmlDeserialize)]` fast paths, SIMD-accelerated UTF-8 token APIs, flat row-arena and mutable DOMs, and modular crates for query, validation, SOAP 1.2/MTOM, XML cryptography (classical, FIPS 140-3, and post-quantum ML-DSA/ML-KEM), and industry standards.
+`corexml-rs` is a `#![forbid(unsafe_code)]`, zero-on-reuse, fail-closed Rust XML stack (Rust `1.100.1+`, Edition 2024) ported from [`CoreXml`](https://github.com/ChaseDRedmon/CoreXml) for high-trust healthcare and enterprise systems. It combines zero-reflection `#[derive(XmlSerialize, XmlDeserialize)]` fast paths, SIMD-accelerated UTF-8 token APIs, flat row-arena and mutable DOMs, and modular crates for query, validation, SOAP 1.2/MTOM, XML cryptography (classical, FIPS 140-3, and post-quantum ML-DSA/ML-KEM), and industry standards.
 
 **Pre-1.0** · `0.1.0` · [Getting Started](docs/GETTING-STARTED.md) · [Crates](docs/PACKAGES.md) · [Benchmarks](docs/BENCHMARKS.md) · [Docs Hub](docs/README.md) · [MIT](LICENSE)
 
@@ -66,7 +66,7 @@ Browse tiers, features, and per-crate READMEs in **[Crate Catalog (`docs/PACKAGE
 
 ## Build & Test
 
-Requires **Rust `1.95+` (Edition 2024)**:
+Requires **Rust `1.100.1+` (Edition 2024)**:
 
 ```bash
 cargo fmt --all --check

@@ -22,6 +22,6 @@ body:
     attributes:
       label: Environment
       description: rustc version, OS/arch, crate version or commit SHA, and enabled features (e.g. fips, post-quantum).
-      placeholder: "rustc 1.95.0, Linux x86_64, 0.1.0"
+      placeholder: "rustc 1.100.1, Linux x86_64, 0.1.0"
     validations:
       required: true

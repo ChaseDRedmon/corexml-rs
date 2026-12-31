@@ -16,7 +16,11 @@ pub mod token_reader;
 pub mod writer;
 pub mod xinclude;
 
-pub use buffer::{ScrubbedBuf, ScrubbedString};
+pub use buffer::{
+    DEFAULT_POOL_MAX_BUFFER_CAPACITY, DEFAULT_POOL_MAX_BUFFERS, PooledScrubbedBuf, ScrubBufGuard,
+    ScrubSliceGuard, ScrubStringGuard, ScrubbedBuf, ScrubbedBufPool, ScrubbedString,
+    scrub_buf_guard, scrub_slice_guard, scrub_string_guard,
+};
 pub use chars::{
     is_name_char, is_name_char_4e, is_name_char_5e, is_name_start_char, is_name_start_char_4e,
     is_name_start_char_5e, is_ncname, is_ncname_4e, is_ncname_5e, is_valid_xml_10_char,
@@ -141,5 +145,165 @@ mod tests {
                 .map(|e| e.kind),
             Some(XmlProcessingFailureKind::IllegalCharacter)
         );
+    }
+
+    #[test]
+    fn scrubbed_buf_allocator_api_and_growth_scrubbing() {
+        use std::alloc::System;
+
+        let mut sys_buf = ScrubbedBuf::with_capacity_in(4, System);
+        let _: &System = sys_buf.allocator();
+        assert!(sys_buf.try_extend_within_capacity(b"abcd").is_ok());
+        assert_eq!(sys_buf.try_push_within_capacity(b'e'), Err(b'e'));
+        assert!(sys_buf.try_extend_within_capacity(b"ef").is_err());
+
+        // Growth past initial capacity uses grow_scrubbed and preserves contents.
+        sys_buf.extend_from_slice(b"-patient-ssn-123-45-6789");
+        assert_eq!(sys_buf.as_slice(), b"abcd-patient-ssn-123-45-6789");
+
+        let mut global_buf = ScrubbedBuf::new();
+        global_buf.extend_from_slice(b"abcd-patient-ssn-123-45-6789");
+        assert_eq!(sys_buf, global_buf);
+
+        // Debug output is PHI-redacted (never emits raw payload bytes).
+        let dbg = format!("{sys_buf:?}");
+        assert!(!dbg.contains("patient-ssn"));
+        assert!(dbg.contains("ScrubbedBuf"));
+
+        // Verify new_in works cleanly with System allocator.
+        let mut sys_empty = ScrubbedBuf::new_in(System);
+        sys_empty.push(b'x');
+        assert_eq!(sys_empty.as_slice(), b"x");
+    }
+
+    #[test]
+    fn scrubbed_string_growth_and_truncate() {
+        let mut s = ScrubbedString::with_capacity(4);
+        s.push_str("prefix:");
+        s.push_str("sensitive-phi-token-value");
+        assert_eq!(s.as_str(), "prefix:sensitive-phi-token-value");
+
+        s.scrub_truncate(7);
+        assert_eq!(s.as_str(), "prefix:");
+
+        s.scrub_truncate(0);
+        assert!(s.is_empty());
+
+        let dbg = format!("{s:?}");
+        assert!(!dbg.contains("sensitive"));
+        assert!(dbg.contains("ScrubbedString"));
+    }
+
+    #[test]
+    fn drop_guard_helpers_scrub_on_early_exit_and_commit_on_dismiss() {
+        use core::mem::DropGuard;
+
+        // Slice guard: scrubs on drop, retains on dismiss.
+        let mut secret = *b"phi-token";
+        {
+            let mut g = scrub_slice_guard(&mut secret);
+            if let Some(first) = g.first_mut() {
+                *first = b'P';
+            }
+        }
+        assert_eq!(secret, [0u8; 9]);
+
+        let mut kept = *b"keep-this";
+        {
+            let g = scrub_slice_guard(&mut kept);
+            let _ = DropGuard::dismiss(g);
+        }
+        assert_eq!(&kept, b"keep-this");
+
+        // ScrubbedBuf guard: scrubs on early exit, commits on dismiss.
+        let mut buf = ScrubbedBuf::with_capacity(32);
+        {
+            let mut g = buf.scoped_scrub();
+            g.extend_from_slice(b"aborted-payload");
+        }
+        assert!(buf.is_empty());
+        {
+            let mut g = scrub_buf_guard(&mut buf);
+            g.extend_from_slice(b"committed-payload");
+            let _ = DropGuard::dismiss(g);
+        }
+        assert_eq!(buf.as_slice(), b"committed-payload");
+
+        // ScrubbedString guard: scrubs on early exit, commits on dismiss.
+        let mut text = ScrubbedString::with_capacity(32);
+        {
+            let mut g = text.scoped_scrub();
+            g.push_str("aborted-mrn");
+        }
+        assert!(text.is_empty());
+        {
+            let mut g = scrub_string_guard(&mut text);
+            g.push_str("committed-mrn");
+            let _ = DropGuard::dismiss(g);
+        }
+        assert_eq!(text.as_str(), "committed-mrn");
+    }
+
+    #[test]
+    fn scrubbed_buf_pool_reuses_and_enforces_bounds() {
+        let pool = ScrubbedBufPool::new(2, 128);
+        assert_eq!(pool.pooled_count(), 0);
+
+        {
+            let mut lease = pool.checkout(32);
+            lease.extend_from_slice(b"tenant-a-phi");
+            assert_eq!(lease.as_slice(), b"tenant-a-phi");
+        }
+        assert_eq!(pool.pooled_count(), 1);
+
+        // Next checkout receives a clean, zero-length recycled buffer.
+        {
+            let lease = pool.checkout(16);
+            assert!(lease.is_empty());
+            assert!(lease.capacity() >= 32);
+        }
+        assert_eq!(pool.pooled_count(), 1);
+
+        // Oversized buffer (> max_buffer_capacity) is scrubbed and dropped, not pooled.
+        {
+            let mut big = pool.checkout(256);
+            big.extend_from_slice(&[b'Z'; 200]);
+            assert!(big.capacity() >= 200);
+        }
+        assert_eq!(pool.pooled_count(), 0);
+
+        // Respect max_buffers cap (2).
+        let b1 = pool.checkout(16);
+        let b2 = pool.checkout(16);
+        let b3 = pool.checkout(16);
+        drop(b1);
+        drop(b2);
+        drop(b3);
+        assert_eq!(pool.pooled_count(), 2);
+
+        // take_owned detaches without recycling back to the pool.
+        let mut owned_lease = pool.checkout(16);
+        owned_lease.extend_from_slice(b"detached");
+        let owned = owned_lease.take_owned();
+        assert_eq!(owned.as_slice(), b"detached");
+        assert_eq!(pool.pooled_count(), 1);
+
+        pool.clear();
+        assert_eq!(pool.pooled_count(), 0);
+    }
+
+    #[test]
+    fn unescape_into_rolls_back_and_scrubs_on_error() {
+        let mut text_out = ScrubbedString::with_capacity(32);
+        text_out.push_str("kept:");
+        let err = unescape_text_into("partial-phi-&bogus;", XmlVersion::Xml10, &mut text_out);
+        assert!(err.is_err());
+        assert_eq!(text_out.as_str(), "kept:");
+
+        let mut attr_out = ScrubbedString::with_capacity(32);
+        attr_out.push_str("attr:");
+        let err2 = unescape_attr_into("partial-phi-&bogus;", XmlVersion::Xml10, &mut attr_out);
+        assert!(err2.is_err());
+        assert_eq!(attr_out.as_str(), "attr:");
     }
 }

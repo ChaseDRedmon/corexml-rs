@@ -7,11 +7,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- **Rust `1.100.1+` (Edition 2024) Upgrade & Memory-Safety Hardening:**
+  - Allocator-aware `ScrubbedBuf<A: Allocator = Global>` (`new_in`, `with_capacity_in`, `from_vec_in`, `allocator`, `try_push_within_capacity`, `try_extend_within_capacity`) with zero breaking changes and `#![forbid(unsafe_code)]`.
+  - Reallocation-copy PHI scrubbing (`grow_scrubbed`) in both `ScrubbedBuf<A>` and `ScrubbedString`, volatile-zeroizing previous backing allocations before freeing on growth, plus safe `ScrubbedString::scrub_truncate` and PHI-redacted `Debug` output.
+  - `core::mem::DropGuard` transactional scrub helpers (`scrub_slice_guard`, `scrub_buf_guard`, `scrub_string_guard`, `scoped_scrub`), bounded thread-safe `ScrubbedBufPool` / `PooledScrubbedBuf` (separating zero-before-reuse from zero-before-OS-return), and transactional error-path rollback scrubbing in `unescape_text_into` / `unescape_attr_into`.
+  - Adopted never type (`!`) on `WsaActionRouter` (`corexml-soap`), per-function `#[optimize(size)]` on cold error/Unicode paths and `#[optimize(speed)]` on hot `scan.rs` loops, workspace safety lints (`let_underscore_drop_guard`, `invalid_runtime_symbol_definitions`, `c_void_returns`, `aligned_fields_in_packed`, `cargo::unused_dependencies`), and Cargo supply-chain cooldown (`.cargo/config.toml` `[registries.crates-io] min-publish-age = "7 days"`).
 - Full repository parity with C# [`CoreXml`](https://github.com/ChaseDRedmon/CoreXml): root governance & hygiene files (`AGENTS.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `CHANGELOG.md`, `THIRD-PARTY-NOTICES.md`, `TRIBUTES.md`, `.gitattributes`, `.editorconfig`, `rustfmt.toml`, `assets/icon.png`), `.github/` issue/PR templates, Dependabot, cross-platform CI sanity checks, SLSA/OIDC release workflow, standalone `benchmarks/` suite with live PubMed/Attr-Heavy/Crypto+PQ/Companion runs, 6 runnable `samples/` binaries, full `docs/` documentation hub, and dedicated crates.io-ready `README.md` files for all 52 publishable crates.
 
 ## [0.1.0] - 2026-12-30
 
-Initial pre-1.0 `0.1.0` baseline of the `corexml-rs` ecosystem (**53 workspace crates**: **52** publishable crates across **13 Core Tier**, **17 Preview Platform & Protocol Companion**, and **22 Preview Domain Vertical Companion** crates, plus `corexml-fuzz` with `publish = false`). Every crate enforces `#![forbid(unsafe_code)]`, Rust 2024 (`rust-version = "1.95"`), and zero `openssl`/`native-tls`/`quick-xml`/`uppsala`/`bergshamra` dependencies.
+Initial pre-1.0 `0.1.0` baseline of the `corexml-rs` ecosystem (**53 workspace crates**: **52** publishable crates across **13 Core Tier**, **17 Preview Platform & Protocol Companion**, and **22 Preview Domain Vertical Companion** crates, plus `corexml-fuzz` with `publish = false`). Every crate enforces `#![forbid(unsafe_code)]`, Rust 2024 (`rust-version = "1.100.1"`), and zero `openssl`/`native-tls`/`quick-xml`/`uppsala`/`bergshamra` dependencies.
 
 ### Security
 - **Zero-`unsafe` & Compile-Time Safety Gates:** Enforced `unsafe_code = "forbid"`, `unwrap_used`/`expect_used`/`panic`/`indexing_slicing`/`todo`/`dbg_macro`/`disallowed_methods`/`disallowed_types = "deny"` workspace-wide backed by [`clippy.toml`](clippy.toml) (banning unzeroed `Vec::clear`/`String::clear`, `String::from_utf8_lossy`, `from_utf8_unchecked`, and `mem::transmute`) and [`deny.toml`](deny.toml).

@@ -1,6 +1,6 @@
 # `corexml-rs` Crate Catalog & Tiers
 
-The `corexml-rs` workspace contains **53 crates** producing **52 publishable crates** (all targeting Rust `1.95+` / Edition 2024 with `#![forbid(unsafe_code)]`, zero `openssl`/`native-tls`, and zero third-party XML parser dependencies) plus `corexml-fuzz` (`publish = false`).
+The `corexml-rs` workspace contains **53 crates** producing **52 publishable crates** (all targeting Rust `1.100.1+` / Edition 2024 with `#![forbid(unsafe_code)]`, zero `openssl`/`native-tls`, and zero third-party XML parser dependencies) plus `corexml-fuzz` (`publish = false`).
 
 ## Package Tiers
 

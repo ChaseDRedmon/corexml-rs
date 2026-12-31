@@ -31,7 +31,8 @@ This document summarizes the 3-tier XML engine architecture, shipping capabiliti
 
 ## Key Memory-Safety & Buffer Primitives
 
-- **`ScrubbedBuf` / `ScrubbedString` (`corexml-core`):** Owned byte/UTF-8 string buffers backed by `zeroize::Zeroizing` that perform a single-pass volatile wipe on `scrub_clear()` and `Drop`. Raw `Vec::clear` and `String::clear` are banned at compile time in [`clippy.toml`](../clippy.toml).
+- **`ScrubbedBuf<A: Allocator = Global>` / `ScrubbedString` (`corexml-core`):** Owned, allocator-aware byte/UTF-8 buffers (Rust `1.100.1+`) that volatile-zeroize written bytes on reallocation growth, on `scrub_clear()`/`scrub_truncate()`, and on `Drop`, with PHI-redacted `Debug` output and fixed-capacity `try_*_within_capacity` helpers. Raw `Vec::clear` and `String::clear` are banned at compile time in [`clippy.toml`](../clippy.toml).
+- **Transactional `DropGuard` Scrubbing & Bounded `ScrubbedBufPool` (`corexml-core`):** `scrub_slice_guard`, `scrub_buf_guard`, `scrub_string_guard`, and `scoped_scrub` wrap scratch buffers in `core::mem::DropGuard` so early `?` exits deterministically scrub partial writes (disarmed via `DropGuard::dismiss` on commit — used internally by `unescape_text_into` / `unescape_attr_into`). `ScrubbedBufPool` / `PooledScrubbedBuf` separates zero-before-reuse from zero-before-OS-return under explicit buffer count and byte-capacity bounds.
 - **Zero-copy `Utf8TokenReader`:** Yields borrowed `XmlToken<'a>` slices directly from the caller's UTF-8 buffer with SIMD byte scanning (`scan.rs`), achieving `0.660 GiB/s` single-threaded and `6.367 GiB/s` at 24T on PubMed `198.79 MB` with `<0.1%` overhead from `zero_buffers_on_drop = true`.
 - **Anti-XSW Ownership (`VerifiedXmlSelection`):** `corexml-crypto::verify_xml_signature` returns an owned `VerifiedXmlSelection` holding only the exact authenticated canonical bytes whose digest passed verification—never a bare `bool` over untrusted input.
 

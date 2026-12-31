@@ -8,3 +8,6 @@ members = [
     "corexml-crypto-and-verticals",
     "corexml-validation",
 ]
+
+[workspace.package]
+rust-version = "1.100.1"

@@ -1,6 +1,6 @@
 # Local Engineering Workflow
 
-Baseline: **Rust `1.95+` (Edition 2024)** across **53 workspace crates** (**52** publishable crates + `corexml-fuzz` with `publish = false`), plus three isolated companion workspaces excluded from the root `Cargo.lock` so dev/benchmark/example dependencies never pollute published crates:
+Baseline: **Rust `1.100.1+` (Edition 2024)** across **53 workspace crates** (**52** publishable crates + `corexml-fuzz` with `publish = false`), plus three isolated companion workspaces excluded from the root `Cargo.lock` so dev/benchmark/example dependencies never pollute published crates:
 - `benchmarks/` — reproducible performance suite (`corexml-benchmarks`)
 - `samples/` — 6 runnable synthetic sample binaries
 - `crates/corexml-fuzz/fuzz/` — nightly `libfuzzer-sys` workspace for all 28 fuzz targets
@@ -9,10 +9,10 @@ GitHub Issues and Milestones are the authoritative task tracker; [CONFORMANCE.md
 
 ## 5-Layer Compile-Time & Supply-Chain Safety Gates
 
-1. **Zero-`unsafe` everywhere:** Root `Cargo.toml` sets `unsafe_code = "forbid"` and every `crates/*/src/lib.rs` declares `#![forbid(unsafe_code)]`, verified in CI and `tools/verify-repo.py`.
+1. **Zero-`unsafe` & Rust `1.100.1` soundness lints:** Root `Cargo.toml` sets `unsafe_code = "forbid"`, `let_underscore_drop_guard = "deny"`, `invalid_runtime_symbol_definitions = "deny"`, `c_void_returns = "deny"`, `aligned_fields_in_packed = "deny"`, and `cargo::unused_dependencies = "warn"`, and every `crates/*/src/lib.rs` declares `#![forbid(unsafe_code)]`, verified in CI and `tools/verify-repo.py`.
 2. **No panicking production code:** Workspace Clippy lints deny `unwrap_used`, `expect_used`, `panic`, `indexing_slicing`, `todo`, `dbg_macro`, `disallowed_methods`, and `disallowed_types`.
 3. **Banned unzeroed / lossy APIs ([`clippy.toml`](../clippy.toml)):** Bans `Vec::clear`, `String::clear`, `String::from_utf8_lossy`, `from_utf8_unchecked`, and `mem::transmute`.
-4. **Supply-chain policy ([`deny.toml`](../deny.toml)):** Enforces OSI-permissive licenses and permanently bans `openssl`, `openssl-sys`, `native-tls`, `quick-xml`, `uppsala`, and `bergshamra`.
+4. **Supply-chain policy ([`deny.toml`](../deny.toml) & [`.cargo/config.toml`](../.cargo/config.toml)):** Enforces OSI-permissive licenses, Cargo 1.100+ `min-publish-age = "7 days"` crates.io cooldown, and permanently bans `openssl`, `openssl-sys`, `native-tls`, `quick-xml`, `uppsala`, and `bergshamra`.
 5. **Consumer security policy AST linter (`corexml-lint`):** Enforces 34 security/quota/crypto rules (`CXML1001`–`CXML9009`) via `cargo run -p corexml-lint -- --deny-warnings crates/`.
 
 ## Fuzzing & Kani Bounded Model Checking Runbook

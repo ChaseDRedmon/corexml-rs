@@ -4,6 +4,7 @@
 name = "corexml-benchmarks"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.100.1"
 publish = false
 description = "Reproducible performance, PubMed, cryptography (classical & post-quantum), and companion benchmarks for corexml-rs"
 

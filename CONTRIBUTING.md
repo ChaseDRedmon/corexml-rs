@@ -4,7 +4,7 @@ Thank you for your interest in contributing to `corexml-rs`!
 
 ## Prerequisites
 
-- **Rust `1.95+` (Edition 2024)** with `rustfmt` and `clippy` components installed (`rustup component add rustfmt clippy`).
+- **Rust `1.100.1+` (Edition 2024)** with `rustfmt` and `clippy` components installed (`rustup component add rustfmt clippy`).
 - **Nightly toolchain + `cargo-fuzz`** only if running live libFuzzer targets (`crates/corexml-fuzz`).
 - **`kani-verifier`** only if running Kani bounded model checking harnesses (`cargo kani -Z stubbing -p corexml-fuzz`).
 - **`cmake` and `go`** only if building with `aws-lc-fips-sys` (`--features <crate>/fips`).

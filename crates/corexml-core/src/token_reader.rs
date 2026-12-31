@@ -4,6 +4,7 @@
 //! entity unescaping and EOL normalization, zero per-event heap allocation, inline pairwise
 //! duplicate-attribute checking up to 32 attributes, and lazy `(line, column)` calculation.
 
+use core::mem::DropGuard;
 use std::cell::Cell;
 #[cfg(kani)]
 use std::collections::BTreeSet;
@@ -795,6 +796,7 @@ impl<'a> Utf8TokenReader<'a> {
     }
 
     #[cold]
+    #[optimize(size)]
     fn err(&self, kind: XmlProcessingFailureKind) -> XmlProcessingError {
         let (line, col) = self.update_line_cache(self.pos);
         XmlProcessingError::at(kind, line, col)
@@ -850,6 +852,8 @@ impl<'a> Utf8TokenReader<'a> {
         Ok(())
     }
 
+    #[cold]
+    #[optimize(size)]
     fn parse_xml_declaration(&mut self) -> Result<XmlToken<'a>, XmlProcessingError> {
         self.pos = self.pos.saturating_add(5); // "<?xml"
         if !self.skip_xml_decl_whitespace() {
@@ -1022,6 +1026,7 @@ impl<'a> Utf8TokenReader<'a> {
     }
 
     #[cold]
+    #[optimize(size)]
     fn parse_qname_unicode(
         &mut self,
     ) -> Result<(&'a str, Option<&'a str>, &'a str), XmlProcessingError> {
@@ -1354,6 +1359,7 @@ impl<'a> Utf8TokenReader<'a> {
     }
 
     #[cold]
+    #[optimize(size)]
     fn validate_expanded_attrs(&self) -> Result<(), XmlProcessingError> {
         if self.tag_attr_count <= PAIRWISE_DUP_CAP {
             let total = self.tag_attrs.len();
@@ -2050,13 +2056,20 @@ impl TextSink for String {
 
 /// Unescapes character references and applies XML 1.0/1.1 EOL normalization on element text,
 /// appending the result into `out`.
+///
+/// On error (e.g., an invalid entity or illegal XML character), any partial bytes appended during
+/// this call are deterministically volatile-zeroized and truncated back to the starting length.
 pub fn unescape_text_into(
     raw: &str,
     version: XmlVersion,
     out: &mut ScrubbedString,
 ) -> Result<(), XmlProcessingError> {
-    out.reserve(raw.len());
-    unescape_text_sink(raw, version, out)
+    let start_len = out.len();
+    let mut guard = DropGuard::new((out, start_len), |(buf, len)| buf.scrub_truncate(len));
+    guard.0.reserve(raw.len());
+    unescape_text_sink(raw, version, guard.0)?;
+    let _ = DropGuard::dismiss(guard);
+    Ok(())
 }
 
 /// Unescapes character references and applies XML 1.0/1.1 EOL normalization directly into a
@@ -2274,7 +2287,22 @@ fn unescape_text_sink(
 
 /// Unescapes character references and applies XML 1.0/1.1 attribute-value normalization
 /// (raw whitespace/EOL -> `' '`, character references preserved verbatim), appending into `out`.
+///
+/// On error, any partial bytes appended during this call are deterministically volatile-zeroized
+/// and truncated back to the starting length.
 pub fn unescape_attr_into(
+    raw: &str,
+    version: XmlVersion,
+    out: &mut ScrubbedString,
+) -> Result<(), XmlProcessingError> {
+    let start_len = out.len();
+    let mut guard = DropGuard::new((out, start_len), |(buf, len)| buf.scrub_truncate(len));
+    unescape_attr_into_inner(raw, version, guard.0)?;
+    let _ = DropGuard::dismiss(guard);
+    Ok(())
+}
+
+fn unescape_attr_into_inner(
     raw: &str,
     version: XmlVersion,
     out: &mut ScrubbedString,

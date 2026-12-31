@@ -8,7 +8,7 @@ exclude = ["crates/corexml-fuzz/fuzz", "benchmarks", "samples"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.95"
+rust-version = "1.100.1"
 license = "MIT"
 repository = "https://github.com/ChaseDRedmon/corexml-rs"
 
@@ -106,6 +106,13 @@ missing_docs = "warn"
 missing_debug_implementations = "warn"
 unreachable_pub = "warn"
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
+let_underscore_drop_guard = "deny"
+invalid_runtime_symbol_definitions = "deny"
+c_void_returns = "deny"
+aligned_fields_in_packed = "deny"
+
+[workspace.lints.cargo]
+unused_dependencies = "warn"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
