@@ -487,7 +487,7 @@ pub fn split_qname(name: &str, edition: Xml10Edition) -> Option<(Option<&str>, &
 }
 
 /// Validates that `bytes` is strict UTF-8 without non-UTF-8 BOMs (`UTF-16LE`, `UTF-16BE`,
-/// `UTF-32LE`, `UTF-32BE`), interior/duplicate `U+FEFF` BOMs, or illegal XML 1.0 characters.
+/// `UTF-32LE`, `UTF-32BE`), duplicate leading `U+FEFF` BOMs, or illegal XML 1.0 characters.
 ///
 /// On success, returns the input slice with an optional single leading UTF-8 BOM stripped.
 pub fn validate_strict_utf8_no_bom_conflict(bytes: &[u8]) -> Result<&str, XmlProcessingError> {

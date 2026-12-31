@@ -6,22 +6,28 @@
 //!   with 72 KiB headers, 96 KiB + 1 quota enforcement, RFC 2046 1024-byte LWSP boundary padding
 //!   across chunk boundaries, and non-streaming `parse_mtom_package` 72 KiB / 96 KiB + 1 checks.
 
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 
 use std::convert::Infallible;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use bytes::Bytes;
-use corexml_core::{Utf8XmlReader, Utf8XmlReaderOptions, XmlEvent};
+use corexml_core::{Utf8XmlReader, Utf8XmlReaderOptions, Xml10Edition, XmlEvent};
 use corexml_http::streaming_mtom::{
     InMemoryAttachmentStore, MtomError, MtomQuotas, QuotaKind, parse_mtom_body,
 };
 use corexml_http::{
-    HttpXmlFailureKind, HttpXmlOptions, MtomLimits, OutputXmlCharset, encode_http_xml_bytes,
-    parse_mtom_package, read_raw_xml_from_body,
+    HttpXmlFailureKind, HttpXmlOptions, MtomLimits, OutputXmlCharset, collect_bounded_body,
+    encode_http_xml_bytes, parse_mtom_package, read_raw_xml_from_body,
 };
-use http_body::{Body, Frame};
+use http_body::{Body, Frame, SizeHint};
+use proptest::prelude::*;
 
 struct ChunkedBody {
     data: Vec<u8>,
@@ -304,4 +310,212 @@ async fn large_header_streaming_and_buffered_mtom_and_boundary_padding() {
     .into_bytes();
     let err = parse_mtom_package(&ct, &body_over_hdr_block, &limits).unwrap_err();
     assert_eq!(err.kind, HttpXmlFailureKind::LimitExceeded);
+}
+
+struct OverclaimedBody {
+    actual: Vec<u8>,
+    declared_len: u64,
+    sent: bool,
+}
+
+impl Body for OverclaimedBody {
+    type Data = Bytes;
+    type Error = Infallible;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        _cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
+        let this = self.get_mut();
+        if this.sent {
+            return Poll::Ready(None);
+        }
+        this.sent = true;
+        Poll::Ready(Some(Ok(Frame::data(Bytes::copy_from_slice(&this.actual)))))
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        if self.sent {
+            SizeHint::with_exact(0)
+        } else {
+            SizeHint::with_exact(self.declared_len)
+        }
+    }
+}
+
+#[tokio::test]
+async fn rejects_declared_length_exceeding_quota_or_received_wire_bytes() {
+    // 1. Heartbleed-style over-claim exceeding quota (`65_535 > 16_384`) fails closed immediately.
+    let over_quota = OverclaimedBody {
+        actual: b"ABCD".to_vec(),
+        declared_len: 65_535,
+        sent: false,
+    };
+    let err_quota = collect_bounded_body(over_quota, 16 * 1024)
+        .await
+        .unwrap_err();
+    assert_eq!(err_quota.kind, HttpXmlFailureKind::LimitExceeded);
+
+    // 2. Valid-quota declared length (`4096 <= 16_384`) with truncated 4-byte wire body fails closed.
+    let truncated = OverclaimedBody {
+        actual: b"ABCD".to_vec(),
+        declared_len: 4096,
+        sent: false,
+    };
+    let err_trunc = collect_bounded_body(truncated, 16 * 1024)
+        .await
+        .unwrap_err();
+    assert_eq!(err_trunc.kind, HttpXmlFailureKind::TransportFailed);
+    assert_eq!(err_trunc.code, "CXML_HTTP_TRUNCATED_BODY");
+
+    // 3. Same truncated body through `read_raw_xml_from_body` also fails closed.
+    let truncated_xml = OverclaimedBody {
+        actual: b"<ok/>".to_vec(),
+        declared_len: 4096,
+        sent: false,
+    };
+    let opts = HttpXmlOptions {
+        max_body_bytes: 16 * 1024,
+        ..HttpXmlOptions::default()
+    };
+    let err_read = read_raw_xml_from_body("application/xml", truncated_xml, &opts)
+        .await
+        .unwrap_err();
+    assert_eq!(err_read.kind, HttpXmlFailureKind::TransportFailed);
+    assert_eq!(err_read.code, "CXML_HTTP_TRUNCATED_BODY");
+}
+
+struct ScheduledChunkBody {
+    data: Vec<u8>,
+    schedule: Vec<usize>,
+    pos: usize,
+    idx: usize,
+}
+
+impl Body for ScheduledChunkBody {
+    type Data = Bytes;
+    type Error = Infallible;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        _cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
+        let this = self.get_mut();
+        if this.pos >= this.data.len() {
+            return Poll::Ready(None);
+        }
+        let step = this.schedule.get(this.idx).copied().unwrap_or(1).max(1);
+        this.idx = this.idx.saturating_add(1);
+        let end = this.pos.saturating_add(step).min(this.data.len());
+        let slice = this.data.get(this.pos..end).unwrap_or(&[]);
+        this.pos = end;
+        Poll::Ready(Some(Ok(Frame::data(Bytes::copy_from_slice(slice)))))
+    }
+}
+
+#[test]
+fn proptest_irregular_chunk_splits_match_contiguous_for_bom_and_multibyte_utf8() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("rt");
+    let xml = "\u{FEFF}<Patient><Name>José 中 🧬</Name><Note>αβγ &#65;&#x1F600;</Note></Patient>"
+        .as_bytes()
+        .to_vec();
+    let opts = HttpXmlOptions::default();
+
+    let baseline = rt
+        .block_on(read_raw_xml_from_body(
+            "application/xml",
+            ChunkedBody::new(xml.clone(), xml.len()),
+            &opts,
+        ))
+        .expect("contiguous baseline must decode");
+    let baseline_events = collect_events(baseline.as_slice()).expect("baseline events");
+
+    proptest!(ProptestConfig::with_cases(64), |(
+        chunks in prop::collection::vec(1usize..=8, 1..64)
+    )| {
+        let body = ScheduledChunkBody {
+            data: xml.clone(),
+            schedule: chunks,
+            pos: 0,
+            idx: 0,
+        };
+        let decoded = rt
+            .block_on(read_raw_xml_from_body("application/xml", body, &opts))
+            .expect("irregular chunked decode must succeed");
+        prop_assert_eq!(decoded.as_slice(), baseline.as_slice());
+        let events = collect_events(decoded.as_slice()).expect("chunked events");
+        prop_assert_eq!(events, baseline_events.clone());
+    });
+}
+
+#[tokio::test]
+async fn chunked_raw_invalid_utf8_and_interior_bom_vectors_fail_closed() {
+    let opts = HttpXmlOptions::default();
+    let vectors: &[(&str, &[u8])] = &[
+        ("overlong_lt", b"\xC0\xBCa/>"),
+        ("overlong_nul", b"<a>\xC0\x80</a>"),
+        ("utf8_surrogate_half", b"<a>\xED\xA0\x80</a>"),
+        ("above_u10ffff", b"<a>\xF4\x90\x80\x80</a>"),
+        ("invalid_continuation", b"<a>\x80</a>"),
+        ("double_utf8_bom", b"\xEF\xBB\xBF\xEF\xBB\xBF<a/>"),
+    ];
+
+    for (label, bytes) in vectors {
+        for &cs in &[1usize, 2, 3] {
+            let res = match read_raw_xml_from_body(
+                "application/xml",
+                ChunkedBody::new(bytes.to_vec(), cs),
+                &opts,
+            )
+            .await
+            {
+                Ok(decoded) => {
+                    assert!(
+                        !std::str::from_utf8(decoded.as_slice())
+                            .unwrap_or("")
+                            .contains('\u{FFFD}'),
+                        "case {label} chunk={cs}: unexpectedly produced U+FFFD"
+                    );
+                    collect_events(decoded.as_slice()).map(|_| ())
+                }
+                Err(e) => Err(e.to_string()),
+            };
+            assert!(
+                res.is_err(),
+                "case {label} chunk={cs} must fail closed without lossy substitution"
+            );
+        }
+    }
+
+    // Interior `U+FEFF` inside an element name fails closed under XML 1.0 Fourth Edition
+    // across 1-, 2-, and 3-byte chunk boundaries.
+    let fourth_opts = Utf8XmlReaderOptions {
+        edition: Xml10Edition::Fourth,
+        ..Utf8XmlReaderOptions::default()
+    };
+    for &cs in &[1usize, 2, 3] {
+        let decoded = read_raw_xml_from_body(
+            "application/xml",
+            ChunkedBody::new(b"<a\xEF\xBB\xBFb/>".to_vec(), cs),
+            &opts,
+        )
+        .await
+        .expect("raw UTF-8 bytes decode before edition-specific name validation");
+        let mut reader = Utf8XmlReader::new(decoded.as_slice(), fourth_opts)
+            .expect("reader constructs before scanning element name");
+        let mut saw_err = false;
+        while let Some(res) = reader.read_event().transpose() {
+            if res.is_err() {
+                saw_err = true;
+                break;
+            }
+        }
+        assert!(
+            saw_err,
+            "XML 1.0 4e must reject U+FEFF inside element name for chunk={cs}"
+        );
+    }
 }

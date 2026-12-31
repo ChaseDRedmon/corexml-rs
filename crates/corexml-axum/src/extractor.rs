@@ -3,11 +3,15 @@
 use axum::body::Body;
 use axum::extract::{FromRequest, Request};
 use axum::response::{IntoResponse, Response};
+use corexml_core::ScrubbedBuf;
 use corexml_http::{
-    HttpXmlError, HttpXmlFailureKind, HttpXmlOptions, ScrubbedBody, encode_http_xml_bytes,
-    is_xml_media_type, read_serde_xml_from_body, read_xml_from_body,
+    HttpXmlError, HttpXmlFailureKind, HttpXmlOptions, ScrubbedBody, collect_bounded_body,
+    decode_http_xml_bytes, encode_http_xml_bytes, is_xml_media_type, parse_media_type,
 };
-use corexml_serde::{XmlDeserialize, XmlSerialize, serde_to_xml_bytes, to_xml_bytes};
+use corexml_serde::{
+    XmlDeserialize, XmlSerialize, from_xml_bytes, serde_from_xml_bytes, serde_to_xml_bytes,
+    to_xml_bytes,
+};
 use http::StatusCode;
 use http::header::{CONTENT_LENGTH, CONTENT_TYPE};
 use serde::Serialize;
@@ -43,10 +47,14 @@ where
     type Rejection = ProblemXml;
 
     async fn from_request(req: Request, _state: &S) -> Result<Self, Self::Rejection> {
-        let (ct, opts, include_detailed) = validate_xml_request_headers(&req).map_err(|b| *b)?;
-        let val = read_xml_from_body::<T, _>(&ct, req.into_body(), &opts)
-            .await
-            .map_err(|err| map_http_err_to_problem(err, include_detailed))?;
+        let (ct, opts, include_detailed, expected_len) =
+            validate_xml_request_headers(&req).map_err(|b| *b)?;
+        let utf8 =
+            read_validated_xml_bytes(&ct, req.into_body(), expected_len, &opts, include_detailed)
+                .await
+                .map_err(|b| *b)?;
+        let val = from_xml_bytes::<T>(utf8.as_slice(), &opts.serde_options)
+            .map_err(|err| map_http_err_to_problem(HttpXmlError::from(err), include_detailed))?;
         Ok(Self(val))
     }
 }
@@ -76,10 +84,14 @@ where
     type Rejection = ProblemXml;
 
     async fn from_request(req: Request, _state: &S) -> Result<Self, Self::Rejection> {
-        let (ct, opts, include_detailed) = validate_xml_request_headers(&req).map_err(|b| *b)?;
-        let val = read_serde_xml_from_body::<T, _>(&ct, req.into_body(), &opts)
-            .await
-            .map_err(|err| map_http_err_to_problem(err, include_detailed))?;
+        let (ct, opts, include_detailed, expected_len) =
+            validate_xml_request_headers(&req).map_err(|b| *b)?;
+        let utf8 =
+            read_validated_xml_bytes(&ct, req.into_body(), expected_len, &opts, include_detailed)
+                .await
+                .map_err(|b| *b)?;
+        let val = serde_from_xml_bytes::<T>(utf8.as_slice(), &opts.serde_options)
+            .map_err(|err| map_http_err_to_problem(HttpXmlError::from(err), include_detailed))?;
         Ok(Self(val))
     }
 }
@@ -101,9 +113,37 @@ impl<T: Serialize> IntoResponse for SerdeXml<T> {
     }
 }
 
+async fn read_validated_xml_bytes(
+    ct: &str,
+    body: Body,
+    expected_len: Option<usize>,
+    opts: &HttpXmlOptions,
+    include_detailed: bool,
+) -> Result<ScrubbedBuf, Box<ProblemXml>> {
+    let parsed = parse_media_type(ct)
+        .map_err(|err| Box::new(map_http_err_to_problem(err, include_detailed)))?;
+    let raw = collect_bounded_body(body, opts.max_body_bytes)
+        .await
+        .map_err(|err| Box::new(map_http_err_to_problem(err, include_detailed)))?;
+    if expected_len.is_some_and(|exp| raw.len() != exp) {
+        return Err(Box::new(ProblemXml::new(
+            StatusCode::BAD_REQUEST,
+            "Invalid XML Payload",
+            "Request body length did not match declared Content-Length.",
+        )));
+    }
+    decode_http_xml_bytes(
+        raw.as_slice(),
+        parsed.charset.as_deref(),
+        opts.max_body_bytes,
+        opts.allow_legacy_single_byte_charsets,
+    )
+    .map_err(|err| Box::new(map_http_err_to_problem(err, include_detailed)))
+}
+
 fn validate_xml_request_headers(
     req: &Request,
-) -> Result<(String, HttpXmlOptions, bool), Box<ProblemXml>> {
+) -> Result<(String, HttpXmlOptions, bool, Option<usize>), Box<ProblemXml>> {
     let (opts, include_detailed) = req
         .extensions()
         .get::<CoreXmlConfig>()
@@ -127,20 +167,30 @@ fn validate_xml_request_headers(
             "Content-Type must be an XML media type.",
         )));
     }
-    if let Some(cl) = req
-        .headers()
-        .get(CONTENT_LENGTH)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.parse::<u64>().ok())
-        && cl > opts.max_body_bytes as u64
-    {
-        return Err(Box::new(ProblemXml::new(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "Payload Too Large",
-            "Content-Length exceeds configured XML body limit.",
-        )));
-    }
-    Ok((ct.to_owned(), opts, include_detailed))
+    let expected_len = if let Some(raw_cl) = req.headers().get(CONTENT_LENGTH) {
+        let Some(cl) = raw_cl
+            .to_str()
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+        else {
+            return Err(Box::new(ProblemXml::new(
+                StatusCode::BAD_REQUEST,
+                "Invalid Content-Length",
+                "Malformed Content-Length header.",
+            )));
+        };
+        if cl > opts.max_body_bytes as u64 {
+            return Err(Box::new(ProblemXml::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "Payload Too Large",
+                "Content-Length exceeds configured XML body limit.",
+            )));
+        }
+        usize::try_from(cl).ok()
+    } else {
+        None
+    };
+    Ok((ct.to_owned(), opts, include_detailed, expected_len))
 }
 
 fn map_http_err_to_problem(err: HttpXmlError, include_detailed: bool) -> ProblemXml {

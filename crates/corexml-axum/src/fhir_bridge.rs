@@ -229,22 +229,35 @@ impl FhirDirectoryBridge {
                 );
             }
         };
-        if let Some(cl) = req
-            .headers()
-            .get(CONTENT_LENGTH)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.parse::<u64>().ok())
-            && cl > self.options.max_body_bytes as u64
-        {
-            return emit_and_status(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                direction,
-                "CXML_FHIR_PAYLOAD_TOO_LARGE",
-                &endpoint_path,
-                started,
-                sink,
-            );
-        }
+        let expected_len = if let Some(cl_hdr) = req.headers().get(CONTENT_LENGTH) {
+            let Some(cl) = cl_hdr
+                .to_str()
+                .ok()
+                .and_then(|s| s.trim().parse::<u64>().ok())
+            else {
+                return emit_and_status(
+                    StatusCode::BAD_REQUEST,
+                    direction,
+                    "CXML_FHIR_INVALID_CONTENT_LENGTH",
+                    &endpoint_path,
+                    started,
+                    sink,
+                );
+            };
+            if cl > self.options.max_body_bytes as u64 {
+                return emit_and_status(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    direction,
+                    "CXML_FHIR_PAYLOAD_TOO_LARGE",
+                    &endpoint_path,
+                    started,
+                    sink,
+                );
+            }
+            usize::try_from(cl).ok()
+        } else {
+            None
+        };
         if let Some(accept_hdr) = req.headers().get(ACCEPT) {
             let Ok(accept_str) = accept_hdr.to_str() else {
                 return emit_and_status(
@@ -291,6 +304,16 @@ impl FhirDirectoryBridge {
                 );
             }
         };
+        if expected_len.is_some_and(|exp| raw.len() != exp) {
+            return emit_and_status(
+                StatusCode::BAD_REQUEST,
+                direction,
+                "CXML_FHIR_CONTENT_LENGTH_MISMATCH",
+                &endpoint_path,
+                started,
+                sink,
+            );
+        }
         let converted = if to_json {
             fhir_xml_to_json(raw.as_slice(), &self.options.transcode)
         } else {

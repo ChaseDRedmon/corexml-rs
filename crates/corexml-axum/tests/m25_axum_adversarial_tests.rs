@@ -4,7 +4,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::extract::Request;
 use axum::http::StatusCode;
-use axum::http::header::{ACCEPT, CONTENT_TYPE};
+use axum::http::header::{ACCEPT, CONTENT_LENGTH, CONTENT_TYPE};
 use axum::routing::post;
 use corexml_axum::{
     CoreXmlConfig, FhirBridgeOptions, FhirDirectoryBridge, PROBLEM_XML_MEDIA_TYPE, SerdeXml,
@@ -126,4 +126,57 @@ async fn fhir_bridge_rejects_dtd_unsupported_media_and_oversized_payloads() {
     };
     let Ok(resp) = app.oneshot(big_req).await;
     assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+#[tokio::test]
+async fn rejects_truncated_and_malformed_content_length_headers() {
+    let app = Router::new().route(
+        "/orders",
+        post(|SerdeXml(o): SerdeXml<OrderPayload>| async move { SerdeXml(o) }),
+    );
+
+    // 1. Valid-quota Content-Length (4096 <= default 16 MiB) with only 4 bytes received -> 400.
+    let Ok(truncated) = Request::builder()
+        .method("POST")
+        .uri("/orders")
+        .header(CONTENT_TYPE, "application/xml")
+        .header(CONTENT_LENGTH, "4096")
+        .body(Body::from("ABCD"))
+    else {
+        return;
+    };
+    let Ok(resp) = app.clone().oneshot(truncated).await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        resp.headers()
+            .get(CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some(PROBLEM_XML_MEDIA_TYPE)
+    );
+
+    // 2. Valid-quota Content-Length exceeding an otherwise well-formed 39-byte XML body -> 400.
+    let Ok(mismatch) = Request::builder()
+        .method("POST")
+        .uri("/orders")
+        .header(CONTENT_TYPE, "application/xml")
+        .header(CONTENT_LENGTH, "4096")
+        .body(Body::from("<OrderPayload><id>ok</id></OrderPayload>"))
+    else {
+        return;
+    };
+    let Ok(resp2) = app.clone().oneshot(mismatch).await;
+    assert_eq!(resp2.status(), StatusCode::BAD_REQUEST);
+
+    // 3. Non-numeric / malformed Content-Length header -> 400.
+    let Ok(malformed_cl) = Request::builder()
+        .method("POST")
+        .uri("/orders")
+        .header(CONTENT_TYPE, "application/xml")
+        .header(CONTENT_LENGTH, "not-a-number")
+        .body(Body::from("<OrderPayload><id>ok</id></OrderPayload>"))
+    else {
+        return;
+    };
+    let Ok(resp3) = app.oneshot(malformed_cl).await;
+    assert_eq!(resp3.status(), StatusCode::BAD_REQUEST);
 }

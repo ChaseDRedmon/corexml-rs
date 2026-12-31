@@ -65,7 +65,33 @@ serde = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
+bytes = { workspace = true }
 proptest = { workspace = true }
 
-[lints]
-workspace = true
+# Keep `src/lib.rs` at `#![forbid(unsafe_code)]`; set crate-level lint to `"deny"` so the
+# dedicated physical spare-capacity canary test (`tests/stale_tail_and_overread.rs`) can inspect
+# initialized allocator slabs without weakening any publishable crate.
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
+let_underscore_drop_guard = "deny"
+invalid_runtime_symbol_definitions = "deny"
+c_void_returns = "deny"
+aligned_fields_in_packed = "deny"
+
+[lints.cargo]
+unused_dependencies = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+dbg_macro = "deny"
+todo = "deny"
+disallowed_methods = "deny"
+disallowed_types = "deny"

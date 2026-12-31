@@ -117,7 +117,8 @@ pub async fn collect_bounded_body<B>(
 where
     B: Body + Unpin,
 {
-    if body.size_hint().lower() > max_bytes as u64 {
+    let declared_lower = body.size_hint().lower();
+    if declared_lower > max_bytes as u64 {
         return Err(HttpXmlError::new(
             HttpXmlFailureKind::LimitExceeded,
             "CXML_HTTP_LIMIT_BODY",
@@ -142,6 +143,12 @@ where
                 chunk.advance(n);
             }
         }
+    }
+    if (out.len() as u64) < declared_lower {
+        return Err(HttpXmlError::new(
+            HttpXmlFailureKind::TransportFailed,
+            "CXML_HTTP_TRUNCATED_BODY",
+        ));
     }
     Ok(out)
 }

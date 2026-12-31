@@ -1,10 +1,12 @@
 //! Streaming inbound `application/soap+xml` and `multipart/related` (MTOM/XOP) parser.
 
 use std::collections::HashSet;
+use std::ops::Deref;
 use std::pin::Pin;
 
 use aws_lc_rs::digest;
-use bytes::{Buf, BytesMut};
+use bytes::{Buf, Bytes, BytesMut};
+use corexml_core::ScrubbedBuf;
 use http_body::Body;
 use memchr::{memchr, memmem};
 use tokio::io::AsyncWriteExt;
@@ -75,7 +77,7 @@ where
     B::Data: Buf,
     B::Error: std::fmt::Display,
 {
-    let mut root_xml = BytesMut::new();
+    let mut root_xml = ScrubbedBuf::with_capacity(quotas.max_root_xml_bytes.min(16 * 1024));
     let mut total_bytes: u64 = 0;
 
     while let Some(frame_res) = poll_next_frame(&mut body).await {
@@ -111,8 +113,11 @@ where
         }
     }
 
+    let root_bytes = Bytes::copy_from_slice(root_xml.as_slice());
+    drop(root_xml);
+
     Ok(FramedSoapMessage {
-        root_xml: root_xml.freeze(),
+        root_xml: root_bytes,
         attachments: Vec::new(),
         content_type: content_type.to_owned(),
     })
@@ -307,6 +312,28 @@ enum DelimMatch {
     Closing(usize),
 }
 
+struct ScrubbedChunk(BytesMut);
+
+impl Deref for ScrubbedChunk {
+    type Target = [u8];
+
+    fn deref(&self) -> &Self::Target {
+        self.0.as_ref()
+    }
+}
+
+impl AsRef<[u8]> for ScrubbedChunk {
+    fn as_ref(&self) -> &[u8] {
+        self.0.as_ref()
+    }
+}
+
+impl Drop for ScrubbedChunk {
+    fn drop(&mut self) {
+        self.0.as_mut().zeroize();
+    }
+}
+
 struct MultipartParser<'s, S: AttachmentStore + ?Sized> {
     content_type: String,
     first_dash: Vec<u8>,
@@ -320,7 +347,7 @@ struct MultipartParser<'s, S: AttachmentStore + ?Sized> {
     total_bytes: u64,
     parts_seen: usize,
     seen_cids: HashSet<String>,
-    root_xml: Option<BytesMut>,
+    root_xml: Option<ScrubbedBuf>,
     attachments: Vec<AttachmentHandle>,
     active_attachment: Option<ActiveAttachment>,
     created_keys: Vec<String>,
@@ -329,9 +356,6 @@ struct MultipartParser<'s, S: AttachmentStore + ?Sized> {
 impl<S: AttachmentStore + ?Sized> Drop for MultipartParser<'_, S> {
     fn drop(&mut self) {
         self.buf.as_mut().zeroize();
-        if let Some(mut root) = self.root_xml.take() {
-            root.as_mut().zeroize();
-        }
     }
 }
 
@@ -373,6 +397,41 @@ impl<'s, S: AttachmentStore + ?Sized> MultipartParser<'s, S> {
         }
     }
 
+    fn scrub_advance(&mut self, n: usize) {
+        let count = n.min(self.buf.len());
+        if let Some(prefix) = self.buf.get_mut(..count) {
+            prefix.zeroize();
+        }
+        self.buf.advance(count);
+    }
+
+    fn scrub_split_to(&mut self, n: usize) -> ScrubbedChunk {
+        let count = n.min(self.buf.len());
+        ScrubbedChunk(self.buf.split_to(count))
+    }
+
+    fn scrub_extend_buf(&mut self, head: &[u8]) {
+        if head.is_empty() {
+            return;
+        }
+        let needed = self.buf.len().saturating_add(head.len());
+        if needed > self.buf.capacity() {
+            let new_cap = self
+                .buf
+                .capacity()
+                .saturating_mul(2)
+                .max(needed)
+                .max(FEED_SLICE_LEN);
+            let mut next = BytesMut::with_capacity(new_cap);
+            next.extend_from_slice(&self.buf);
+            next.extend_from_slice(head);
+            let mut old = std::mem::replace(&mut self.buf, next);
+            old.as_mut().zeroize();
+        } else {
+            self.buf.extend_from_slice(head);
+        }
+    }
+
     async fn run<B>(&mut self, mut body: B) -> Result<FramedSoapMessage, MtomError>
     where
         B: Body + Unpin,
@@ -396,7 +455,7 @@ impl<'s, S: AttachmentStore + ?Sized> MultipartParser<'s, S> {
                 let slice = chunk.chunk();
                 let take = slice.len().min(FEED_SLICE_LEN);
                 if let Some(head) = slice.get(..take) {
-                    self.buf.extend_from_slice(head);
+                    self.scrub_extend_buf(head);
                 }
                 chunk.advance(take);
                 self.drive(false).await?;
@@ -419,9 +478,11 @@ impl<'s, S: AttachmentStore + ?Sized> MultipartParser<'s, S> {
         let Some(root_xml) = self.root_xml.take() else {
             return Err(MtomError::MissingRootPart);
         };
+        let root_bytes = Bytes::copy_from_slice(root_xml.as_slice());
+        drop(root_xml);
 
         Ok(FramedSoapMessage {
-            root_xml: root_xml.freeze(),
+            root_xml: root_bytes,
             attachments: std::mem::take(&mut self.attachments),
             content_type: std::mem::take(&mut self.content_type),
         })
@@ -506,7 +567,7 @@ impl<'s, S: AttachmentStore + ?Sized> MultipartParser<'s, S> {
                         return Ok(false);
                     }
                     DelimMatch::NextPart(end) => {
-                        self.buf.advance(end);
+                        self.scrub_advance(end);
                         self.begin_next_part()?;
                         return Ok(true);
                     }
@@ -514,7 +575,7 @@ impl<'s, S: AttachmentStore + ?Sized> MultipartParser<'s, S> {
                         return Err(MtomError::MissingRootPart);
                     }
                     DelimMatch::FalseMatch => {
-                        self.buf.advance(1);
+                        self.scrub_advance(1);
                         self.state = ParseState::Preamble { at_start: false };
                         return Ok(true);
                     }
@@ -533,14 +594,14 @@ impl<'s, S: AttachmentStore + ?Sized> MultipartParser<'s, S> {
             let keep = self.delim.len().saturating_sub(1);
             let discard = self.buf.len().saturating_sub(keep);
             if discard > 0 {
-                self.buf.advance(discard);
+                self.scrub_advance(discard);
             }
             return Ok(false);
         };
 
         // Discard preamble bytes prior to the candidate delimiter immediately.
         if pos > 0 {
-            self.buf.advance(pos);
+            self.scrub_advance(pos);
         }
 
         match check_delimiter_suffix(&self.buf, self.delim.len(), eof, MAX_TRANSPORT_PADDING) {
@@ -553,14 +614,14 @@ impl<'s, S: AttachmentStore + ?Sized> MultipartParser<'s, S> {
                 Ok(false)
             }
             DelimMatch::NextPart(end) => {
-                self.buf.advance(end);
+                self.scrub_advance(end);
                 self.begin_next_part()?;
                 Ok(true)
             }
             DelimMatch::Closing(_) => Err(MtomError::MissingRootPart),
             DelimMatch::FalseMatch => {
                 // Safe because `\r`/`\n` cannot appear in boundary, so no overlap is possible.
-                self.buf.advance(self.delim.len());
+                self.scrub_advance(self.delim.len());
                 Ok(true)
             }
         }
@@ -618,7 +679,7 @@ impl<'s, S: AttachmentStore + ?Sized> MultipartParser<'s, S> {
             });
         }
 
-        let line_bytes = self.buf.split_to(nl_pos + 1);
+        let line_bytes = self.scrub_split_to(nl_pos + 1);
         let line_slice = line_bytes.get(..line_len).unwrap_or_default();
 
         if line_slice.is_empty() {
@@ -693,7 +754,9 @@ impl<'s, S: AttachmentStore + ?Sized> MultipartParser<'s, S> {
                     ));
                 }
             }
-            self.root_xml = Some(BytesMut::new());
+            self.root_xml = Some(ScrubbedBuf::with_capacity(
+                self.quotas.max_root_xml_bytes.min(16 * 1024),
+            ));
             self.state = ParseState::RootBody;
             return Ok(());
         }
@@ -738,14 +801,14 @@ impl<'s, S: AttachmentStore + ?Sized> MultipartParser<'s, S> {
             let keep = self.delim.len().saturating_sub(1);
             let flush_len = self.buf.len().saturating_sub(keep);
             if flush_len > 0 {
-                let data = self.buf.split_to(flush_len);
+                let data = self.scrub_split_to(flush_len);
                 self.emit_body_bytes(is_root, &data).await?;
             }
             return Ok(false);
         };
 
         if pos > 0 {
-            let data = self.buf.split_to(pos);
+            let data = self.scrub_split_to(pos);
             self.emit_body_bytes(is_root, &data).await?;
         }
 
@@ -759,20 +822,20 @@ impl<'s, S: AttachmentStore + ?Sized> MultipartParser<'s, S> {
                 Ok(false)
             }
             DelimMatch::NextPart(end) => {
-                self.buf.advance(end);
+                self.scrub_advance(end);
                 self.finalize_current_part(is_root).await?;
                 self.begin_next_part()?;
                 Ok(true)
             }
             DelimMatch::Closing(end) => {
-                self.buf.advance(end);
+                self.scrub_advance(end);
                 self.finalize_current_part(is_root).await?;
                 self.state = ParseState::Epilogue;
                 Ok(true)
             }
             DelimMatch::FalseMatch => {
                 // Safe because `\r`/`\n` cannot appear in boundary, so no overlap is possible.
-                let data = self.buf.split_to(self.delim.len());
+                let data = self.scrub_split_to(self.delim.len());
                 self.emit_body_bytes(is_root, &data).await?;
                 Ok(true)
             }
