@@ -4,8 +4,8 @@ use axum::body::Body;
 use axum::extract::{FromRequest, Request};
 use axum::response::{IntoResponse, Response};
 use corexml_http::{
-    HttpXmlError, HttpXmlFailureKind, HttpXmlOptions, encode_http_xml_bytes, is_xml_media_type,
-    read_serde_xml_from_body, read_xml_from_body,
+    HttpXmlError, HttpXmlFailureKind, HttpXmlOptions, ScrubbedBody, encode_http_xml_bytes,
+    is_xml_media_type, read_serde_xml_from_body, read_xml_from_body,
 };
 use corexml_serde::{XmlDeserialize, XmlSerialize, serde_to_xml_bytes, to_xml_bytes};
 use http::StatusCode;
@@ -20,6 +20,10 @@ use crate::problem::ProblemXml;
 pub struct CoreXmlConfig {
     /// HTTP XML decoding/encoding limits and serde options.
     pub options: HttpXmlOptions,
+    /// When `false` (default), `ProblemXml` rejections emit constant privacy-safe detail strings
+    /// mapped from [`HttpXmlFailureKind`]. When `true`, structured diagnostic codes are included
+    /// (still never echoing raw request payloads).
+    pub include_detailed_error_messages: bool,
 }
 
 /// Axum extractor & responder backed by `corexml-serde`'s zero-reflection [`XmlDeserialize`] /
@@ -39,10 +43,10 @@ where
     type Rejection = ProblemXml;
 
     async fn from_request(req: Request, _state: &S) -> Result<Self, Self::Rejection> {
-        let (ct, opts) = validate_xml_request_headers(&req).map_err(|b| *b)?;
+        let (ct, opts, include_detailed) = validate_xml_request_headers(&req).map_err(|b| *b)?;
         let val = read_xml_from_body::<T, _>(&ct, req.into_body(), &opts)
             .await
-            .map_err(map_http_err_to_problem)?;
+            .map_err(|err| map_http_err_to_problem(err, include_detailed))?;
         Ok(Self(val))
     }
 }
@@ -57,9 +61,9 @@ impl<T: XmlSerialize> IntoResponse for CoreXml<T> {
             Ok(bytes) => Response::builder()
                 .status(StatusCode::OK)
                 .header(CONTENT_TYPE, opts.content_type_header())
-                .body(Body::from(bytes.as_slice().to_vec()))
+                .body(Body::new(ScrubbedBody::new(bytes)))
                 .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response()),
-            Err(err) => map_http_err_to_problem(err).into_response(),
+            Err(err) => map_http_err_to_problem(err, false).into_response(),
         }
     }
 }
@@ -72,10 +76,10 @@ where
     type Rejection = ProblemXml;
 
     async fn from_request(req: Request, _state: &S) -> Result<Self, Self::Rejection> {
-        let (ct, opts) = validate_xml_request_headers(&req).map_err(|b| *b)?;
+        let (ct, opts, include_detailed) = validate_xml_request_headers(&req).map_err(|b| *b)?;
         let val = read_serde_xml_from_body::<T, _>(&ct, req.into_body(), &opts)
             .await
-            .map_err(map_http_err_to_problem)?;
+            .map_err(|err| map_http_err_to_problem(err, include_detailed))?;
         Ok(Self(val))
     }
 }
@@ -90,21 +94,21 @@ impl<T: Serialize> IntoResponse for SerdeXml<T> {
             Ok(bytes) => Response::builder()
                 .status(StatusCode::OK)
                 .header(CONTENT_TYPE, opts.content_type_header())
-                .body(Body::from(bytes.as_slice().to_vec()))
+                .body(Body::new(ScrubbedBody::new(bytes)))
                 .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response()),
-            Err(err) => map_http_err_to_problem(err).into_response(),
+            Err(err) => map_http_err_to_problem(err, false).into_response(),
         }
     }
 }
 
 fn validate_xml_request_headers(
     req: &Request,
-) -> Result<(String, HttpXmlOptions), Box<ProblemXml>> {
-    let opts = req
+) -> Result<(String, HttpXmlOptions, bool), Box<ProblemXml>> {
+    let (opts, include_detailed) = req
         .extensions()
         .get::<CoreXmlConfig>()
-        .map(|c| c.options.clone())
-        .unwrap_or_default();
+        .map(|c| (c.options.clone(), c.include_detailed_error_messages))
+        .unwrap_or_else(|| (HttpXmlOptions::default(), false));
     let Some(ct) = req
         .headers()
         .get(CONTENT_TYPE)
@@ -136,14 +140,40 @@ fn validate_xml_request_headers(
             "Content-Length exceeds configured XML body limit.",
         )));
     }
-    Ok((ct.to_owned(), opts))
+    Ok((ct.to_owned(), opts, include_detailed))
 }
 
-fn map_http_err_to_problem(err: HttpXmlError) -> ProblemXml {
+fn map_http_err_to_problem(err: HttpXmlError, include_detailed: bool) -> ProblemXml {
     let status = match err.kind {
         HttpXmlFailureKind::UnsupportedMediaType => StatusCode::UNSUPPORTED_MEDIA_TYPE,
         HttpXmlFailureKind::LimitExceeded => StatusCode::PAYLOAD_TOO_LARGE,
         _ => StatusCode::BAD_REQUEST,
     };
-    ProblemXml::new(status, "Invalid XML Payload", err.code)
+    let detail = if include_detailed {
+        err.to_string()
+    } else {
+        match err.kind {
+            HttpXmlFailureKind::InvalidMediaType | HttpXmlFailureKind::UnsupportedMediaType => {
+                "Unsupported or malformed XML media type.".to_owned()
+            }
+            HttpXmlFailureKind::LimitExceeded => {
+                "XML payload exceeds configured size or quota limit.".to_owned()
+            }
+            HttpXmlFailureKind::DtdProhibited => "XML DTD declarations are prohibited.".to_owned(),
+            HttpXmlFailureKind::InvalidEncoding => {
+                "XML payload failed character encoding validation.".to_owned()
+            }
+            HttpXmlFailureKind::InvalidMultipart
+            | HttpXmlFailureKind::MissingStartPart
+            | HttpXmlFailureKind::CycleDetected => {
+                "Multipart XML payload failed structural validation.".to_owned()
+            }
+            HttpXmlFailureKind::SerializationFailed
+            | HttpXmlFailureKind::TransportFailed
+            | HttpXmlFailureKind::UnexpectedStatus => {
+                "XML payload is malformed or failed validation.".to_owned()
+            }
+        }
+    };
+    ProblemXml::new(status, "Invalid XML Payload", detail)
 }

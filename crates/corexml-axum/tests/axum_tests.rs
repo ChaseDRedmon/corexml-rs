@@ -71,6 +71,7 @@ async fn serde_xml_extractor_roundtrip_utf16be_and_problem_xml_errors() {
             max_body_bytes: 32,
             ..HttpXmlOptions::default()
         },
+        ..CoreXmlConfig::default()
     });
     let resp = app.clone().oneshot(cfg_req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);

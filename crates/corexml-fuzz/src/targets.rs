@@ -641,6 +641,7 @@ pub fn fuzz_xmlenc_decrypt(bytes: &[u8]) {
         profile: XmlEncryptionProfile::aes256_gcm_rsa_oaep_sha256_v1(),
         limits,
         admission_gate: None,
+        audit_sink: None,
     };
     let _ = decrypt_xml_document(bounded, resolver, &inline_opts);
 
@@ -648,6 +649,7 @@ pub fn fuzz_xmlenc_decrypt(bytes: &[u8]) {
         profile: XmlEncryptionProfile::aes256_gcm_ecdh_es_hkdf_v1(),
         limits,
         admission_gate: None,
+        audit_sink: None,
     };
     let _ = decrypt_xml_document(bounded, resolver, &ecdh_opts);
 
@@ -655,6 +657,7 @@ pub fn fuzz_xmlenc_decrypt(bytes: &[u8]) {
         profile: XmlEncryptionProfile::detached_aes256_gcm_rsa_oaep_sha256_v1(),
         limits,
         admission_gate: None,
+        audit_sink: None,
     };
     let _ = decrypt_detached_binary(bounded, bounded, resolver, &det_opts);
 }

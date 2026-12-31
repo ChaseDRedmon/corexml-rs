@@ -20,6 +20,16 @@ use crate::protocol::validate_saml_id;
 
 const XMLDSIG_NS_URI: &str = "http://www.w3.org/2000/09/xmldsig#";
 const XMLENC_NS_URI: &str = "http://www.w3.org/2001/04/xmlenc#";
+const WSU_NS_URI: &str =
+    "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-utility-1.0.xsd";
+const XML_NS_URI: &str = "http://www.w3.org/XML/1998/namespace";
+
+fn is_security_id_attribute(namespace_uri: Option<&str>, local_name: &str) -> bool {
+    matches!(
+        (namespace_uri, local_name),
+        (None, "ID" | "Id") | (Some(WSU_NS_URI), "Id") | (Some(XML_NS_URI), "id")
+    )
+}
 
 /// Structural wire inspection metadata returned by [`inspect_wire_safety`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -142,8 +152,16 @@ pub fn inspect_wire_safety(
 
                 let mut elem_id: Option<String> = None;
                 for attr in &attributes {
-                    if attr.namespace_uri.is_none() && attr.local_name == "ID" {
-                        let val = attr.value.as_str();
+                    let is_saml_id = attr.namespace_uri.is_none() && attr.local_name == "ID";
+                    let is_sec_id =
+                        is_security_id_attribute(attr.namespace_uri.as_deref(), &attr.local_name);
+                    if is_sec_id {
+                        let raw_val = attr.value.as_str();
+                        let val = if attr.namespace_uri.as_deref() == Some(XML_NS_URI) {
+                            raw_val.trim()
+                        } else {
+                            raw_val
+                        };
                         if val.trim().is_empty() {
                             return Err(Saml2Error::new(
                                 Saml2FailureKind::InvalidInput,
@@ -163,7 +181,9 @@ pub fn inspect_wire_safety(
                                 "CXML_SAML2_DUPLICATE_ID",
                             ));
                         }
-                        elem_id = Some(val.to_owned());
+                        if is_saml_id {
+                            elem_id = Some(val.to_owned());
+                        }
                     }
                 }
 

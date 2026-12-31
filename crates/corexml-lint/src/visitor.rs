@@ -1,6 +1,7 @@
 //! `syn::visit::Visit` AST analyzer implementing all 34 `corexml-lint` consumer security policy
 //! rules with inline suppression (`// corexml-lint: allow(CXMLxxxx)`) and safe autofix spans.
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -8,7 +9,7 @@ use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{
     Attribute, Expr, ExprAssign, ExprCall, ExprLit, ExprMethodCall, ExprPath, ExprStruct,
-    FieldValue, ItemFn, ItemImpl, ItemMod, Lit, Member, UseTree,
+    FieldValue, ImplItemFn, ItemFn, ItemImpl, ItemMod, Lit, Local, Member, Pat, UseTree,
 };
 
 use crate::rules::{
@@ -44,6 +45,8 @@ pub fn audit_source(
             || file_path.contains("corexml-crypto\\src\\"),
         in_soap_crate: file_path.contains("corexml-soap/src/")
             || file_path.contains("corexml-soap\\src\\"),
+        in_saml2_crate: file_path.contains("corexml-saml2/src/")
+            || file_path.contains("corexml-saml2\\src\\"),
         in_epub_crate: file_path.contains("corexml-epub/src/")
             || file_path.contains("corexml-epub\\src\\"),
         in_dtd_or_pub_crate: file_path.contains("corexml-dtd-infoset/src/")
@@ -53,6 +56,9 @@ pub fn audit_source(
         in_localization_crate: file_path.contains("corexml-localization/src/")
             || file_path.contains("corexml-localization\\src\\"),
         in_default_impl: false,
+        in_scrubbing_wrapper: false,
+        scrubbed_locals: HashSet::new(),
+        crypto_result_locals: HashSet::new(),
         diagnostics: Vec::new(),
     };
     visitor.visit_file(&syntax);
@@ -137,10 +143,14 @@ struct AuditVisitor<'src> {
     in_core_crate: bool,
     in_crypto_crate: bool,
     in_soap_crate: bool,
+    in_saml2_crate: bool,
     in_epub_crate: bool,
     in_dtd_or_pub_crate: bool,
     in_localization_crate: bool,
     in_default_impl: bool,
+    in_scrubbing_wrapper: bool,
+    scrubbed_locals: HashSet<String>,
+    crypto_result_locals: HashSet<String>,
     diagnostics: Vec<LintDiagnostic>,
 }
 
@@ -766,7 +776,38 @@ impl<'ast> Visit<'ast> for AuditVisitor<'_> {
         if !self.options.include_tests && (is_cfg_test(&node.attrs) || is_test_attr(&node.attrs)) {
             return;
         }
+        let prev_scrubbed = std::mem::take(&mut self.scrubbed_locals);
+        let prev_crypto = std::mem::take(&mut self.crypto_result_locals);
         visit::visit_item_fn(self, node);
+        self.scrubbed_locals = prev_scrubbed;
+        self.crypto_result_locals = prev_crypto;
+    }
+
+    fn visit_impl_item_fn(&mut self, node: &'ast ImplItemFn) {
+        if !self.options.include_tests && (is_cfg_test(&node.attrs) || is_test_attr(&node.attrs)) {
+            return;
+        }
+        let prev_scrubbed = std::mem::take(&mut self.scrubbed_locals);
+        let prev_crypto = std::mem::take(&mut self.crypto_result_locals);
+        visit::visit_impl_item_fn(self, node);
+        self.scrubbed_locals = prev_scrubbed;
+        self.crypto_result_locals = prev_crypto;
+    }
+
+    fn visit_local(&mut self, node: &'ast Local) {
+        if let Some(ident) = extract_local_ident(&node.pat) {
+            if let Some(init) = &node.init {
+                let expr = peel_expr(&init.expr);
+                if is_crypto_result_expr(expr) {
+                    self.crypto_result_locals.insert(ident.clone());
+                } else if is_scrubbed_buf_expr(expr) || pat_has_scrubbed_type(&node.pat) {
+                    self.scrubbed_locals.insert(ident);
+                }
+            } else if pat_has_scrubbed_type(&node.pat) {
+                self.scrubbed_locals.insert(ident);
+            }
+        }
+        visit::visit_local(self, node);
     }
 
     fn visit_item_impl(&mut self, node: &'ast ItemImpl) {
@@ -783,6 +824,13 @@ impl<'ast> Visit<'ast> for AuditVisitor<'_> {
     }
 
     fn visit_expr_struct(&mut self, node: &'ast ExprStruct) {
+        let struct_name = node
+            .path
+            .segments
+            .last()
+            .map(|s| s.ident.to_string())
+            .unwrap_or_default();
+
         // Detect SOAP 1.1 with bsp11_compliance explicitly disabled in the same struct literal.
         if !self.in_soap_crate {
             let has_soap11 = node.fields.iter().any(|f| {
@@ -812,7 +860,75 @@ impl<'ast> Visit<'ast> for AuditVisitor<'_> {
                 }
             }
         }
-        visit::visit_expr_struct(self, node);
+
+        // Detect Stage-2 options structs using `..::default()` without explicit profile/replay_cache.
+        let is_stage2_opts = matches!(
+            struct_name.as_str(),
+            "Saml2VerificationOptions"
+                | "XuaSamlValidationOptions"
+                | "WsSecuritySoapValidationOptions"
+                | "SoapAttachmentValidationOptions"
+        );
+        let skip_rest_default = is_stage2_opts && node.rest.is_some();
+        if is_stage2_opts && !self.in_soap_crate && !self.in_saml2_crate && !self.in_default_impl {
+            let has_explicit_profile = node.fields.iter().any(|f| {
+                matches!(
+                    &f.member,
+                    Member::Named(id)
+                        if id == "signature_profile" || id == "profile" || id == "encryption_profile"
+                )
+            });
+            if node.rest.is_some() && !has_explicit_profile {
+                self.emit(
+                    "CXML9001",
+                    LintSeverity::Warning,
+                    node.path.span(),
+                    format!(
+                        "`{struct_name}` relies on default security profile instead of an explicit profile."
+                    ),
+                    "Set `signature_profile` / `profile` explicitly (e.g., `strict_classical_v1()` or post-quantum).",
+                    None,
+                );
+            }
+            if struct_name == "Saml2VerificationOptions" {
+                let has_replay = node
+                    .fields
+                    .iter()
+                    .any(|f| matches!(&f.member, Member::Named(id) if id == "replay_cache"));
+                if node.rest.is_some() && !has_replay {
+                    self.emit(
+                        "CXML8102",
+                        LintSeverity::Warning,
+                        node.path.span(),
+                        "`Saml2VerificationOptions` omits `replay_cache` (defaults to `None`).",
+                        "Provide a bounded or distributed replay cache (`replay_cache: Some(...)`) on SAML 2.0 validators.",
+                        None,
+                    );
+                }
+                for f in &node.fields {
+                    if let Member::Named(id) = &f.member
+                        && id == "replay_cache"
+                        && is_none_expr(&f.expr)
+                    {
+                        self.emit(
+                            "CXML8102",
+                            LintSeverity::Warning,
+                            id.span(),
+                            "SAML 2.0 replay protection disabled (`replay_cache: None`).",
+                            "Provide a bounded or distributed replay cache on SAML 2.0 validators.",
+                            None,
+                        );
+                    }
+                }
+            }
+        }
+
+        for f in &node.fields {
+            self.visit_field_value(f);
+        }
+        if !skip_rest_default && let Some(rest) = &node.rest {
+            self.visit_expr(rest);
+        }
     }
 
     fn visit_field_value(&mut self, node: &'ast FieldValue) {
@@ -832,10 +948,27 @@ impl<'ast> Visit<'ast> for AuditVisitor<'_> {
     }
 
     fn visit_expr_call(&mut self, node: &'ast ExprCall) {
+        let mut enters_scrub_wrapper = false;
         if let Expr::Path(ExprPath { path, .. }) = node.func.as_ref()
             && let Some(seg) = path.segments.last()
         {
             let name = seg.ident.to_string();
+            let prev_seg = path
+                .segments
+                .len()
+                .checked_sub(2)
+                .and_then(|idx| path.segments.get(idx))
+                .map(|s| s.ident.to_string());
+
+            if matches!(
+                (prev_seg.as_deref(), name.as_str()),
+                (Some("ScrubbedBuf"), "from_vec" | "from_vec_in" | "from")
+                    | (Some("ScrubbedString"), "from_string" | "from")
+                    | (Some("Zeroizing"), "new")
+            ) {
+                enters_scrub_wrapper = true;
+            }
+
             if SYNTHETIC_TEST_HELPERS.contains(&name.as_str()) {
                 self.emit(
                     "CXML8100",
@@ -857,13 +990,52 @@ impl<'ast> Visit<'ast> for AuditVisitor<'_> {
                     "Prefer strict SOAP 1.2 classical-strong (`RSA >= 3072`, `P-384+`) or post-quantum profiles.",
                     None,
                 );
+            } else if !self.in_soap_crate
+                && !self.in_saml2_crate
+                && !self.in_default_impl
+                && name == "default"
+                && let Some(ref ty) = prev_seg
+                && matches!(
+                    ty.as_str(),
+                    "Saml2VerificationOptions"
+                        | "XuaSamlValidationOptions"
+                        | "WsSecuritySoapValidationOptions"
+                        | "SoapAttachmentValidationOptions"
+                )
+            {
+                self.emit(
+                    "CXML9001",
+                    LintSeverity::Warning,
+                    seg.ident.span(),
+                    format!(
+                        "`{ty}::default()` relies on implicit Stage-2 security profile defaults."
+                    ),
+                    "Construct with an explicit `signature_profile` / `profile` (e.g., `strict_classical_v1()`).",
+                    None,
+                );
+                if ty == "Saml2VerificationOptions" {
+                    self.emit(
+                        "CXML8102",
+                        LintSeverity::Warning,
+                        seg.ident.span(),
+                        "`Saml2VerificationOptions::default()` omits replay protection (`replay_cache: None`).",
+                        "Provide a bounded or distributed replay cache on SAML 2.0 validators.",
+                        None,
+                    );
+                }
             }
         }
+        let prev_wrap = self.in_scrubbing_wrapper;
+        if enters_scrub_wrapper {
+            self.in_scrubbing_wrapper = true;
+        }
         visit::visit_expr_call(self, node);
+        self.in_scrubbing_wrapper = prev_wrap;
     }
 
     fn visit_expr_method_call(&mut self, node: &'ast ExprMethodCall) {
-        if !self.in_core_crate && node.method == "write_raw_xml" {
+        let method_name = node.method.to_string();
+        if !self.in_core_crate && method_name == "write_raw_xml" {
             let is_const_lit = node.args.first().is_some_and(|arg| {
                 matches!(
                     arg,
@@ -880,6 +1052,33 @@ impl<'ast> Visit<'ast> for AuditVisitor<'_> {
                     node.method.span(),
                     "Dynamic non-literal input passed to `write_raw_xml` (XML injection risk).",
                     "Use typed breakout-safe writer APIs (`write_start_element`, `write_text`, `write_attribute`) for untrusted data.",
+                    None,
+                );
+            }
+        }
+        if !self.in_scrubbing_wrapper
+            && !self.in_core_crate
+            && matches!(
+                method_name.as_str(),
+                "to_vec" | "to_owned" | "into_bytes" | "into_vec"
+            )
+        {
+            if is_crypto_plaintext_receiver(&node.receiver, &self.crypto_result_locals) {
+                self.emit(
+                    "CXML6010",
+                    LintSeverity::Warning,
+                    node.method.span(),
+                    "Materializing verified/decrypted XML plaintext into an unzeroed heap buffer.",
+                    "Borrow directly or wrap copied bytes in `ScrubbedBuf::from_vec(...)` / `Zeroizing::new(...)`.",
+                    None,
+                );
+            } else if is_scrubbed_buf_receiver(&node.receiver, &self.scrubbed_locals) {
+                self.emit(
+                    "CXML1015",
+                    LintSeverity::Info,
+                    node.method.span(),
+                    "Materializing an unzeroed copy from a scrubbed XML buffer.",
+                    "Borrow via `.as_slice()`/`.as_str()`, stream with `ScrubbedBody`, or wrap in `ScrubbedBuf`/`Zeroizing`.",
                     None,
                 );
             }
@@ -1108,5 +1307,165 @@ fn extract_u64(expr: &Expr) -> Option<u64> {
             }
         }
         _ => None,
+    }
+}
+
+fn extract_local_ident(pat: &Pat) -> Option<String> {
+    match pat {
+        Pat::Ident(pi) => Some(pi.ident.to_string()),
+        Pat::Type(pt) => extract_local_ident(&pt.pat),
+        _ => None,
+    }
+}
+
+fn pat_has_scrubbed_type(pat: &Pat) -> bool {
+    let Pat::Type(pt) = pat else {
+        return false;
+    };
+    if let syn::Type::Path(tp) = pt.ty.as_ref()
+        && let Some(seg) = tp.path.segments.last()
+    {
+        return matches!(
+            seg.ident.to_string().as_str(),
+            "ScrubbedBuf" | "ScrubbedString" | "PooledScrubbedBuf"
+        );
+    }
+    false
+}
+
+fn peel_expr(mut expr: &Expr) -> &Expr {
+    loop {
+        match expr {
+            Expr::Try(e) => expr = &e.expr,
+            Expr::Await(e) => expr = &e.base,
+            Expr::Reference(e) => expr = &e.expr,
+            Expr::Group(e) => expr = &e.expr,
+            Expr::Paren(e) => expr = &e.expr,
+            _ => return expr,
+        }
+    }
+}
+
+fn is_crypto_result_expr(expr: &Expr) -> bool {
+    match peel_expr(expr) {
+        Expr::Call(call) => {
+            if let Expr::Path(ExprPath { path, .. }) = call.func.as_ref()
+                && let Some(seg) = path.segments.last()
+            {
+                return matches!(
+                    seg.ident.to_string().as_str(),
+                    "verify_xml_signature"
+                        | "verify_document_signature"
+                        | "verify_xml_signature_with_resources"
+                        | "decrypt_xml_document"
+                        | "decrypt_xml_element"
+                        | "decrypt_detached_binary"
+                        | "decrypt_and_verify_assertion"
+                );
+            }
+            false
+        }
+        Expr::MethodCall(mc) => matches!(
+            mc.method.to_string().as_str(),
+            "primary_target_xml_utf8"
+                | "decrypted_xml_utf8"
+                | "verified_xml_utf8"
+                | "reconstructed_document_xml_utf8"
+        ),
+        _ => false,
+    }
+}
+
+fn is_scrubbed_buf_expr(expr: &Expr) -> bool {
+    match peel_expr(expr) {
+        Expr::Call(call) => {
+            if let Expr::Path(ExprPath { path, .. }) = call.func.as_ref() {
+                let last = path.segments.last().map(|s| s.ident.to_string());
+                let prev = path
+                    .segments
+                    .len()
+                    .checked_sub(2)
+                    .and_then(|idx| path.segments.get(idx))
+                    .map(|s| s.ident.to_string());
+                if matches!(
+                    prev.as_deref(),
+                    Some("ScrubbedBuf" | "ScrubbedString" | "ScrubbedBufPool")
+                ) {
+                    return true;
+                }
+                return matches!(
+                    last.as_deref(),
+                    Some(
+                        "to_xml_bytes"
+                            | "serde_to_xml_bytes"
+                            | "encode_http_xml_bytes"
+                            | "read_http_xml_body"
+                            | "canonicalize_utf8"
+                            | "canonicalize_element"
+                    )
+                );
+            }
+            false
+        }
+        Expr::MethodCall(mc) => matches!(
+            mc.method.to_string().as_str(),
+            "to_utf8_xml" | "checkout" | "take_owned"
+        ),
+        _ => false,
+    }
+}
+
+fn is_crypto_plaintext_receiver(expr: &Expr, crypto_locals: &HashSet<String>) -> bool {
+    match peel_expr(expr) {
+        Expr::Path(ExprPath { path, .. }) => path
+            .get_ident()
+            .is_some_and(|id| crypto_locals.contains(&id.to_string())),
+        Expr::Field(f) => {
+            if let Member::Named(id) = &f.member
+                && matches!(
+                    id.to_string().as_str(),
+                    "verified_target_xml_utf8"
+                        | "decrypted_xml_utf8"
+                        | "decrypted_bytes"
+                        | "plaintext"
+                )
+            {
+                return true;
+            }
+            is_crypto_plaintext_receiver(&f.base, crypto_locals)
+        }
+        Expr::MethodCall(mc) => {
+            let m = mc.method.to_string();
+            if matches!(
+                m.as_str(),
+                "primary_target_xml_utf8"
+                    | "decrypted_xml_utf8"
+                    | "verified_xml_utf8"
+                    | "reconstructed_document_xml_utf8"
+            ) {
+                return true;
+            }
+            if matches!(m.as_str(), "as_slice" | "as_bytes" | "as_str" | "unwrap") {
+                return is_crypto_plaintext_receiver(&mc.receiver, crypto_locals);
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+fn is_scrubbed_buf_receiver(expr: &Expr, scrubbed_locals: &HashSet<String>) -> bool {
+    match peel_expr(expr) {
+        Expr::Path(ExprPath { path, .. }) => path
+            .get_ident()
+            .is_some_and(|id| scrubbed_locals.contains(&id.to_string())),
+        Expr::MethodCall(mc) => {
+            let m = mc.method.to_string();
+            if matches!(m.as_str(), "as_slice" | "as_bytes" | "as_str") {
+                return is_scrubbed_buf_receiver(&mc.receiver, scrubbed_locals);
+            }
+            false
+        }
+        _ => false,
     }
 }

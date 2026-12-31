@@ -123,13 +123,10 @@ pub fn parse_soap_envelope(
     } else {
         0
     };
-    if let Some(ch) = xml.chars().find(|c| !is_valid_xml_10_char(*c)) {
+    if xml.chars().any(|c| !is_valid_xml_10_char(c)) {
         return Err(SoapFault::sender(
             None,
-            format!(
-                "SOAP envelope contains disallowed XML 1.0 character U+{:04X}",
-                ch as u32
-            ),
+            "SOAP envelope contains a disallowed XML 1.0 character",
         ));
     }
 
@@ -198,9 +195,9 @@ pub fn parse_soap_envelope(
                 if let Some(enc) = decl.encoding
                     && !enc.eq_ignore_ascii_case("utf-8")
                 {
-                    return Err(SoapFault::data_encoding_unknown(format!(
-                        "unsupported XML encoding '{enc}'; only UTF-8 is accepted"
-                    )));
+                    return Err(SoapFault::data_encoding_unknown(
+                        "unsupported XML encoding; only UTF-8 is accepted",
+                    ));
                 }
                 seen_decl = true;
             }
@@ -316,9 +313,7 @@ pub fn parse_soap_envelope(
                         } else {
                             return Err(SoapFault::sender(
                                 None,
-                                format!(
-                                    "unexpected element '{{{ns}}}{local}' inside SOAP Envelope"
-                                ),
+                                "unexpected element inside SOAP Envelope",
                             ));
                         }
                     }
@@ -326,7 +321,7 @@ pub fn parse_soap_envelope(
                         if ns.is_empty() {
                             return Err(SoapFault::sender(
                                 None,
-                                format!("SOAP header block '{local}' must be namespace-qualified"),
+                                "SOAP header block must be namespace-qualified",
                             ));
                         }
                         if header_blocks.len() >= config.quotas.max_header_blocks {
@@ -690,14 +685,14 @@ fn validate_root_envelope(ns: &str, local: &str) -> Result<(), SoapFault> {
         ));
     }
     if ns != SOAP_1_2_ENV_NS {
-        return Err(SoapFault::version_mismatch(format!(
-            "unsupported SOAP envelope namespace '{ns}'; expected '{SOAP_1_2_ENV_NS}'"
-        )));
+        return Err(SoapFault::version_mismatch(
+            "unsupported SOAP envelope namespace; SOAP 1.2 is required",
+        ));
     }
     if local != "Envelope" {
         return Err(SoapFault::sender(
             None,
-            format!("expected SOAP Envelope root element, got '{local}'"),
+            "expected SOAP Envelope root element",
         ));
     }
     Ok(())
@@ -723,10 +718,10 @@ fn parse_header_block_attrs(attrs: &[XmlAttribute]) -> Result<(bool, Option<Stri
             must_understand = match val {
                 "1" | "true" => true,
                 "0" | "false" => false,
-                other => {
+                _ => {
                     return Err(SoapFault::sender(
                         None,
-                        format!("invalid s:mustUnderstand value '{other}'"),
+                        "invalid s:mustUnderstand attribute value",
                     ));
                 }
             };

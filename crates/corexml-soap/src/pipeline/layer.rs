@@ -1062,9 +1062,7 @@ where
                 && !allowed.contains(authenticated.wsa().action.as_str())
             {
                 let action = authenticated.wsa().action.clone();
-                let fault = SoapFault::action_not_supported(format!(
-                    "{action} is not permitted on {req_path}"
-                ));
+                let fault = SoapFault::action_not_supported(action.clone());
                 warn!(action = %action, path = %req_path, "wsa:Action rejected for transaction path");
                 return Ok(fault.into_http_response());
             }

@@ -3,7 +3,7 @@
 This document maps all **156** diagnostic IDs from C# [`CoreXml.Analyzers`](https://github.com/ChaseDRedmon/CoreXml) into their Rust enforcement layer in `corexml-rs`:
 
 1. **`corexml-derive`** — Compile-time proc-macro diagnostics verified by `trybuild` (`CXMLG006`, `CXMLG007`, `CXMLG010`, `CXMLG011`).
-2. **`corexml-lint` (`cargo-corexml-audit`)** — 34 AST security policy rules (`CXML1001`–`CXML9009`) with safe `--fix` autofixes, `--format sarif`, `--min-severity`, and inline `// corexml-lint: allow(CXMLxxxx)` suppressions.
+2. **`corexml-lint` (`cargo-corexml-audit`)** — 36 AST security policy rules (`CXML1001`–`CXML9009`) with safe `--fix` autofixes, `--format sarif`, `--min-severity`, and inline `// corexml-lint: allow(CXMLxxxx)` suppressions.
 3. **Rust compiler / borrow checker / `Drop` / `clippy.toml` / `#[must_use]`** — Rules enforced unconditionally by Rust's type system and workspace lint gates (disposal, escaping views, zero-on-reuse, zero-`unsafe`, banned `Vec::clear`/`from_utf8_lossy`).
 4. **.NET / BCL-specific (N/A in Rust)** — Rules specific to `System.Xml` migration, Roslyn source-generator contexts, ASP.NET Core / CoreWCF middleware registration, or `ArrayPool<T>`.
 
@@ -40,7 +40,7 @@ let profile = WsSecuritySoapProfile { allow_soap11: true, ..WsSecuritySoapProfil
 | `CXMLG011` | **`corexml-derive`** (compile error) | Duplicate struct field wire names, duplicate singleton `text`/`any_element`/`any_attr`/`xmlns`, non-`Vec` catch-alls, invalid wildcard attrs. |
 | `CXMLG001`–`CXMLG005`, `CXMLG008`–`CXMLG009` | .NET Roslyn SourceGen N/A | Rust `#[derive(XmlSerialize, XmlDeserialize)]` does not use `XmlSerializerContext` partial classes or reflection fallback modes. |
 
-### 2. Core Options, Lifetime, Memory Safety & Quotas (`CXML1001`–`CXML1014`, 14 rules)
+### 2. Core Options, Lifetime, Memory Safety & Quotas (`CXML1001`–`CXML1015`, 15 rules)
 
 | Rule IDs | Enforcement in `corexml-rs` | Notes |
 | --- | --- | --- |
@@ -49,6 +49,7 @@ let profile = WsSecuritySoapProfile { allow_soap11: true, ..WsSecuritySoapProfil
 | `CXML1006` | **`corexml-lint`** (Warning, `--fix`) | Weakened strictness guards (`validate_names`, `prevent_breakouts`, `reject_processing_instructions`, `reject_duplicate_elements`, `reject_duplicate_ids`, `strict_xsi_nil`, `allow_non_finite*`). |
 | `CXML1013` | **`corexml-lint`** (Warning) | Excessive or `MAX` depth, document/body/output byte, element, row, or XPath step quotas. |
 | `CXML1014` | **`corexml-lint`** (Warning, `--fix`) | `zero_buffers_on_drop: false` opt-out. |
+| `CXML1015` | **`corexml-lint`** (Info) | Materializing an unzeroed copy (`.as_slice().to_vec()` / `.as_str().to_owned()`) out of `ScrubbedBuf` / `ScrubbedString`. |
 | `CXML1002`, `CXML1007`–`CXML1010` | **Rust type system / borrow checker** | Immutable `&Options`, deterministic `Drop` on `ScrubbedBuf`/`XmlDocument`, lifetime-checked `XmlElementView<'doc>`, `Utf8XmlWriter::finish(self)` consuming ownership, `#![forbid(unsafe_code)]`. |
 | `CXML1003`, `CXML1005`, `CXML1011`–`CXML1012` | .NET N/A | .NET `IAsyncEnumerable`, `System.Xml.Serialization` attributes, and NativeAOT converter factories. |
 
@@ -82,12 +83,13 @@ let profile = WsSecuritySoapProfile { allow_soap11: true, ..WsSecuritySoapProfil
 | `CXML5010`, `CXML5011`, `CXML5015` | **Rust type-state & `Drop`** | `corexml_soap::pipeline::AuthenticatedSoapRequest` enforces pre-dispatch security ordering at compile time (`pub(crate)` constructor); `Drop` wipes buffers. |
 | `CXML5002`–`CXML5007`, `CXML5016` | .NET CoreWCF N/A | CoreWCF `[OperationContract]` / `UseServiceModel()` integration. |
 
-### 6. XML Cryptography & Lifecycle Governance (`CXML6001`–`CXML6009`, `CXML9001`–`CXML9009`, 18 rules)
+### 6. XML Cryptography & Lifecycle Governance (`CXML6001`–`CXML6010`, `CXML9001`–`CXML9009`, 19 rules)
 
 | Rule IDs | Enforcement in `corexml-rs` | Notes |
 | --- | --- | --- |
 | `CXML6003` | **`corexml-lint`** (Warning, `--fix`) | Weakened reference selectors (`allow_detached_reference`, `allow_detached_cipher_reference`, `allow_whole_document_reference`). |
 | `CXML6004` | **`corexml-lint`** (Error) | Zero `XmlSecurityLimits` (`max_references: 0`, `max_certificates_in_key_info: 0`, etc.). |
+| `CXML6010` | **`corexml-lint`** (Warning) | Materializing verified/decrypted XML plaintext (`VerifiedXmlSelection`, `DecryptedXmlResult`) into an unzeroed `Vec<u8>`/`String` without `ScrubbedBuf`/`Zeroizing`. |
 | `CXML6001`–`CXML6002` | **Rust `Drop` & `VerifiedXmlSelection`** | Zeroized verified/decrypted buffers on drop; `VerifiedXmlSelection` exposes only the authenticated subtree bytes. |
 | `CXML9001` | **`corexml-lint`** (Warning) | Deprecated/legacy profile constructor calls (`soap11_bsp11_signed_v1`, `legacy_sha1_enveloped`, `legacy_cbc_v1`). |
 | `CXML9002` | **`corexml-lint`** (Warning) | Classical RSA key floor below 2048 bits (`minimum_rsa_key_size_bits`). |

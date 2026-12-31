@@ -1,10 +1,11 @@
 //! OASIS SAML 2.0 protocol, assertion, metadata, verification, and replay-cache models.
 
-use std::collections::HashMap;
 use std::fmt;
-use std::sync::Mutex;
+use std::sync::Arc;
 
-use corexml_crypto::{XmlAlgorithmSecurityTier, XmlSignatureAlgorithm, XmlSignatureProfile};
+use corexml_crypto::{
+    XmlAlgorithmSecurityTier, XmlSecurityAuditSink, XmlSignatureAlgorithm, XmlSignatureProfile,
+};
 
 use crate::error::{Saml2Error, Saml2FailureKind};
 use crate::limits::Saml2Limits;
@@ -381,6 +382,9 @@ pub struct Saml2TrustedEntity {
     pub acs_services: Vec<Saml2IndexedEndpoint>,
 }
 
+/// Default maximum SAML 2.0 assertion lifetime in seconds (`3600` = 1 hour).
+pub const DEFAULT_SAML2_MAX_ASSERTION_LIFETIME_SECS: i64 = 3_600;
+
 /// Verification policy for SAML 2.0 assertions and responses.
 pub struct Saml2VerificationOptions {
     /// XMLDSig verification profile (default `Saml2SignatureProfiles::strict_classical_v1()`).
@@ -389,6 +393,8 @@ pub struct Saml2VerificationOptions {
     pub evaluation_time_unix: i64,
     /// Allowed clock skew in seconds (default `120`).
     pub clock_skew_secs: i64,
+    /// Maximum allowed assertion validity window (`NotOnOrAfter - NotBefore`, default `3600`).
+    pub max_assertion_lifetime_secs: i64,
     /// Optional expected `Issuer`.
     pub expected_issuer: Option<String>,
     /// Optional expected `Audience`.
@@ -403,6 +409,8 @@ pub struct Saml2VerificationOptions {
     pub replay_cache: Option<Box<dyn Saml2ReplayCache>>,
     /// Bounded resource limits.
     pub limits: Saml2Limits,
+    /// Optional privacy-safe security audit sink receiving SAML 2.0 verification outcomes.
+    pub audit_sink: Option<Arc<dyn XmlSecurityAuditSink>>,
 }
 
 impl fmt::Debug for Saml2VerificationOptions {
@@ -411,7 +419,12 @@ impl fmt::Debug for Saml2VerificationOptions {
             .field("profile", &self.signature_profile.name)
             .field("evaluation_time_unix", &self.evaluation_time_unix)
             .field("clock_skew_secs", &self.clock_skew_secs)
+            .field(
+                "max_assertion_lifetime_secs",
+                &self.max_assertion_lifetime_secs,
+            )
             .field("has_replay_cache", &self.replay_cache.is_some())
+            .field("has_audit_sink", &self.audit_sink.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -422,6 +435,7 @@ impl Default for Saml2VerificationOptions {
             signature_profile: Saml2SignatureProfiles::strict_classical_v1(),
             evaluation_time_unix: 1_760_000_000,
             clock_skew_secs: 120,
+            max_assertion_lifetime_secs: DEFAULT_SAML2_MAX_ASSERTION_LIFETIME_SECS,
             expected_issuer: None,
             expected_audience: None,
             expected_recipient: None,
@@ -429,6 +443,7 @@ impl Default for Saml2VerificationOptions {
             require_success_status: true,
             replay_cache: None,
             limits: Saml2Limits::default(),
+            audit_sink: None,
         }
     }
 }
@@ -466,11 +481,24 @@ pub trait Saml2ReplayCache: fmt::Debug + Send + Sync {
     ) -> Result<(), Saml2Error>;
 }
 
-/// Thread-safe bounded in-memory [`Saml2ReplayCache`] reference implementation.
+/// Computes the domain-separated SHA-256 replay key for a SAML 2.0 `(issuer, id)` pair.
+#[must_use]
+pub fn saml2_replay_key_sha256(issuer: &str, id: &str) -> [u8; 32] {
+    corexml_crypto::compute_replay_key_sha256("saml2", &[issuer, id])
+}
+
+/// Computes the privacy-safe uppercase hex SHA-256 replay key fingerprint for a SAML 2.0
+/// `(issuer, id)` pair.
+#[must_use]
+pub fn saml2_replay_key_hash_hex(issuer: &str, id: &str) -> String {
+    corexml_crypto::compute_replay_key_hash_hex("saml2", &[issuer, id])
+}
+
+/// Thread-safe bounded in-memory [`Saml2ReplayCache`] delegating to
+/// [`corexml_crypto::BoundedXmlReplayCache`] (storing SHA-256 digests rather than raw IDs).
 #[derive(Debug)]
 pub struct InMemorySaml2ReplayCache {
-    max_entries: usize,
-    entries: Mutex<HashMap<String, i64>>,
+    inner: corexml_crypto::BoundedXmlReplayCache,
 }
 
 impl Default for InMemorySaml2ReplayCache {
@@ -484,9 +512,14 @@ impl InMemorySaml2ReplayCache {
     #[must_use]
     pub fn new(max_entries: usize) -> Self {
         Self {
-            max_entries: max_entries.max(1),
-            entries: Mutex::new(HashMap::new()),
+            inner: corexml_crypto::BoundedXmlReplayCache::new(max_entries),
         }
+    }
+
+    /// Returns a reference to the underlying [`corexml_crypto::BoundedXmlReplayCache`].
+    #[must_use]
+    pub const fn inner(&self) -> &corexml_crypto::BoundedXmlReplayCache {
+        &self.inner
     }
 }
 
@@ -497,26 +530,31 @@ impl Saml2ReplayCache for InMemorySaml2ReplayCache {
         expires_at_unix: i64,
         now_unix: i64,
     ) -> Result<(), Saml2Error> {
-        let mut map = self.entries.lock().map_err(|_| {
-            Saml2Error::new(
-                Saml2FailureKind::SecurityViolation,
-                "CXML_SAML2_REPLAY_LOCK",
-            )
-        })?;
-        map.retain(|_, &mut exp| exp > now_unix);
-        if map.contains_key(id) {
-            return Err(Saml2Error::new(
-                Saml2FailureKind::SecurityViolation,
+        let key = corexml_crypto::compute_replay_key_sha256("saml2", &[id]);
+        match corexml_crypto::XmlReplayCache::check_and_record(
+            &self.inner,
+            key,
+            expires_at_unix,
+            now_unix,
+        ) {
+            Ok(corexml_crypto::XmlReplayCheckOutcome::Accepted) => Ok(()),
+            Ok(corexml_crypto::XmlReplayCheckOutcome::Replayed) => Err(Saml2Error::new(
+                Saml2FailureKind::ReplayDetected,
                 "CXML_SAML2_REPLAY_DETECTED",
-            ));
+            )),
+            Err(err) => Err(Saml2Error::from(err)),
         }
-        if map.len() >= self.max_entries {
-            return Err(Saml2Error::new(
-                Saml2FailureKind::LimitExceeded,
-                "CXML_SAML2_REPLAY_CACHE_FULL",
-            ));
-        }
-        map.insert(id.to_owned(), expires_at_unix);
-        Ok(())
+    }
+}
+
+impl corexml_crypto::XmlReplayCache for InMemorySaml2ReplayCache {
+    fn check_and_record(
+        &self,
+        key_sha256: [u8; 32],
+        expires_at_unix: i64,
+        now_unix: i64,
+    ) -> Result<corexml_crypto::XmlReplayCheckOutcome, corexml_crypto::XmlSecurityError> {
+        self.inner
+            .check_and_record(key_sha256, expires_at_unix, now_unix)
     }
 }

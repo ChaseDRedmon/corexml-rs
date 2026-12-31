@@ -93,6 +93,7 @@ impl ReqwestXmlClientExt for Client {
         let encoded = encode_http_xml_bytes(utf8.as_slice(), options.output_charset)?;
         self.post(url)
             .header(CONTENT_TYPE, options.content_type_header())
+            // corexml-lint: allow(CXML1015) -- reqwest::Body requires an owned buffer without the reqwest stream feature
             .body(encoded.as_slice().to_vec())
             .send()
             .await
@@ -109,6 +110,7 @@ impl ReqwestXmlClientExt for Client {
         let encoded = encode_http_xml_bytes(utf8.as_slice(), options.output_charset)?;
         self.put(url)
             .header(CONTENT_TYPE, options.content_type_header())
+            // corexml-lint: allow(CXML1015) -- reqwest::Body requires an owned buffer without the reqwest stream feature
             .body(encoded.as_slice().to_vec())
             .send()
             .await
@@ -124,6 +126,7 @@ impl ReqwestXmlClientExt for Client {
         let (ct, body) = write_mtom_package(package, limits)?;
         self.post(url)
             .header(CONTENT_TYPE, ct)
+            // corexml-lint: allow(CXML1015) -- reqwest::Body requires an owned buffer without the reqwest stream feature
             .body(body.as_slice().to_vec())
             .send()
             .await

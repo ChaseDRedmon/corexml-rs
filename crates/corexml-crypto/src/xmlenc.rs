@@ -16,6 +16,7 @@ use corexml_core::{ScrubbedBuf, Utf8XmlReaderOptions, Utf8XmlWriter, Utf8XmlWrit
 use corexml_dom::{XmlDocument, XmlDocumentOptions, XmlElementView};
 use zeroize::Zeroizing;
 
+use crate::audit::XmlSecurityTelemetry;
 use crate::error::{XmlSecurityError, XmlSecurityFailureKind};
 use crate::keys::EcCurve;
 use crate::limits::XmlSecurityLimits;
@@ -104,6 +105,42 @@ pub fn encrypt_xml_element_by_id(
 /// Decrypts all inline `<xenc:EncryptedData>` nodes inside `utf8_xml`, validating algorithms,
 /// key size / EC curve floors, `max_encrypted_nodes`, Base64 quotas, and post-auth XML safety.
 pub fn decrypt_xml_document(
+    utf8_xml: &[u8],
+    resolver: &dyn XmlDecryptionKeyResolver,
+    options: &XmlDecryptionOptions,
+) -> Result<DecryptedXmlResult, XmlSecurityError> {
+    let sink = options.audit_sink.as_deref();
+    let started = XmlSecurityTelemetry::start_timer(sink.is_some());
+    let res = decrypt_xml_document_inner(utf8_xml, resolver, options);
+    match &res {
+        Ok(dec) => XmlSecurityTelemetry::record_success(
+            "xmlenc",
+            "decrypt",
+            Some(options.profile.name.as_str()),
+            Some(dec.content_algorithm().uri()),
+            Some(dec.security_tier()),
+            None,
+            None,
+            started,
+            sink,
+            None,
+        ),
+        Err(err) => XmlSecurityTelemetry::record_failure(
+            "xmlenc",
+            "decrypt",
+            "decrypt",
+            err.kind,
+            err.code,
+            Some(options.profile.name.as_str()),
+            started,
+            sink,
+            None,
+        ),
+    }
+    res
+}
+
+fn decrypt_xml_document_inner(
     utf8_xml: &[u8],
     resolver: &dyn XmlDecryptionKeyResolver,
     options: &XmlDecryptionOptions,
@@ -288,6 +325,44 @@ pub fn encrypt_detached_binary_with_type(
 ///
 /// Fails closed unless `options.profile.allow_detached_cipher_reference == true`.
 pub fn decrypt_detached_binary(
+    cipher_payload: &[u8],
+    encrypted_data_xml_utf8: &[u8],
+    resolver: &dyn XmlDecryptionKeyResolver,
+    options: &XmlDecryptionOptions,
+) -> Result<DetachedDecryptedBinaryResult, XmlSecurityError> {
+    let sink = options.audit_sink.as_deref();
+    let started = XmlSecurityTelemetry::start_timer(sink.is_some());
+    let res =
+        decrypt_detached_binary_inner(cipher_payload, encrypted_data_xml_utf8, resolver, options);
+    match &res {
+        Ok(dec) => XmlSecurityTelemetry::record_success(
+            "xmlenc",
+            "decrypt-detached",
+            Some(options.profile.name.as_str()),
+            Some(dec.content_algorithm().uri()),
+            Some(dec.security_tier()),
+            None,
+            None,
+            started,
+            sink,
+            None,
+        ),
+        Err(err) => XmlSecurityTelemetry::record_failure(
+            "xmlenc",
+            "decrypt-detached",
+            "decrypt",
+            err.kind,
+            err.code,
+            Some(options.profile.name.as_str()),
+            started,
+            sink,
+            None,
+        ),
+    }
+    res
+}
+
+fn decrypt_detached_binary_inner(
     cipher_payload: &[u8],
     encrypted_data_xml_utf8: &[u8],
     resolver: &dyn XmlDecryptionKeyResolver,

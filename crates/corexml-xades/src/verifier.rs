@@ -17,8 +17,8 @@ use corexml_c14n::{
 use corexml_core::{ScrubbedBuf, XmlProcessingFailureKind};
 use corexml_crypto::{
     DigestSink, ENVELOPED_SIGNATURE_URI, XmlDigestAlgorithm, XmlKeyInfo, XmlPublicKey,
-    XmlSecurityError, XmlSecurityFailureKind, XmlSignatureAlgorithm, XmlTrustPolicy,
-    c14n_algorithm_from_uri,
+    XmlSecurityError, XmlSecurityFailureKind, XmlSecurityTelemetry, XmlSignatureAlgorithm,
+    XmlTrustPolicy, c14n_algorithm_from_uri, sha256_hex_upper,
 };
 use corexml_dom::{XmlElementView, XmlIdAttributeRule};
 
@@ -48,13 +48,18 @@ pub fn verify_xades(
     trust_policy: &dyn XmlTrustPolicy,
     options: &XadesVerificationOptions,
 ) -> Result<XadesVerificationResult, XmlSecurityError> {
-    if options.expected_packaging == Some(XadesPackaging::Detached) {
-        return Err(XmlSecurityError::new(
+    let sink = options.audit_sink.as_deref();
+    let started = XmlSecurityTelemetry::start_timer(sink.is_some());
+    let res = if options.expected_packaging == Some(XadesPackaging::Detached) {
+        Err(XmlSecurityError::new(
             XmlSecurityFailureKind::InvalidInput,
             "CXML_XADES_USE_VERIFY_DETACHED",
-        ));
-    }
-    verify_core(signed_xml_utf8, &[], None, trust_policy, options)
+        ))
+    } else {
+        verify_core(signed_xml_utf8, &[], None, trust_policy, options)
+    };
+    emit_xades_telemetry(&res, started, options);
+    res
 }
 
 /// Verifies a detached XAdES signature against caller-supplied detached resource(s) offline.
@@ -64,16 +69,22 @@ pub fn verify_xades_detached(
     trust_policy: &dyn XmlTrustPolicy,
     options: &XadesVerificationOptions,
 ) -> Result<XadesVerificationResult, XmlSecurityError> {
-    if let Some(exp) = options.expected_packaging
-        && exp != XadesPackaging::Detached
-    {
-        return Err(XmlSecurityError::new(
-            XmlSecurityFailureKind::ProfileMismatch,
-            "CXML_XADES_PACKAGING_MISMATCH",
-        ));
-    }
-    validate_detached_resources(resources, &options.limits)?;
-    verify_core(detached_sig_xml, resources, None, trust_policy, options)
+    let sink = options.audit_sink.as_deref();
+    let started = XmlSecurityTelemetry::start_timer(sink.is_some());
+    let res = (|| {
+        if let Some(exp) = options.expected_packaging
+            && exp != XadesPackaging::Detached
+        {
+            return Err(XmlSecurityError::new(
+                XmlSecurityFailureKind::ProfileMismatch,
+                "CXML_XADES_PACKAGING_MISMATCH",
+            ));
+        }
+        validate_detached_resources(resources, &options.limits)?;
+        verify_core(detached_sig_xml, resources, None, trust_policy, options)
+    })();
+    emit_xades_telemetry(&res, started, options);
+    res
 }
 
 /// Verifies a detached binary XAdES signature offline using precomputed raw-octet reference
@@ -86,27 +97,70 @@ pub fn verify_xades_detached_binary_prehashed(
     trust_policy: &dyn XmlTrustPolicy,
     options: &XadesVerificationOptions,
 ) -> Result<XadesVerificationResult, XmlSecurityError> {
-    if let Some(exp) = options.expected_packaging
-        && exp != XadesPackaging::Detached
-    {
-        return Err(XmlSecurityError::new(
-            XmlSecurityFailureKind::ProfileMismatch,
-            "CXML_XADES_PACKAGING_MISMATCH",
-        ));
+    let sink = options.audit_sink.as_deref();
+    let started = XmlSecurityTelemetry::start_timer(sink.is_some());
+    let res = (|| {
+        if let Some(exp) = options.expected_packaging
+            && exp != XadesPackaging::Detached
+        {
+            return Err(XmlSecurityError::new(
+                XmlSecurityFailureKind::ProfileMismatch,
+                "CXML_XADES_PACKAGING_MISMATCH",
+            ));
+        }
+        if expected_uris.is_empty() || precomputed_digests.is_empty() {
+            return Err(XmlSecurityError::new(
+                XmlSecurityFailureKind::InvalidInput,
+                "CXML_XADES_MISSING_DETACHED",
+            ));
+        }
+        verify_core(
+            detached_sig_xml,
+            &[],
+            Some((expected_uris, precomputed_digests)),
+            trust_policy,
+            options,
+        )
+    })();
+    emit_xades_telemetry(&res, started, options);
+    res
+}
+
+fn emit_xades_telemetry(
+    result: &Result<XadesVerificationResult, XmlSecurityError>,
+    started: Option<std::time::Instant>,
+    options: &XadesVerificationOptions,
+) {
+    let sink = options.audit_sink.as_deref();
+    match result {
+        Ok(res) => {
+            let thumb = (!res.signer_certificate_der.is_empty())
+                .then(|| sha256_hex_upper(&res.signer_certificate_der));
+            XmlSecurityTelemetry::record_success(
+                "xades",
+                "verify",
+                None,
+                Some(res.signature_algorithm.uri()),
+                Some(res.security_tier),
+                thumb,
+                None,
+                started,
+                sink,
+                Some(options.evaluation_time_unix),
+            );
+        }
+        Err(err) => XmlSecurityTelemetry::record_failure(
+            "xades",
+            "verify",
+            "verify",
+            err.kind,
+            err.code,
+            None,
+            started,
+            sink,
+            Some(options.evaluation_time_unix),
+        ),
     }
-    if expected_uris.is_empty() || precomputed_digests.is_empty() {
-        return Err(XmlSecurityError::new(
-            XmlSecurityFailureKind::InvalidInput,
-            "CXML_XADES_MISSING_DETACHED",
-        ));
-    }
-    verify_core(
-        detached_sig_xml,
-        &[],
-        Some((expected_uris, precomputed_digests)),
-        trust_policy,
-        options,
-    )
 }
 
 /// Pre-inspects a detached binary XAdES signature to discover its referenced URIs, digest

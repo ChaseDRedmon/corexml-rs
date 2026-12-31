@@ -184,8 +184,28 @@ impl EncryptedSpillFile {
 
 impl Drop for EncryptedSpillFile {
     fn drop(&mut self) {
+        const MAX_WIPE_BYTES: u64 = 64 * 1024 * 1024;
         self.pending.zeroize();
         self.nonce_prefix.zeroize();
+        if let Ok(meta) = self.file.metadata() {
+            let to_wipe = meta.len().min(MAX_WIPE_BYTES);
+            if to_wipe > 0 && self.file.seek(SeekFrom::Start(0)).is_ok() {
+                let zeros = [0u8; SPILL_CHUNK_SIZE];
+                let mut remaining = to_wipe;
+                while remaining > 0 {
+                    let step = usize::try_from(remaining.min(SPILL_CHUNK_SIZE as u64))
+                        .unwrap_or(SPILL_CHUNK_SIZE);
+                    let Some(slice) = zeros.get(..step) else {
+                        break;
+                    };
+                    if self.file.write_all(slice).is_err() {
+                        break;
+                    }
+                    remaining = remaining.saturating_sub(step as u64);
+                }
+                let _ = self.file.flush();
+            }
+        }
         let _ = self.file.set_len(0);
         let _ = std::fs::remove_file(&self.path);
     }

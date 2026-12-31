@@ -7,11 +7,14 @@
 //! Raw SOAP bodies, SAML assertions, tokens, claims, keys, and clinical payloads are never logged.
 
 use std::fmt;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use aws_lc_rs::digest::{SHA256, digest};
-use corexml_crypto::XmlAlgorithmSecurityTier;
+use corexml_crypto::{
+    COREXML_SECURITY_TELEMETRY_TARGET, XmlAlgorithmSecurityTier, XmlSecurityAuditEvent,
+    XmlSecurityAuditSink, XmlSecurityFailureKind,
+};
 use tracing::{info, warn};
 
 use crate::error::SoapSecurityFailureKind;
@@ -58,25 +61,31 @@ pub trait SoapSecurityAuditSink: fmt::Debug + Send + Sync {
     fn record(&self, event: &SoapSecurityAuditEvent);
 }
 
-/// Audit sink forwarding low-cardinality non-PHI fields to `tracing`.
+/// Audit sink forwarding low-cardinality non-PHI fields to `tracing` on target
+/// [`corexml_crypto::COREXML_SECURITY_TELEMETRY_TARGET`].
 #[derive(Debug, Clone, Copy, Default)]
 pub struct TracingAuditSink;
 
 impl SoapSecurityAuditSink for TracingAuditSink {
     fn record(&self, event: &SoapSecurityAuditEvent) {
         if event.succeeded {
-            info!(
-                component = event.component,
-                operation = event.operation,
-                outcome = "succeeded",
-                stage = event.stage,
-                endpoint_path = event.endpoint_path.as_deref().unwrap_or(""),
-                algorithm_uri = event.algorithm_uri.unwrap_or(""),
-                elapsed_micros = event.elapsed_micros,
-                "corexml_soap_security_audit"
-            );
-        } else {
+            if tracing::enabled!(target: COREXML_SECURITY_TELEMETRY_TARGET, tracing::Level::INFO) {
+                info!(
+                    target: COREXML_SECURITY_TELEMETRY_TARGET,
+                    component = event.component,
+                    operation = event.operation,
+                    outcome = "succeeded",
+                    stage = event.stage,
+                    endpoint_path = event.endpoint_path.as_deref().unwrap_or(""),
+                    algorithm_uri = event.algorithm_uri.unwrap_or(""),
+                    elapsed_micros = event.elapsed_micros,
+                    "corexml_soap_security_audit"
+                );
+            }
+        } else if tracing::enabled!(target: COREXML_SECURITY_TELEMETRY_TARGET, tracing::Level::WARN)
+        {
             warn!(
+                target: COREXML_SECURITY_TELEMETRY_TARGET,
                 component = event.component,
                 operation = event.operation,
                 outcome = "failed",
@@ -87,6 +96,68 @@ impl SoapSecurityAuditSink for TracingAuditSink {
                 "corexml_soap_security_audit"
             );
         }
+    }
+}
+
+impl SoapSecurityAuditEvent {
+    /// Converts this SOAP security audit event into the unified
+    /// [`corexml_crypto::XmlSecurityAuditEvent`] schema.
+    #[must_use]
+    pub fn to_xml_security_audit_event(&self) -> XmlSecurityAuditEvent {
+        let mapped_kind = self.failure_kind.map(|k| match k {
+            SoapSecurityFailureKind::ReplayDetected
+            | SoapSecurityFailureKind::TimestampInvalid
+            | SoapSecurityFailureKind::SecurityViolation => {
+                XmlSecurityFailureKind::AuthenticationFailed
+            }
+            SoapSecurityFailureKind::LimitExceeded => XmlSecurityFailureKind::LimitExceeded,
+            SoapSecurityFailureKind::UnsupportedAlgorithm => {
+                XmlSecurityFailureKind::UnsupportedAlgorithm
+            }
+            SoapSecurityFailureKind::Soap11Unsupported
+            | SoapSecurityFailureKind::MustUnderstandNotUnderstood
+            | SoapSecurityFailureKind::Bsp11Violation
+            | SoapSecurityFailureKind::UnsupportedMediaType => {
+                XmlSecurityFailureKind::ProfileMismatch
+            }
+            SoapSecurityFailureKind::InvalidMessage | SoapSecurityFailureKind::DtdProhibited => {
+                XmlSecurityFailureKind::InvalidInput
+            }
+        });
+        XmlSecurityAuditEvent {
+            component: self.component,
+            operation: self.operation,
+            succeeded: self.succeeded,
+            stage: self.stage,
+            failure_kind: mapped_kind,
+            failure_code: self.failure_code,
+            profile_name: None,
+            algorithm_uri: self.algorithm_uri,
+            security_tier: self.security_tier,
+            signer_thumbprint_sha256: self.signer_thumbprint_sha256.clone(),
+            replay_key_hash_sha256: self.replay_key_hash_sha256.clone(),
+            trace_id: self.trace_id.clone(),
+            elapsed_micros: self.elapsed_micros,
+            timestamp_unix: self.timestamp_unix,
+        }
+    }
+}
+
+impl From<&SoapSecurityAuditEvent> for XmlSecurityAuditEvent {
+    fn from(value: &SoapSecurityAuditEvent) -> Self {
+        value.to_xml_security_audit_event()
+    }
+}
+
+/// Adapter forwarding [`SoapSecurityAuditEvent`] records into a unified
+/// [`corexml_crypto::XmlSecurityAuditSink`].
+#[derive(Debug, Clone)]
+pub struct XmlSecurityAuditSinkAdapter(pub Arc<dyn XmlSecurityAuditSink>);
+
+impl SoapSecurityAuditSink for XmlSecurityAuditSinkAdapter {
+    fn record(&self, event: &SoapSecurityAuditEvent) {
+        let unified = event.to_xml_security_audit_event();
+        self.0.record(&unified);
     }
 }
 

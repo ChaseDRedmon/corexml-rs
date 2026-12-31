@@ -18,7 +18,7 @@ use corexml_crypto::{
     XmlKeyInfo, XmlKeyInfoMatchMode, XmlKeyInfoMatcher, XmlPublicKey, XmlSignatureProfile,
     XmlTrustPolicy, verify_xml_signature,
 };
-use corexml_dom::{XmlDocument, XmlDocumentOptions};
+use corexml_dom::{XmlDocument, XmlDocumentOptions, XmlIdAttributeRule};
 use corexml_saml2::{Saml2Assertion, Saml2Limits, parse_assertion};
 
 use crate::audit::{SoapSecurityAuditEvent, SoapSecurityAuditSink, emit_audit, sha256_hex_upper};
@@ -284,6 +284,42 @@ impl XuaSamlAssertionValidator {
                 "CXML_XUA_INVALID_LIFETIME_BOUNDS",
             ));
         }
+
+        // 0. Pre-scan document-wide cross-attribute ID uniqueness (ID, Id, wsu:Id, xml:id)
+        //    and max_ids_in_document bounds before signature verification (anti-XSW).
+        let pre_reader_opts = Utf8XmlReaderOptions {
+            max_depth: options.limits.max_depth,
+            max_document_bytes: options.limits.max_xml_bytes,
+            max_attributes_per_element: options.limits.max_attributes_per_element,
+            max_namespace_declarations: options.limits.max_namespace_bindings,
+            ..Utf8XmlReaderOptions::default()
+        };
+        let pre_doc = XmlDocument::parse(
+            assertion_xml_utf8,
+            XmlDocumentOptions {
+                reader_options: pre_reader_opts,
+                ..XmlDocumentOptions::default()
+            },
+        )
+        .map_err(|err| map_dom_err(err.kind))?;
+        let _ = pre_doc
+            .validate_unique_ids(
+                XmlIdAttributeRule::ALL_SECURITY_ID_RULES,
+                options.limits.max_ids_in_document,
+            )
+            .map_err(|err| match err.kind {
+                corexml_core::XmlProcessingFailureKind::DuplicateAttribute => {
+                    SoapSecurityError::new(
+                        SoapSecurityFailureKind::SecurityViolation,
+                        "CXML_XUA_DUPLICATE_ID",
+                    )
+                }
+                corexml_core::XmlProcessingFailureKind::MaxSizeExceeded => SoapSecurityError::new(
+                    SoapSecurityFailureKind::LimitExceeded,
+                    "CXML_XUA_LIMIT_IDS",
+                ),
+                _ => map_dom_err(err.kind),
+            })?;
 
         // 1. Verify enveloped XMLDSig signature and parse strictly from verified target bytes (anti-XSW).
         let verified_sig = verify_xml_signature(

@@ -41,6 +41,7 @@ async fn rejects_streaming_oversize_body_without_content_length_and_malformed_xm
             max_body_bytes: 64,
             ..HttpXmlOptions::default()
         },
+        ..CoreXmlConfig::default()
     });
     let Ok(resp) = app.clone().oneshot(req).await;
     assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);

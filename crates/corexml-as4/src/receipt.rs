@@ -7,8 +7,8 @@ use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use corexml_c14n::XmlCanonicalizationAlgorithm;
 use corexml_core::ScrubbedBuf;
 use corexml_crypto::{
-    XmlDigestAlgorithm, XmlDigestSigner, XmlSignatureProfile, XmlTrustPolicy, sign_enveloped_xml,
-    verify_xml_signature,
+    XmlDigestAlgorithm, XmlDigestSigner, XmlSecurityAuditSink, XmlSecurityTelemetry,
+    XmlSignatureProfile, XmlTrustPolicy, sign_enveloped_xml, verify_xml_signature,
 };
 
 use crate::constants::{EBMS3_NS, SOAP12_NS, WSSE_NS, WSU_NS, XMLDSIG_NS};
@@ -21,9 +21,9 @@ use crate::models::{
     EbMs3Receipt, EbMs3SignalMessage,
 };
 use crate::processor::{
-    build_wssec_soap_envelope, ct_eq_bytes, decode_b64_compact, optional_single_direct_child,
-    parse_soap_dom, sign_wssec_as4_envelope, single_direct_child, validate_wsu_timestamp_elem,
-    verify_wssec_as4_signature,
+    VerifiedWsSecAs4Meta, build_wssec_soap_envelope, ct_eq_bytes, decode_b64_compact,
+    map_as4_failure_kind, optional_single_direct_child, parse_soap_dom, sign_wssec_as4_envelope,
+    single_direct_child, validate_wsu_timestamp_elem, verify_wssec_as4_signature,
 };
 
 /// Verified NRR receipt outcome returned by [`As4ReceiptSignatureHelper::verify_nrr_receipt`].
@@ -138,6 +138,79 @@ impl As4ReceiptSignatureHelper {
         trust_policy_opt: Option<&dyn XmlTrustPolicy>,
         now_unix: i64,
     ) -> Result<ValidatedAs4Receipt, As4Error> {
+        Self::verify_nrr_receipt_with_audit(
+            receipt_soap_xml,
+            expected_orig_message_id,
+            expected_references,
+            pmode,
+            trust_policy_opt,
+            now_unix,
+            None,
+        )
+    }
+
+    /// Verifies an AS4 NRR receipt SOAP 1.2 envelope and emits privacy-safe structured telemetry
+    /// to `audit_sink` (and `tracing` when enabled).
+    #[allow(clippy::too_many_arguments)]
+    pub fn verify_nrr_receipt_with_audit(
+        receipt_soap_xml: &[u8],
+        expected_orig_message_id: &str,
+        expected_references: &[EbMs3NonRepudiationReference],
+        pmode: &As4PMode,
+        trust_policy_opt: Option<&dyn XmlTrustPolicy>,
+        now_unix: i64,
+        audit_sink: Option<&dyn XmlSecurityAuditSink>,
+    ) -> Result<ValidatedAs4Receipt, As4Error> {
+        let started = XmlSecurityTelemetry::start_timer(audit_sink.is_some());
+        let res = Self::verify_nrr_receipt_inner(
+            receipt_soap_xml,
+            expected_orig_message_id,
+            expected_references,
+            pmode,
+            trust_policy_opt,
+            now_unix,
+        );
+        match res {
+            Ok((validated, sig_meta)) => {
+                XmlSecurityTelemetry::record_success(
+                    "as4",
+                    "verify-receipt",
+                    Some(pmode.signature_profile.name),
+                    sig_meta.as_ref().map(|m| m.sig_alg.uri()),
+                    sig_meta.as_ref().map(|m| m.sig_alg.security_tier()),
+                    sig_meta.and_then(|m| m.signer_thumbprint_sha256),
+                    None,
+                    started,
+                    audit_sink,
+                    Some(now_unix),
+                );
+                Ok(validated)
+            }
+            Err(err) => {
+                XmlSecurityTelemetry::record_failure(
+                    "as4",
+                    "verify-receipt",
+                    "verify",
+                    map_as4_failure_kind(err.kind),
+                    err.code,
+                    Some(pmode.signature_profile.name),
+                    started,
+                    audit_sink,
+                    Some(now_unix),
+                );
+                Err(err)
+            }
+        }
+    }
+
+    fn verify_nrr_receipt_inner(
+        receipt_soap_xml: &[u8],
+        expected_orig_message_id: &str,
+        expected_references: &[EbMs3NonRepudiationReference],
+        pmode: &As4PMode,
+        trust_policy_opt: Option<&dyn XmlTrustPolicy>,
+        now_unix: i64,
+    ) -> Result<(ValidatedAs4Receipt, Option<VerifiedWsSecAs4Meta>), As4Error> {
         pmode.validate()?;
         if expected_references.is_empty() {
             return Err(As4Error::new(
@@ -189,24 +262,24 @@ impl As4ReceiptSignatureHelper {
             validate_wsu_timestamp_elem(ts_el, now_unix, pmode)?;
         }
 
-        let (messaging, sig_refs, was_signed) = if let Some(sig_el) = sig_el_opt {
+        let (messaging, sig_refs, was_signed, sig_meta) = if let Some(sig_el) = sig_el_opt {
             let Some(trust) = trust_policy_opt else {
                 return Err(As4Error::new(
                     As4FailureKind::SecurityViolation,
                     "CXML_AS4_MISSING_TRUST_POLICY",
                 ));
             };
-            let (v_msg_bytes, _v_body_bytes, v_ts_opt, verified_refs) =
+            let (v_msg_bytes, _v_body_bytes, v_ts_opt, verified_refs, sig_meta) =
                 verify_wssec_as4_signature(sig_el, msg_el, body_el, ts_el_opt, &[], pmode, trust)?;
             if let Some(ts_bytes) = v_ts_opt {
                 let ts_doc = parse_soap_dom(ts_bytes.as_slice(), &pmode.limits)?;
                 validate_wsu_timestamp_elem(ts_doc.root(), now_unix, pmode)?;
             }
             let verified_msg = parse_ebms3_messaging_xml(v_msg_bytes.as_slice(), &pmode.limits)?;
-            (verified_msg, verified_refs, true)
+            (verified_msg, verified_refs, true, Some(sig_meta))
         } else {
             let parsed = parse_ebms3_soap_envelope(receipt_soap_xml, &pmode.limits)?;
-            (parsed, Vec::new(), false)
+            (parsed, Vec::new(), false, None)
         };
 
         let sm = messaging.signal_message.ok_or_else(|| {
@@ -248,11 +321,14 @@ impl As4ReceiptSignatureHelper {
             }
         }
 
-        Ok(ValidatedAs4Receipt {
-            signal_message: sm,
-            receipt_signature_references: sig_refs,
-            was_signed,
-        })
+        Ok((
+            ValidatedAs4Receipt {
+                signal_message: sm,
+                receipt_signature_references: sig_refs,
+                was_signed,
+            },
+            sig_meta,
+        ))
     }
 }
 

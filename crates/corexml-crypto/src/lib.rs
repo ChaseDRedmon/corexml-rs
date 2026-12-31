@@ -5,6 +5,7 @@
 
 pub mod admission;
 pub mod algorithms;
+pub mod audit;
 pub mod crl;
 pub mod detached;
 pub mod dsig;
@@ -15,6 +16,7 @@ pub mod lau;
 pub mod limits;
 pub mod pqc;
 pub mod profile;
+pub mod replay;
 pub mod x509_trust;
 pub mod xmlenc;
 pub mod xmlenc_profile;
@@ -25,9 +27,13 @@ pub use algorithms::{
     DigestSink, ENVELOPED_SIGNATURE_URI, XPATH_FILTER2_URI, XmlDigestAlgorithm,
     XmlSignatureAlgorithm, XmlTransformAlgorithm, c14n_algorithm_from_uri, ecdsa_der_to_raw_rs,
 };
+pub use audit::{
+    COREXML_SECURITY_TELEMETRY_TARGET, CollectingXmlSecurityAuditSink, XmlSecurityAuditEvent,
+    XmlSecurityAuditSink, XmlSecurityTelemetry,
+};
 pub use crl::{
-    DEFAULT_MAX_CRL_DER_BYTES, OfflineCrlValidationOptions, ParsedOfflineCrl,
-    X509OfflineCrlValidator,
+    DEFAULT_MAX_CRL_DER_BYTES, OfflineCrlValidationOptions, OwnedParsedOfflineCrl,
+    ParsedOfflineCrl, X509OfflineCrlValidator,
 };
 pub use detached::{
     DetachedResourceResolver, DirectoryJailedDetachedResourceResolver,
@@ -38,7 +44,8 @@ pub use dsig::{
     DetachedVerificationOptions, VerifiedReference, VerifiedXmlSelection, XPathFilter2SignClause,
     sign_detached_resources, sign_detached_xml, sign_enveloped_xml, sign_enveloped_xml_async,
     sign_enveloping_xml, sign_multi_reference_enveloped_xml, sign_xpath_filter2_xml,
-    verify_document_signature, verify_xml_signature, verify_xml_signature_with_resources,
+    verify_document_signature, verify_xml_signature, verify_xml_signature_with_audit,
+    verify_xml_signature_with_resources, verify_xml_signature_with_resources_and_audit,
 };
 pub use error::{XmlSecurityError, XmlSecurityFailureKind};
 pub use key_info::{XmlKeyInfoMatchMode, XmlKeyInfoMatcher, XmlParsedKeyInfo};
@@ -55,6 +62,11 @@ pub use pqc::{
     derive_ml_kem_kek, ml_kem_encapsulate, pq_backend_supported, verify_ml_dsa,
 };
 pub use profile::XmlSignatureProfile;
+pub use replay::{
+    BoundedXmlReplayCache, ReplayBoxFuture, XmlAsyncReplayCache, XmlReplayCache,
+    XmlReplayCheckOutcome, compute_replay_key_hash_hex, compute_replay_key_sha256,
+    sha256_hex_upper,
+};
 pub use x509_trust::{
     ValidatedX509Chain, X509ChainTrustPolicy, X509ChainTrustPolicyOptions, X509RevocationPolicy,
     X509RevocationScope,

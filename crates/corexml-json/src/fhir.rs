@@ -1,8 +1,11 @@
-//! Bounded, schema-driven FHIR R4 Directory XML↔JSON transcoder ported from `CoreXml.Json`.
+//! Bounded, schema-driven FHIR R4 XML↔JSON transcoder ported from `CoreXml.Json`.
 //!
-//! Supports `Bundle`, `Organization`, `Endpoint`, `Location`, `OrganizationAffiliation`,
-//! `OperationOutcome`, and `Parameters` (including nested `contained`, `entry.resource`,
-//! `entry.response.outcome`, `Extension`, XHTML `Narrative`, and primitive `_field` extensions).
+//! Supports 12 standard HL7 FHIR R4 resources — Directory/Core (`Bundle`, `Organization`,
+//! `Endpoint`, `Location`, `OrganizationAffiliation`, `OperationOutcome`, `Parameters`) and
+//! Clinical/Metadata (`Patient`, `Observation`, `MedicationRequest`, `DiagnosticReport`,
+//! `CapabilityStatement`) — including nested `contained`, `entry.resource`,
+//! `entry.response.outcome`, `Extension`, XHTML `Narrative`, lossless decimal scale, and
+//! primitive `_field` extensions.
 
 use std::collections::HashMap;
 
@@ -59,6 +62,36 @@ enum FhirKind {
     OrganizationContact,
     HumanName,
     Period,
+    Patient,
+    PatientContact,
+    PatientCommunication,
+    PatientLink,
+    Observation,
+    ObservationReferenceRange,
+    ObservationComponent,
+    MedicationRequest,
+    MedicationRequestDispenseRequest,
+    MedicationRequestSubstitution,
+    DiagnosticReport,
+    DiagnosticReportMedia,
+    CapabilityStatement,
+    CapabilityStatementSoftware,
+    CapabilityStatementImplementation,
+    CapabilityStatementRest,
+    CapabilityStatementRestSecurity,
+    CapabilityStatementRestResource,
+    CapabilityStatementRestInteraction,
+    CapabilityStatementRestSearchParam,
+    CapabilityStatementRestOperation,
+    Quantity,
+    Range,
+    Ratio,
+    Annotation,
+    Attachment,
+    ContactDetail,
+    Dosage,
+    Timing,
+    TimingRepeat,
 }
 
 impl FhirKind {
@@ -78,9 +111,14 @@ impl FhirKind {
             "OrganizationAffiliation" => Ok(Self::OrganizationAffiliation),
             "OperationOutcome" => Ok(Self::OperationOutcome),
             "Parameters" => Ok(Self::Parameters),
+            "Patient" => Ok(Self::Patient),
+            "Observation" => Ok(Self::Observation),
+            "MedicationRequest" => Ok(Self::MedicationRequest),
+            "DiagnosticReport" => Ok(Self::DiagnosticReport),
+            "CapabilityStatement" => Ok(Self::CapabilityStatement),
             _ => Err(XmlJsonError::new(
                 XmlJsonErrorKind::FhirViolation,
-                "Unsupported FHIR R4 Directory resource type.",
+                "Unsupported FHIR R4 resource type.",
             )),
         }
     }
@@ -94,6 +132,11 @@ impl FhirKind {
             Self::OrganizationAffiliation => Some("OrganizationAffiliation"),
             Self::OperationOutcome => Some("OperationOutcome"),
             Self::Parameters => Some("Parameters"),
+            Self::Patient => Some("Patient"),
+            Self::Observation => Some("Observation"),
+            Self::MedicationRequest => Some("MedicationRequest"),
+            Self::DiagnosticReport => Some("DiagnosticReport"),
+            Self::CapabilityStatement => Some("CapabilityStatement"),
             _ => None,
         }
     }
@@ -480,6 +523,516 @@ const EXTENSION_FIELDS: &[FhirField] = &[
     f("valuePeriod", FhirKind::Period, false),
     f("valueAddress", FhirKind::Address, false),
     f("valueContactPoint", FhirKind::ContactPoint, false),
+    f("valueQuantity", FhirKind::Quantity, false),
+];
+
+const QUANTITY_FIELDS: &[FhirField] = &[
+    ID_ATTR,
+    EXT,
+    f("value", FhirKind::Decimal, false),
+    f("comparator", FhirKind::String, false),
+    f("unit", FhirKind::String, false),
+    f("system", FhirKind::String, false),
+    f("code", FhirKind::String, false),
+];
+
+const RANGE_FIELDS: &[FhirField] = &[
+    ID_ATTR,
+    EXT,
+    f("low", FhirKind::Quantity, false),
+    f("high", FhirKind::Quantity, false),
+];
+
+const RATIO_FIELDS: &[FhirField] = &[
+    ID_ATTR,
+    EXT,
+    f("numerator", FhirKind::Quantity, false),
+    f("denominator", FhirKind::Quantity, false),
+];
+
+const ANNOTATION_FIELDS: &[FhirField] = &[
+    ID_ATTR,
+    EXT,
+    f("authorReference", FhirKind::Reference, false),
+    f("authorString", FhirKind::String, false),
+    f("time", FhirKind::String, false),
+    f("text", FhirKind::String, false),
+];
+
+const ATTACHMENT_FIELDS: &[FhirField] = &[
+    ID_ATTR,
+    EXT,
+    f("contentType", FhirKind::String, false),
+    f("language", FhirKind::String, false),
+    f("data", FhirKind::String, false),
+    f("url", FhirKind::String, false),
+    f("size", FhirKind::Unsigned, false),
+    f("hash", FhirKind::String, false),
+    f("title", FhirKind::String, false),
+    f("creation", FhirKind::String, false),
+];
+
+const CONTACT_DETAIL_FIELDS: &[FhirField] = &[
+    ID_ATTR,
+    EXT,
+    f("name", FhirKind::String, false),
+    f("telecom", FhirKind::ContactPoint, true),
+];
+
+const TIMING_REPEAT_FIELDS: &[FhirField] = &[
+    ID_ATTR,
+    EXT,
+    f("boundsDuration", FhirKind::Quantity, false),
+    f("boundsRange", FhirKind::Range, false),
+    f("boundsPeriod", FhirKind::Period, false),
+    f("count", FhirKind::Unsigned, false),
+    f("countMax", FhirKind::Unsigned, false),
+    f("duration", FhirKind::Decimal, false),
+    f("durationMax", FhirKind::Decimal, false),
+    f("durationUnit", FhirKind::String, false),
+    f("frequency", FhirKind::Unsigned, false),
+    f("frequencyMax", FhirKind::Unsigned, false),
+    f("period", FhirKind::Decimal, false),
+    f("periodMax", FhirKind::Decimal, false),
+    f("periodUnit", FhirKind::String, false),
+    f("dayOfWeek", FhirKind::String, true),
+    f("timeOfDay", FhirKind::String, true),
+    f("when", FhirKind::String, true),
+    f("offset", FhirKind::Unsigned, false),
+];
+
+const TIMING_FIELDS: &[FhirField] = &[
+    ID_ATTR,
+    EXT,
+    MOD_EXT,
+    f("event", FhirKind::String, true),
+    f("repeat", FhirKind::TimingRepeat, false),
+    f("code", FhirKind::CodeableConcept, false),
+];
+
+const DOSAGE_FIELDS: &[FhirField] = &[
+    ID_ATTR,
+    EXT,
+    MOD_EXT,
+    f("sequence", FhirKind::Integer, false),
+    f("text", FhirKind::String, false),
+    f("additionalInstruction", FhirKind::CodeableConcept, true),
+    f("patientInstruction", FhirKind::String, false),
+    f("timing", FhirKind::Timing, false),
+    f("asNeededBoolean", FhirKind::Boolean, false),
+    f("asNeededCodeableConcept", FhirKind::CodeableConcept, false),
+    f("site", FhirKind::CodeableConcept, false),
+    f("route", FhirKind::CodeableConcept, false),
+    f("method", FhirKind::CodeableConcept, false),
+    f("maxDosePerPeriod", FhirKind::Ratio, false),
+    f("maxDosePerAdministration", FhirKind::Quantity, false),
+    f("maxDosePerLifetime", FhirKind::Quantity, false),
+];
+
+const PATIENT_FIELDS: &[FhirField] = &[
+    f("id", FhirKind::String, false),
+    f("meta", FhirKind::Meta, false),
+    f("implicitRules", FhirKind::String, false),
+    f("language", FhirKind::String, false),
+    f("text", FhirKind::Narrative, false),
+    f("contained", FhirKind::Resource, true),
+    EXT,
+    MOD_EXT,
+    f("identifier", FhirKind::Identifier, true),
+    f("active", FhirKind::Boolean, false),
+    f("name", FhirKind::HumanName, true),
+    f("telecom", FhirKind::ContactPoint, true),
+    f("gender", FhirKind::String, false),
+    f("birthDate", FhirKind::String, false),
+    f("deceasedBoolean", FhirKind::Boolean, false),
+    f("deceasedDateTime", FhirKind::String, false),
+    f("address", FhirKind::Address, true),
+    f("maritalStatus", FhirKind::CodeableConcept, false),
+    f("multipleBirthBoolean", FhirKind::Boolean, false),
+    f("multipleBirthInteger", FhirKind::Integer, false),
+    f("photo", FhirKind::Attachment, true),
+    f("contact", FhirKind::PatientContact, true),
+    f("communication", FhirKind::PatientCommunication, true),
+    f("generalPractitioner", FhirKind::Reference, true),
+    f("managingOrganization", FhirKind::Reference, false),
+    f("link", FhirKind::PatientLink, true),
+];
+
+const PATIENT_CONTACT_FIELDS: &[FhirField] = &[
+    ID_ATTR,
+    EXT,
+    MOD_EXT,
+    f("relationship", FhirKind::CodeableConcept, true),
+    f("name", FhirKind::HumanName, false),
+    f("telecom", FhirKind::ContactPoint, true),
+    f("address", FhirKind::Address, false),
+    f("gender", FhirKind::String, false),
+    f("organization", FhirKind::Reference, false),
+    f("period", FhirKind::Period, false),
+];
+
+const PATIENT_COMMUNICATION_FIELDS: &[FhirField] = &[
+    ID_ATTR,
+    EXT,
+    MOD_EXT,
+    f("language", FhirKind::CodeableConcept, false),
+    f("preferred", FhirKind::Boolean, false),
+];
+
+const PATIENT_LINK_FIELDS: &[FhirField] = &[
+    ID_ATTR,
+    EXT,
+    MOD_EXT,
+    f("other", FhirKind::Reference, false),
+    f("type", FhirKind::String, false),
+];
+
+const OBSERVATION_FIELDS: &[FhirField] = &[
+    f("id", FhirKind::String, false),
+    f("meta", FhirKind::Meta, false),
+    f("implicitRules", FhirKind::String, false),
+    f("language", FhirKind::String, false),
+    f("text", FhirKind::Narrative, false),
+    f("contained", FhirKind::Resource, true),
+    EXT,
+    MOD_EXT,
+    f("identifier", FhirKind::Identifier, true),
+    f("basedOn", FhirKind::Reference, true),
+    f("partOf", FhirKind::Reference, true),
+    f("status", FhirKind::String, false),
+    f("category", FhirKind::CodeableConcept, true),
+    f("code", FhirKind::CodeableConcept, false),
+    f("subject", FhirKind::Reference, false),
+    f("focus", FhirKind::Reference, true),
+    f("encounter", FhirKind::Reference, false),
+    f("effectiveDateTime", FhirKind::String, false),
+    f("effectivePeriod", FhirKind::Period, false),
+    f("effectiveTiming", FhirKind::Timing, false),
+    f("effectiveInstant", FhirKind::String, false),
+    f("issued", FhirKind::String, false),
+    f("performer", FhirKind::Reference, true),
+    f("valueQuantity", FhirKind::Quantity, false),
+    f("valueCodeableConcept", FhirKind::CodeableConcept, false),
+    f("valueString", FhirKind::String, false),
+    f("valueBoolean", FhirKind::Boolean, false),
+    f("valueInteger", FhirKind::Integer, false),
+    f("valueRange", FhirKind::Range, false),
+    f("valueRatio", FhirKind::Ratio, false),
+    f("valueTime", FhirKind::String, false),
+    f("valueDateTime", FhirKind::String, false),
+    f("valuePeriod", FhirKind::Period, false),
+    f("dataAbsentReason", FhirKind::CodeableConcept, false),
+    f("interpretation", FhirKind::CodeableConcept, true),
+    f("note", FhirKind::Annotation, true),
+    f("bodySite", FhirKind::CodeableConcept, false),
+    f("method", FhirKind::CodeableConcept, false),
+    f("specimen", FhirKind::Reference, false),
+    f("device", FhirKind::Reference, false),
+    f("referenceRange", FhirKind::ObservationReferenceRange, true),
+    f("hasMember", FhirKind::Reference, true),
+    f("derivedFrom", FhirKind::Reference, true),
+    f("component", FhirKind::ObservationComponent, true),
+];
+
+const OBSERVATION_REF_RANGE_FIELDS: &[FhirField] = &[
+    ID_ATTR,
+    EXT,
+    MOD_EXT,
+    f("low", FhirKind::Quantity, false),
+    f("high", FhirKind::Quantity, false),
+    f("type", FhirKind::CodeableConcept, false),
+    f("appliesTo", FhirKind::CodeableConcept, true),
+    f("age", FhirKind::Range, false),
+    f("text", FhirKind::String, false),
+];
+
+const OBSERVATION_COMPONENT_FIELDS: &[FhirField] = &[
+    ID_ATTR,
+    EXT,
+    MOD_EXT,
+    f("code", FhirKind::CodeableConcept, false),
+    f("valueQuantity", FhirKind::Quantity, false),
+    f("valueCodeableConcept", FhirKind::CodeableConcept, false),
+    f("valueString", FhirKind::String, false),
+    f("valueBoolean", FhirKind::Boolean, false),
+    f("valueInteger", FhirKind::Integer, false),
+    f("valueRange", FhirKind::Range, false),
+    f("valueRatio", FhirKind::Ratio, false),
+    f("valueTime", FhirKind::String, false),
+    f("valueDateTime", FhirKind::String, false),
+    f("valuePeriod", FhirKind::Period, false),
+    f("dataAbsentReason", FhirKind::CodeableConcept, false),
+    f("interpretation", FhirKind::CodeableConcept, true),
+    f("referenceRange", FhirKind::ObservationReferenceRange, true),
+];
+
+const MEDICATION_REQUEST_FIELDS: &[FhirField] = &[
+    f("id", FhirKind::String, false),
+    f("meta", FhirKind::Meta, false),
+    f("implicitRules", FhirKind::String, false),
+    f("language", FhirKind::String, false),
+    f("text", FhirKind::Narrative, false),
+    f("contained", FhirKind::Resource, true),
+    EXT,
+    MOD_EXT,
+    f("identifier", FhirKind::Identifier, true),
+    f("status", FhirKind::String, false),
+    f("statusReason", FhirKind::CodeableConcept, false),
+    f("intent", FhirKind::String, false),
+    f("category", FhirKind::CodeableConcept, true),
+    f("priority", FhirKind::String, false),
+    f("doNotPerform", FhirKind::Boolean, false),
+    f("reportedBoolean", FhirKind::Boolean, false),
+    f("reportedReference", FhirKind::Reference, false),
+    f(
+        "medicationCodeableConcept",
+        FhirKind::CodeableConcept,
+        false,
+    ),
+    f("medicationReference", FhirKind::Reference, false),
+    f("subject", FhirKind::Reference, false),
+    f("encounter", FhirKind::Reference, false),
+    f("supportingInformation", FhirKind::Reference, true),
+    f("authoredOn", FhirKind::String, false),
+    f("requester", FhirKind::Reference, false),
+    f("performer", FhirKind::Reference, false),
+    f("performerType", FhirKind::CodeableConcept, false),
+    f("recorder", FhirKind::Reference, false),
+    f("reasonCode", FhirKind::CodeableConcept, true),
+    f("reasonReference", FhirKind::Reference, true),
+    f("instantiatesCanonical", FhirKind::String, true),
+    f("instantiatesUri", FhirKind::String, true),
+    f("basedOn", FhirKind::Reference, true),
+    f("groupIdentifier", FhirKind::Identifier, false),
+    f("courseOfTherapyType", FhirKind::CodeableConcept, false),
+    f("insurance", FhirKind::Reference, true),
+    f("note", FhirKind::Annotation, true),
+    f("dosageInstruction", FhirKind::Dosage, true),
+    f(
+        "dispenseRequest",
+        FhirKind::MedicationRequestDispenseRequest,
+        false,
+    ),
+    f(
+        "substitution",
+        FhirKind::MedicationRequestSubstitution,
+        false,
+    ),
+    f("priorPrescription", FhirKind::Reference, false),
+    f("detectedIssue", FhirKind::Reference, true),
+    f("eventHistory", FhirKind::Reference, true),
+];
+
+const MED_REQ_DISPENSE_FIELDS: &[FhirField] = &[
+    ID_ATTR,
+    EXT,
+    MOD_EXT,
+    f("dispenseInterval", FhirKind::Quantity, false),
+    f("validityPeriod", FhirKind::Period, false),
+    f("numberOfRepeatsAllowed", FhirKind::Unsigned, false),
+    f("quantity", FhirKind::Quantity, false),
+    f("expectedSupplyDuration", FhirKind::Quantity, false),
+    f("performer", FhirKind::Reference, false),
+];
+
+const MED_REQ_SUBSTITUTION_FIELDS: &[FhirField] = &[
+    ID_ATTR,
+    EXT,
+    MOD_EXT,
+    f("allowedBoolean", FhirKind::Boolean, false),
+    f("allowedCodeableConcept", FhirKind::CodeableConcept, false),
+    f("reason", FhirKind::CodeableConcept, false),
+];
+
+const DIAGNOSTIC_REPORT_FIELDS: &[FhirField] = &[
+    f("id", FhirKind::String, false),
+    f("meta", FhirKind::Meta, false),
+    f("implicitRules", FhirKind::String, false),
+    f("language", FhirKind::String, false),
+    f("text", FhirKind::Narrative, false),
+    f("contained", FhirKind::Resource, true),
+    EXT,
+    MOD_EXT,
+    f("identifier", FhirKind::Identifier, true),
+    f("basedOn", FhirKind::Reference, true),
+    f("status", FhirKind::String, false),
+    f("category", FhirKind::CodeableConcept, true),
+    f("code", FhirKind::CodeableConcept, false),
+    f("subject", FhirKind::Reference, false),
+    f("encounter", FhirKind::Reference, false),
+    f("effectiveDateTime", FhirKind::String, false),
+    f("effectivePeriod", FhirKind::Period, false),
+    f("issued", FhirKind::String, false),
+    f("performer", FhirKind::Reference, true),
+    f("resultsInterpreter", FhirKind::Reference, true),
+    f("specimen", FhirKind::Reference, true),
+    f("result", FhirKind::Reference, true),
+    f("imagingStudy", FhirKind::Reference, true),
+    f("media", FhirKind::DiagnosticReportMedia, true),
+    f("conclusion", FhirKind::String, false),
+    f("conclusionCode", FhirKind::CodeableConcept, true),
+    f("presentedForm", FhirKind::Attachment, true),
+];
+
+const DIAG_REPORT_MEDIA_FIELDS: &[FhirField] = &[
+    ID_ATTR,
+    EXT,
+    MOD_EXT,
+    f("comment", FhirKind::String, false),
+    f("link", FhirKind::Reference, false),
+];
+
+const CAPABILITY_STATEMENT_FIELDS: &[FhirField] = &[
+    f("id", FhirKind::String, false),
+    f("meta", FhirKind::Meta, false),
+    f("implicitRules", FhirKind::String, false),
+    f("language", FhirKind::String, false),
+    f("text", FhirKind::Narrative, false),
+    f("contained", FhirKind::Resource, true),
+    EXT,
+    MOD_EXT,
+    f("url", FhirKind::String, false),
+    f("version", FhirKind::String, false),
+    f("name", FhirKind::String, false),
+    f("title", FhirKind::String, false),
+    f("status", FhirKind::String, false),
+    f("experimental", FhirKind::Boolean, false),
+    f("date", FhirKind::String, false),
+    f("publisher", FhirKind::String, false),
+    f("contact", FhirKind::ContactDetail, true),
+    f("description", FhirKind::String, false),
+    f("jurisdiction", FhirKind::CodeableConcept, true),
+    f("purpose", FhirKind::String, false),
+    f("copyright", FhirKind::String, false),
+    f("kind", FhirKind::String, false),
+    f("instantiates", FhirKind::String, true),
+    f("imports", FhirKind::String, true),
+    f("software", FhirKind::CapabilityStatementSoftware, false),
+    f(
+        "implementation",
+        FhirKind::CapabilityStatementImplementation,
+        false,
+    ),
+    f("fhirVersion", FhirKind::String, false),
+    f("format", FhirKind::String, true),
+    f("patchFormat", FhirKind::String, true),
+    f("implementationGuide", FhirKind::String, true),
+    f("rest", FhirKind::CapabilityStatementRest, true),
+];
+
+const CAP_STMT_SOFTWARE_FIELDS: &[FhirField] = &[
+    ID_ATTR,
+    EXT,
+    MOD_EXT,
+    f("name", FhirKind::String, false),
+    f("version", FhirKind::String, false),
+    f("releaseDate", FhirKind::String, false),
+];
+
+const CAP_STMT_IMPL_FIELDS: &[FhirField] = &[
+    ID_ATTR,
+    EXT,
+    MOD_EXT,
+    f("description", FhirKind::String, false),
+    f("url", FhirKind::String, false),
+    f("custodian", FhirKind::Reference, false),
+];
+
+const CAP_STMT_REST_FIELDS: &[FhirField] = &[
+    ID_ATTR,
+    EXT,
+    MOD_EXT,
+    f("mode", FhirKind::String, false),
+    f("documentation", FhirKind::String, false),
+    f("security", FhirKind::CapabilityStatementRestSecurity, false),
+    f("resource", FhirKind::CapabilityStatementRestResource, true),
+    f(
+        "interaction",
+        FhirKind::CapabilityStatementRestInteraction,
+        true,
+    ),
+    f(
+        "searchParam",
+        FhirKind::CapabilityStatementRestSearchParam,
+        true,
+    ),
+    f(
+        "operation",
+        FhirKind::CapabilityStatementRestOperation,
+        true,
+    ),
+    f("compartment", FhirKind::String, true),
+];
+
+const CAP_STMT_REST_SECURITY_FIELDS: &[FhirField] = &[
+    ID_ATTR,
+    EXT,
+    MOD_EXT,
+    f("cors", FhirKind::Boolean, false),
+    f("service", FhirKind::CodeableConcept, true),
+    f("description", FhirKind::String, false),
+];
+
+const CAP_STMT_REST_RESOURCE_FIELDS: &[FhirField] = &[
+    ID_ATTR,
+    EXT,
+    MOD_EXT,
+    f("type", FhirKind::String, false),
+    f("profile", FhirKind::String, false),
+    f("supportedProfile", FhirKind::String, true),
+    f("documentation", FhirKind::String, false),
+    f(
+        "interaction",
+        FhirKind::CapabilityStatementRestInteraction,
+        true,
+    ),
+    f("versioning", FhirKind::String, false),
+    f("readHistory", FhirKind::Boolean, false),
+    f("updateCreate", FhirKind::Boolean, false),
+    f("conditionalCreate", FhirKind::Boolean, false),
+    f("conditionalRead", FhirKind::String, false),
+    f("conditionalUpdate", FhirKind::Boolean, false),
+    f("conditionalDelete", FhirKind::String, false),
+    f("referencePolicy", FhirKind::String, true),
+    f("searchInclude", FhirKind::String, true),
+    f("searchRevInclude", FhirKind::String, true),
+    f(
+        "searchParam",
+        FhirKind::CapabilityStatementRestSearchParam,
+        true,
+    ),
+    f(
+        "operation",
+        FhirKind::CapabilityStatementRestOperation,
+        true,
+    ),
+];
+
+const CAP_STMT_REST_INTERACTION_FIELDS: &[FhirField] = &[
+    ID_ATTR,
+    EXT,
+    MOD_EXT,
+    f("code", FhirKind::String, false),
+    f("documentation", FhirKind::String, false),
+];
+
+const CAP_STMT_REST_SEARCH_PARAM_FIELDS: &[FhirField] = &[
+    ID_ATTR,
+    EXT,
+    MOD_EXT,
+    f("name", FhirKind::String, false),
+    f("definition", FhirKind::String, false),
+    f("type", FhirKind::String, false),
+    f("documentation", FhirKind::String, false),
+];
+
+const CAP_STMT_REST_OPERATION_FIELDS: &[FhirField] = &[
+    ID_ATTR,
+    EXT,
+    MOD_EXT,
+    f("name", FhirKind::String, false),
+    f("definition", FhirKind::String, false),
+    f("documentation", FhirKind::String, false),
 ];
 
 fn members_of(kind: FhirKind) -> Result<&'static [FhirField], XmlJsonError> {
@@ -511,6 +1064,36 @@ fn members_of(kind: FhirKind) -> Result<&'static [FhirField], XmlJsonError> {
         FhirKind::OrganizationContact => Ok(ORG_CONTACT_FIELDS),
         FhirKind::HumanName => Ok(HUMAN_NAME_FIELDS),
         FhirKind::Period => Ok(PERIOD_FIELDS),
+        FhirKind::Patient => Ok(PATIENT_FIELDS),
+        FhirKind::PatientContact => Ok(PATIENT_CONTACT_FIELDS),
+        FhirKind::PatientCommunication => Ok(PATIENT_COMMUNICATION_FIELDS),
+        FhirKind::PatientLink => Ok(PATIENT_LINK_FIELDS),
+        FhirKind::Observation => Ok(OBSERVATION_FIELDS),
+        FhirKind::ObservationReferenceRange => Ok(OBSERVATION_REF_RANGE_FIELDS),
+        FhirKind::ObservationComponent => Ok(OBSERVATION_COMPONENT_FIELDS),
+        FhirKind::MedicationRequest => Ok(MEDICATION_REQUEST_FIELDS),
+        FhirKind::MedicationRequestDispenseRequest => Ok(MED_REQ_DISPENSE_FIELDS),
+        FhirKind::MedicationRequestSubstitution => Ok(MED_REQ_SUBSTITUTION_FIELDS),
+        FhirKind::DiagnosticReport => Ok(DIAGNOSTIC_REPORT_FIELDS),
+        FhirKind::DiagnosticReportMedia => Ok(DIAG_REPORT_MEDIA_FIELDS),
+        FhirKind::CapabilityStatement => Ok(CAPABILITY_STATEMENT_FIELDS),
+        FhirKind::CapabilityStatementSoftware => Ok(CAP_STMT_SOFTWARE_FIELDS),
+        FhirKind::CapabilityStatementImplementation => Ok(CAP_STMT_IMPL_FIELDS),
+        FhirKind::CapabilityStatementRest => Ok(CAP_STMT_REST_FIELDS),
+        FhirKind::CapabilityStatementRestSecurity => Ok(CAP_STMT_REST_SECURITY_FIELDS),
+        FhirKind::CapabilityStatementRestResource => Ok(CAP_STMT_REST_RESOURCE_FIELDS),
+        FhirKind::CapabilityStatementRestInteraction => Ok(CAP_STMT_REST_INTERACTION_FIELDS),
+        FhirKind::CapabilityStatementRestSearchParam => Ok(CAP_STMT_REST_SEARCH_PARAM_FIELDS),
+        FhirKind::CapabilityStatementRestOperation => Ok(CAP_STMT_REST_OPERATION_FIELDS),
+        FhirKind::Quantity => Ok(QUANTITY_FIELDS),
+        FhirKind::Range => Ok(RANGE_FIELDS),
+        FhirKind::Ratio => Ok(RATIO_FIELDS),
+        FhirKind::Annotation => Ok(ANNOTATION_FIELDS),
+        FhirKind::Attachment => Ok(ATTACHMENT_FIELDS),
+        FhirKind::ContactDetail => Ok(CONTACT_DETAIL_FIELDS),
+        FhirKind::Dosage => Ok(DOSAGE_FIELDS),
+        FhirKind::Timing => Ok(TIMING_FIELDS),
+        FhirKind::TimingRepeat => Ok(TIMING_REPEAT_FIELDS),
         _ => Err(XmlJsonError::new(
             XmlJsonErrorKind::FhirViolation,
             "FHIR element type has no structured member table.",
@@ -957,7 +1540,7 @@ impl<'a, 'b> FhirXmlReaderState<'a, 'b> {
             entries.push(("resourceType".to_owned(), JsonValue::string(rt)));
         }
 
-        let mut seen_bits = 0u64;
+        let mut seen_bits = 0u128;
         for attr in attributes {
             if attr.namespace_uri.is_some() {
                 return Err(XmlJsonError::new(
@@ -982,8 +1565,8 @@ impl<'a, 'b> FhirXmlReaderState<'a, 'b> {
                     "Empty FHIR attribute value is prohibited.",
                 ));
             }
-            if idx < 64 {
-                seen_bits |= 1u64 << idx;
+            if idx < 128 {
+                seen_bits |= 1u128 << idx;
             }
             entries.push((field.name.to_owned(), JsonValue::String(attr.value.clone())));
         }
@@ -1013,7 +1596,7 @@ impl<'a, 'b> FhirXmlReaderState<'a, 'b> {
                             "Unexpected child element in FHIR R4 resource or complex type.",
                         ));
                     };
-                    let bit = if idx < 64 { 1u64 << idx } else { 0 };
+                    let bit = if idx < 128 { 1u128 << idx } else { 0 };
                     if !field.repeats && (seen_bits & bit) != 0 {
                         return Err(XmlJsonError::new(
                             XmlJsonErrorKind::DuplicateKey,

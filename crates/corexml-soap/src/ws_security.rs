@@ -2,11 +2,8 @@
 //! with WS-I Basic Security Profile 1.1 checks), Sign-then-Encrypt / Decrypt-then-Verify,
 //! SHA-256 hashed replay caches, and optional XUA SAML 2.0 assertion validation.
 
-use std::collections::HashMap;
 use std::fmt;
-use std::sync::Mutex;
 
-use aws_lc_rs::digest::{SHA256, digest};
 use corexml_c14n::XmlCanonicalizationAlgorithm;
 use corexml_core::{ScrubbedBuf, Utf8XmlReaderOptions, parse_xsd_datetime};
 use corexml_crypto::{
@@ -117,11 +114,11 @@ pub trait SoapReplayCache: fmt::Debug + Send + Sync {
     ) -> Result<(), SoapSecurityError>;
 }
 
-/// Bounded in-memory [`SoapReplayCache`] storing SHA-256 digests rather than raw IDs.
+/// Bounded in-memory [`SoapReplayCache`] delegating to [`corexml_crypto::BoundedXmlReplayCache`]
+/// so only SHA-256 digests are retained in heap memory.
 #[derive(Debug)]
 pub struct InMemorySoapReplayCache {
-    max_entries: usize,
-    entries: Mutex<HashMap<[u8; 32], i64>>,
+    inner: corexml_crypto::BoundedXmlReplayCache,
 }
 
 impl Default for InMemorySoapReplayCache {
@@ -135,9 +132,14 @@ impl InMemorySoapReplayCache {
     #[must_use]
     pub fn new(max_entries: usize) -> Self {
         Self {
-            max_entries: max_entries.max(1),
-            entries: Mutex::new(HashMap::new()),
+            inner: corexml_crypto::BoundedXmlReplayCache::new(max_entries),
         }
+    }
+
+    /// Returns a reference to the underlying [`corexml_crypto::BoundedXmlReplayCache`].
+    #[must_use]
+    pub const fn inner(&self) -> &corexml_crypto::BoundedXmlReplayCache {
+        &self.inner
     }
 }
 
@@ -148,30 +150,32 @@ impl SoapReplayCache for InMemorySoapReplayCache {
         expires_unix: i64,
         now_unix: i64,
     ) -> Result<(), SoapSecurityError> {
-        let dig = digest(&SHA256, message_id.as_bytes());
-        let mut key = [0u8; 32];
-        key.copy_from_slice(dig.as_ref());
-        let mut map = self.entries.lock().map_err(|_| {
-            SoapSecurityError::new(
-                SoapSecurityFailureKind::SecurityViolation,
-                "CXML_SOAP_REPLAY_LOCK",
-            )
-        })?;
-        map.retain(|_, &mut exp| exp > now_unix);
-        if map.contains_key(&key) {
-            return Err(SoapSecurityError::new(
+        let key = corexml_crypto::compute_replay_key_sha256("soap", &[message_id]);
+        match corexml_crypto::XmlReplayCache::check_and_record(
+            &self.inner,
+            key,
+            expires_unix,
+            now_unix,
+        ) {
+            Ok(corexml_crypto::XmlReplayCheckOutcome::Accepted) => Ok(()),
+            Ok(corexml_crypto::XmlReplayCheckOutcome::Replayed) => Err(SoapSecurityError::new(
                 SoapSecurityFailureKind::ReplayDetected,
                 "CXML_SOAP_REPLAY_DETECTED",
-            ));
+            )),
+            Err(err) => Err(SoapSecurityError::from(err)),
         }
-        if map.len() >= self.max_entries {
-            return Err(SoapSecurityError::new(
-                SoapSecurityFailureKind::LimitExceeded,
-                "CXML_SOAP_REPLAY_FULL",
-            ));
-        }
-        map.insert(key, expires_unix);
-        Ok(())
+    }
+}
+
+impl corexml_crypto::XmlReplayCache for InMemorySoapReplayCache {
+    fn check_and_record(
+        &self,
+        key_sha256: [u8; 32],
+        expires_at_unix: i64,
+        now_unix: i64,
+    ) -> Result<corexml_crypto::XmlReplayCheckOutcome, corexml_crypto::XmlSecurityError> {
+        self.inner
+            .check_and_record(key_sha256, expires_at_unix, now_unix)
     }
 }
 

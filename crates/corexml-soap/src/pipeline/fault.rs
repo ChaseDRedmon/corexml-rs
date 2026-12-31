@@ -215,7 +215,7 @@ impl SoapFault {
         let action = action.into();
         let mut fault = Self::sender(
             Some(Subcode::new(WSA_NS, "ActionNotSupported")),
-            format!("the action '{action}' cannot be processed at the receiver"),
+            "The requested WS-Addressing action cannot be processed at the receiver.",
         );
         fault.metadata_mut().problem_action = Some(action);
         fault

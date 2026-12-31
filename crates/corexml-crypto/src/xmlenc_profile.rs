@@ -1079,6 +1079,8 @@ pub struct XmlDecryptionOptions {
     pub limits: XmlSecurityLimits,
     /// Optional bounded admission gate.
     pub admission_gate: Option<Arc<XmlSecurityAdmissionGate>>,
+    /// Optional privacy-safe security audit sink receiving decryption outcomes.
+    pub audit_sink: Option<Arc<dyn crate::audit::XmlSecurityAuditSink>>,
 }
 
 /// Authenticated decrypted XML document backed by a zero-on-drop [`ScrubbedBuf`].

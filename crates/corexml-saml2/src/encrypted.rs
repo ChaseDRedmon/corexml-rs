@@ -4,8 +4,8 @@
 use corexml_core::{ScrubbedBuf, Utf8XmlWriter, Utf8XmlWriterOptions};
 use corexml_crypto::{
     XMLENC_NS_URI, XmlDecryptionKeyResolver, XmlDecryptionOptions, XmlEncryptionMode,
-    XmlEncryptionOptions, XmlEncryptionRecipient, XmlTrustPolicy, decrypt_xml_document,
-    encrypt_xml_document,
+    XmlEncryptionOptions, XmlEncryptionRecipient, XmlSecurityTelemetry, XmlTrustPolicy,
+    decrypt_xml_document, encrypt_xml_document,
 };
 
 use crate::constants::{SAML2_ASSERTION_NS_URI, SAML2_PROTOCOL_NS_URI};
@@ -13,7 +13,8 @@ use crate::error::{Saml2Error, Saml2FailureKind};
 use crate::limits::Saml2Limits;
 use crate::models::{Saml2Issuer, Saml2Status, Saml2VerificationOptions, Saml2VerifiedAssertion};
 use crate::protocol::{
-    format_instant, parse_strict_doc, validate_saml_id, verify_signed_assertion,
+    emit_saml2_failure, format_instant, parse_strict_doc, validate_saml_id,
+    verify_signed_assertion_core,
 };
 use crate::scanner::inspect_wire_safety;
 
@@ -112,6 +113,54 @@ pub fn decrypt_and_verify_assertion(
     decrypt_options: &XmlDecryptionOptions,
     verify_options: &Saml2VerificationOptions,
 ) -> Result<Saml2VerifiedAssertion, Saml2Error> {
+    let started = XmlSecurityTelemetry::start_timer(verify_options.audit_sink.is_some());
+    let decrypted = match decrypt_assertion_stage(
+        response_xml,
+        decryption_resolver,
+        decrypt_options,
+        verify_options,
+    ) {
+        Ok(dec) => dec,
+        Err(err) => {
+            emit_saml2_failure(
+                "decrypt-assertion",
+                Some("decrypt"),
+                &err,
+                started,
+                verify_options,
+            );
+            return Err(err);
+        }
+    };
+    match verify_signed_assertion_core(decrypted.as_bytes(), trust_policy, verify_options) {
+        Ok((verified, thumb, replay_hash)) => {
+            XmlSecurityTelemetry::record_success(
+                "saml2",
+                "decrypt-assertion",
+                Some(verify_options.signature_profile.name),
+                Some(verified.signature_algorithm.uri()),
+                Some(verified.security_tier),
+                thumb,
+                replay_hash,
+                started,
+                verify_options.audit_sink.as_deref(),
+                Some(verify_options.evaluation_time_unix),
+            );
+            Ok(verified)
+        }
+        Err(err) => {
+            emit_saml2_failure("decrypt-assertion", None, &err, started, verify_options);
+            Err(err)
+        }
+    }
+}
+
+fn decrypt_assertion_stage(
+    response_xml: &[u8],
+    decryption_resolver: &dyn XmlDecryptionKeyResolver,
+    decrypt_options: &XmlDecryptionOptions,
+    verify_options: &Saml2VerificationOptions,
+) -> Result<corexml_crypto::DecryptedXmlResult, Saml2Error> {
     let inspection = inspect_wire_safety(response_xml, &verify_options.limits)?;
     if inspection.any_cipher_reference {
         return Err(Saml2Error::new(
@@ -170,5 +219,5 @@ pub fn decrypt_and_verify_assertion(
             "CXML_SAML2_EXPECTED_ASSERTION",
         ));
     }
-    verify_signed_assertion(decrypted.as_bytes(), trust_policy, verify_options)
+    Ok(decrypted)
 }

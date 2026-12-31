@@ -105,7 +105,7 @@ pub struct LintError {
     pub message: String,
 }
 
-/// Complete static catalog of all 34 security policy rules implemented in `corexml-lint`.
+/// Complete static catalog of all 36 security policy rules implemented in `corexml-lint`.
 pub const RULE_CATALOG: &[RuleInfo] = &[
     RuleInfo {
         id: "CXML1001",
@@ -136,6 +136,12 @@ pub const RULE_CATALOG: &[RuleInfo] = &[
         default_severity: LintSeverity::Warning,
         category: "MemorySafety",
         summary: "Disabled zero-on-drop buffer scrubbing (`zero_buffers_on_drop: false`).",
+    },
+    RuleInfo {
+        id: "CXML1015",
+        default_severity: LintSeverity::Info,
+        category: "MemorySafety",
+        summary: "Materializing an unzeroed copy from a scrubbed XML buffer (`ScrubbedBuf`/`ScrubbedString`).",
     },
     RuleInfo {
         id: "CXML4001",
@@ -198,6 +204,12 @@ pub const RULE_CATALOG: &[RuleInfo] = &[
         summary: "Invalid zero XML cryptographic resource limit configured.",
     },
     RuleInfo {
+        id: "CXML6010",
+        default_severity: LintSeverity::Warning,
+        category: "Cryptography",
+        summary: "Materializing verified/decrypted XML plaintext into an unzeroed buffer.",
+    },
+    RuleInfo {
         id: "CXML7008",
         default_severity: LintSeverity::Warning,
         category: "Schema",
@@ -249,7 +261,7 @@ pub const RULE_CATALOG: &[RuleInfo] = &[
         id: "CXML8102",
         default_severity: LintSeverity::Warning,
         category: "Saml2",
-        summary: "Weakened SAML 2.0 response status enforcement.",
+        summary: "Weakened SAML 2.0 response status enforcement or missing SAML 2.0 replay cache.",
     },
     RuleInfo {
         id: "CXML8103",
@@ -279,7 +291,7 @@ pub const RULE_CATALOG: &[RuleInfo] = &[
         id: "CXML9001",
         default_severity: LintSeverity::Warning,
         category: "CryptoGovernance",
-        summary: "Deprecated or legacy XML security profile constructor used.",
+        summary: "Deprecated/legacy profile constructor or omitted explicit Stage-2 XML security profile.",
     },
     RuleInfo {
         id: "CXML9002",

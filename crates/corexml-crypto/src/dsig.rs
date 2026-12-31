@@ -22,6 +22,7 @@ use crate::algorithms::{
     ENVELOPED_SIGNATURE_URI, XPATH_FILTER2_URI, XmlDigestAlgorithm, XmlSignatureAlgorithm,
     XmlTransformAlgorithm, c14n_algorithm_from_uri,
 };
+use crate::audit::{XmlSecurityAuditSink, XmlSecurityTelemetry};
 use crate::detached::{
     DetachedResourceResolver, XMLDSIG_BASE64_TRANSFORM_URI, XmlDetachedContentKind,
     XmlDetachedResource, validate_content_id_uri,
@@ -106,6 +107,50 @@ pub fn verify_xml_signature_with_resources(
     detached_options: DetachedVerificationOptions,
     admission_gate: Option<&XmlSecurityAdmissionGate>,
 ) -> Result<VerifiedXmlSelection, XmlSecurityError> {
+    verify_xml_signature_with_resources_and_audit(
+        xml_bytes,
+        profile,
+        trust_policy,
+        resolver,
+        detached_options,
+        admission_gate,
+        None,
+    )
+}
+
+/// Parses and verifies the unique `<ds:Signature>` element inside `xml_bytes` against `profile`,
+/// `trust_policy`, an explicit offline [`DetachedResourceResolver`], and an optional privacy-safe
+/// [`XmlSecurityAuditSink`].
+pub fn verify_xml_signature_with_resources_and_audit(
+    xml_bytes: &[u8],
+    profile: &XmlSignatureProfile,
+    trust_policy: &dyn XmlTrustPolicy,
+    resolver: &dyn DetachedResourceResolver,
+    detached_options: DetachedVerificationOptions,
+    admission_gate: Option<&XmlSecurityAdmissionGate>,
+    audit_sink: Option<&dyn XmlSecurityAuditSink>,
+) -> Result<VerifiedXmlSelection, XmlSecurityError> {
+    let started = XmlSecurityTelemetry::start_timer(audit_sink.is_some());
+    let res = verify_xml_signature_with_resources_inner(
+        xml_bytes,
+        profile,
+        trust_policy,
+        resolver,
+        detached_options,
+        admission_gate,
+    );
+    emit_dsig_telemetry("verify-detached", profile, &res, started, audit_sink);
+    res
+}
+
+fn verify_xml_signature_with_resources_inner(
+    xml_bytes: &[u8],
+    profile: &XmlSignatureProfile,
+    trust_policy: &dyn XmlTrustPolicy,
+    resolver: &dyn DetachedResourceResolver,
+    detached_options: DetachedVerificationOptions,
+    admission_gate: Option<&XmlSecurityAdmissionGate>,
+) -> Result<VerifiedXmlSelection, XmlSecurityError> {
     let _permit = match admission_gate {
         Some(gate) => Some(gate.try_acquire()?),
         None => None,
@@ -182,6 +227,45 @@ pub fn verify_xml_signature(
     detached_resources: Option<&HashMap<String, Vec<u8>>>,
     admission_gate: Option<&XmlSecurityAdmissionGate>,
 ) -> Result<VerifiedXmlSelection, XmlSecurityError> {
+    verify_xml_signature_with_audit(
+        xml_bytes,
+        profile,
+        trust_policy,
+        detached_resources,
+        admission_gate,
+        None,
+    )
+}
+
+/// Parses and verifies the unique `<ds:Signature>` element inside `xml_bytes` against `profile`,
+/// `trust_policy`, and an optional privacy-safe [`XmlSecurityAuditSink`].
+pub fn verify_xml_signature_with_audit(
+    xml_bytes: &[u8],
+    profile: &XmlSignatureProfile,
+    trust_policy: &dyn XmlTrustPolicy,
+    detached_resources: Option<&HashMap<String, Vec<u8>>>,
+    admission_gate: Option<&XmlSecurityAdmissionGate>,
+    audit_sink: Option<&dyn XmlSecurityAuditSink>,
+) -> Result<VerifiedXmlSelection, XmlSecurityError> {
+    let started = XmlSecurityTelemetry::start_timer(audit_sink.is_some());
+    let res = verify_xml_signature_inner(
+        xml_bytes,
+        profile,
+        trust_policy,
+        detached_resources,
+        admission_gate,
+    );
+    emit_dsig_telemetry("verify", profile, &res, started, audit_sink);
+    res
+}
+
+fn verify_xml_signature_inner(
+    xml_bytes: &[u8],
+    profile: &XmlSignatureProfile,
+    trust_policy: &dyn XmlTrustPolicy,
+    detached_resources: Option<&HashMap<String, Vec<u8>>>,
+    admission_gate: Option<&XmlSecurityAdmissionGate>,
+) -> Result<VerifiedXmlSelection, XmlSecurityError> {
     let _permit = match admission_gate {
         Some(gate) => Some(gate.try_acquire()?),
         None => None,
@@ -251,18 +335,66 @@ pub fn verify_document_signature(
     detached_resources: Option<&HashMap<String, Vec<u8>>>,
     admission_gate: Option<&XmlSecurityAdmissionGate>,
 ) -> Result<VerifiedXmlSelection, XmlSecurityError> {
-    let _permit = match admission_gate {
-        Some(gate) => Some(gate.try_acquire()?),
-        None => None,
-    };
-    profile.limits.validate()?;
-    verify_document_signature_inner(
-        doc,
-        signature_node,
-        profile,
-        trust_policy,
-        detached_resources,
-    )
+    let started = XmlSecurityTelemetry::start_timer(false);
+    let res = (|| {
+        let _permit = match admission_gate {
+            Some(gate) => Some(gate.try_acquire()?),
+            None => None,
+        };
+        profile.limits.validate()?;
+        verify_document_signature_inner(
+            doc,
+            signature_node,
+            profile,
+            trust_policy,
+            detached_resources,
+        )
+    })();
+    emit_dsig_telemetry("verify", profile, &res, started, None);
+    res
+}
+
+fn emit_dsig_telemetry(
+    operation: &'static str,
+    profile: &XmlSignatureProfile,
+    result: &Result<VerifiedXmlSelection, XmlSecurityError>,
+    started: Option<std::time::Instant>,
+    audit_sink: Option<&dyn XmlSecurityAuditSink>,
+) {
+    match result {
+        Ok(sel) => {
+            let thumb = sel
+                .signing_key_info
+                .x509_certificates_der
+                .first()
+                .map(|der| crate::key_info::sha256_hex_upper(der));
+            XmlSecurityTelemetry::record_success(
+                "xmldsig",
+                operation,
+                Some(profile.name),
+                Some(sel.signature_algorithm.uri()),
+                Some(sel.signature_algorithm.security_tier()),
+                thumb,
+                None,
+                started,
+                audit_sink,
+                None,
+            );
+        }
+        Err(err) => {
+            XmlSecurityTelemetry::record_failure(
+                "xmldsig",
+                operation,
+                "verify",
+                err.kind,
+                err.code,
+                Some(profile.name),
+                started,
+                audit_sink,
+                None,
+            );
+        }
+    }
 }
 
 fn verify_document_signature_inner(

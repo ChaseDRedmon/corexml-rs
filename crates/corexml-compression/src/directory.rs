@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::hash::Hash;
 
+use aws_lc_rs::constant_time;
 use corexml_core::ScrubbedBuf;
 
 use crate::codec::{compress_zstd_xml, decompress_zstd_xml};
@@ -174,7 +175,7 @@ impl<K: Eq + Hash> ZstdXmlDirectoryStore<K> {
                 .dictionary
                 .as_ref()
                 .and_then(ZstdXmlDictionary::available_dictionary)
-            && available_dictionary.is_some_and(|a| a.trim() == expected_avail)
+            && available_dictionary.is_some_and(|a| fixed_time_eq_header(a, expected_avail))
         {
             return Ok(Some(HttpEncodingSelection {
                 content_encoding: Some("dcz"),
@@ -195,6 +196,17 @@ impl<K: Eq + Hash> ZstdXmlDirectoryStore<K> {
         }
         Ok(None)
     }
+}
+
+/// Constant-time comparison for HTTP `Available-Dictionary` headers using `aws-lc-rs`, avoiding
+/// timing side channels and heap allocation.
+fn fixed_time_eq_header(actual: &str, expected: &str) -> bool {
+    let trimmed = actual.trim().as_bytes();
+    let expected_bytes = expected.as_bytes();
+    if trimmed.len() != expected_bytes.len() {
+        return false;
+    }
+    constant_time::verify_slices_are_equal(trimmed, expected_bytes).is_ok()
 }
 
 fn compress_raw_fragment(

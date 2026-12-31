@@ -28,11 +28,11 @@ pub use gzip::{gzip_compress, gzip_compress_stream, gzip_decompress, gzip_decomp
 pub use header::{parse_ebms3_messaging_xml, parse_ebms3_soap_envelope, write_ebms3_soap_envelope};
 pub use mime::{As4MimePackage, As4MimePart, format_mime_package, parse_mime_package};
 pub use models::{
-    As4Limits, As4Mep, As4PMode, As4ProfileVersion, As4ReplayCache, EbMs3AgreementRef,
-    EbMs3CollaborationInfo, EbMs3Error, EbMs3MessageInfo, EbMs3Messaging,
+    As4Limits, As4Mep, As4PMode, As4ProfileVersion, As4ReplayCache, As4ValidationOptions,
+    EbMs3AgreementRef, EbMs3CollaborationInfo, EbMs3Error, EbMs3MessageInfo, EbMs3Messaging,
     EbMs3NonRepudiationReference, EbMs3PartInfo, EbMs3Party, EbMs3PartyId, EbMs3PartyInfo,
     EbMs3Property, EbMs3PullRequest, EbMs3Receipt, EbMs3Service, EbMs3SignalMessage,
-    EbMs3UserMessage, InMemoryAs4ReplayCache,
+    EbMs3UserMessage, InMemoryAs4ReplayCache, as4_replay_key_hash_hex, as4_replay_key_sha256,
 };
 pub use processor::{
     As4MessageProtector, As4MessageValidator, As4OutboundAttachment, As4SecurityProfile,

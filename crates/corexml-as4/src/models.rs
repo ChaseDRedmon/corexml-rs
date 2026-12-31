@@ -1,12 +1,12 @@
 //! Data models, resource limits, PMode configuration, and replay cache for `corexml-as4`.
 
-use std::collections::HashMap;
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::Arc;
 
-use aws_lc_rs::digest::{SHA256, digest as sha256_digest};
-use corexml_crypto::{XmlEncryptionProfile, XmlSecurityLimits, XmlSignatureProfile};
+use corexml_crypto::{
+    XmlEncryptionProfile, XmlSecurityAuditSink, XmlSecurityLimits, XmlSignatureProfile,
+};
 
 use crate::constants::APPLICATION_GZIP;
 use crate::error::{As4Error, As4FailureKind};
@@ -407,12 +407,23 @@ pub trait As4ReplayCache: fmt::Debug + Send + Sync {
     ) -> Result<(), As4Error>;
 }
 
-/// Bounded in-memory [`As4ReplayCache`] storing SHA-256-hashed message-ID keys (never retaining
-/// raw message identifiers in heap memory) and purging expired entries before checking capacity.
+/// Computes the domain-separated `"as4"` SHA-256 replay key for an ebMS 3.0 `MessageId`.
+#[must_use]
+pub fn as4_replay_key_sha256(message_id: &str) -> [u8; 32] {
+    corexml_crypto::compute_replay_key_sha256("as4", &[message_id])
+}
+
+/// Computes the privacy-safe uppercase hex SHA-256 replay key fingerprint for an AS4 `MessageId`.
+#[must_use]
+pub fn as4_replay_key_hash_hex(message_id: &str) -> String {
+    corexml_crypto::compute_replay_key_hash_hex("as4", &[message_id])
+}
+
+/// Bounded in-memory [`As4ReplayCache`] delegating to [`corexml_crypto::BoundedXmlReplayCache`]
+/// with `"as4"`-scoped SHA-256 keys (never retaining raw message identifiers in heap memory).
 #[derive(Debug)]
 pub struct InMemoryAs4ReplayCache {
-    max_entries: usize,
-    entries: Mutex<HashMap<[u8; 32], i64>>,
+    inner: corexml_crypto::BoundedXmlReplayCache,
 }
 
 impl Default for InMemoryAs4ReplayCache {
@@ -426,27 +437,32 @@ impl InMemoryAs4ReplayCache {
     #[must_use]
     pub fn new(max_entries: usize) -> Self {
         Self {
-            max_entries: max_entries.max(1),
-            entries: Mutex::new(HashMap::new()),
+            inner: corexml_crypto::BoundedXmlReplayCache::new(max_entries),
         }
+    }
+
+    /// Returns a reference to the underlying [`corexml_crypto::BoundedXmlReplayCache`].
+    #[must_use]
+    pub const fn inner(&self) -> &corexml_crypto::BoundedXmlReplayCache {
+        &self.inner
     }
 
     /// Returns the configured maximum active entry count.
     #[must_use]
     pub const fn max_entries(&self) -> usize {
-        self.max_entries
+        self.inner.max_entries()
     }
 
     /// Returns the current number of tracked message IDs.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.entries.lock().map(|m| m.len()).unwrap_or(0)
+        self.inner.len()
     }
 
     /// Returns `true` when no message IDs are tracked.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.len() == 0
+        self.inner.is_empty()
     }
 }
 
@@ -463,41 +479,59 @@ impl As4ReplayCache for InMemoryAs4ReplayCache {
                 "CXML_AS4_EMPTY_MESSAGE_ID",
             ));
         }
-        let key = hash_replay_key(message_id);
-        let effective_expiry = if expires_at_unix > now_unix {
-            expires_at_unix
-        } else {
-            now_unix.saturating_add(300)
-        };
-        let mut map = self.entries.lock().map_err(|_| {
-            As4Error::new(As4FailureKind::SecurityViolation, "CXML_AS4_REPLAY_LOCK")
-        })?;
-        map.retain(|_, &mut exp| exp > now_unix);
-        if map.contains_key(&key) {
-            return Err(As4Error::new(
+        let key = as4_replay_key_sha256(message_id);
+        match corexml_crypto::XmlReplayCache::check_and_record(
+            &self.inner,
+            key,
+            expires_at_unix,
+            now_unix,
+        ) {
+            Ok(corexml_crypto::XmlReplayCheckOutcome::Accepted) => Ok(()),
+            Ok(corexml_crypto::XmlReplayCheckOutcome::Replayed) => Err(As4Error::new(
                 As4FailureKind::ReplayDetected,
                 "CXML_AS4_REPLAY_DETECTED",
-            ));
+            )),
+            Err(err) => Err(As4Error::from(err)),
         }
-        if map.len() >= self.max_entries {
-            return Err(As4Error::new(
-                As4FailureKind::LimitExceeded,
-                "CXML_AS4_REPLAY_FULL",
-            ));
-        }
-        map.insert(key, effective_expiry);
-        Ok(())
     }
 }
 
-fn hash_replay_key(message_id: &str) -> [u8; 32] {
-    let mut input = Vec::with_capacity(4 + message_id.len());
-    input.extend_from_slice(b"as4:");
-    input.extend_from_slice(message_id.as_bytes());
-    let dig = sha256_digest(&SHA256, &input);
-    let mut out = [0u8; 32];
-    if let Some(sl) = dig.as_ref().get(..32) {
-        out.copy_from_slice(sl);
+impl corexml_crypto::XmlReplayCache for InMemoryAs4ReplayCache {
+    fn check_and_record(
+        &self,
+        key_sha256: [u8; 32],
+        expires_at_unix: i64,
+        now_unix: i64,
+    ) -> Result<corexml_crypto::XmlReplayCheckOutcome, corexml_crypto::XmlSecurityError> {
+        self.inner
+            .check_and_record(key_sha256, expires_at_unix, now_unix)
     }
-    out
+}
+
+/// Fail-closed validation options for [`crate::As4MessageValidator::validate_with_options_async`],
+/// defaulting to an active bounded replay cache (`BoundedXmlReplayCache`).
+pub struct As4ValidationOptions {
+    /// Async replay cache rejecting duplicate ebMS 3.0 `MessageId`s (defaults to a fail-closed
+    /// [`corexml_crypto::BoundedXmlReplayCache`]).
+    pub replay_cache: Option<Box<dyn corexml_crypto::XmlAsyncReplayCache>>,
+    /// Optional privacy-safe security audit sink receiving AS4 validation outcomes.
+    pub audit_sink: Option<Arc<dyn XmlSecurityAuditSink>>,
+}
+
+impl fmt::Debug for As4ValidationOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("As4ValidationOptions")
+            .field("has_replay_cache", &self.replay_cache.is_some())
+            .field("has_audit_sink", &self.audit_sink.is_some())
+            .finish()
+    }
+}
+
+impl Default for As4ValidationOptions {
+    fn default() -> Self {
+        Self {
+            replay_cache: Some(Box::new(corexml_crypto::BoundedXmlReplayCache::default())),
+            audit_sink: None,
+        }
+    }
 }

@@ -1,6 +1,8 @@
 //! Reusable offline RFC 5280 ASN.1 DER X.509 CRL parser, signature verifier, and certificate
 //! extension inspection helpers (zero network calls, zero `unsafe`).
 
+use std::collections::HashSet;
+
 use aws_lc_rs::constant_time::verify_slices_are_equal;
 use der::asn1::{
     BitStringRef, GeneralizedTime, ObjectIdentifier, OctetStringRef, UintRef, UtcTime,
@@ -885,6 +887,72 @@ impl ParsedOfflineCrl<'_> {
             .iter()
             .any(|rev| ct_eq(rev.as_slice(), target))
     }
+
+    /// Converts this borrowed parsed CRL into an owned [`OwnedParsedOfflineCrl`] suitable for
+    /// long-lived caching inside [`crate::X509ChainTrustPolicy`].
+    #[must_use]
+    pub fn to_owned_crl(&self) -> OwnedParsedOfflineCrl {
+        OwnedParsedOfflineCrl {
+            tbs_der: self.tbs_der.to_vec(),
+            signature_algorithm: self.signature_algorithm,
+            issuer_der: self.issuer_der.to_vec(),
+            this_update_unix: self.this_update_unix,
+            next_update_unix: self.next_update_unix,
+            revoked_serials: self.revoked_serials.clone(),
+            signature_bytes: self.signature_bytes.to_vec(),
+        }
+    }
+}
+
+/// Owned pre-parsed offline RFC 5280 X.509 Certificate Revocation List (`CertificateList`),
+/// enabling one-time ASN.1 DER parsing at trust-policy construction time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnedParsedOfflineCrl {
+    /// Exact raw ASN.1 DER bytes of `tbsCertList`.
+    pub tbs_der: Vec<u8>,
+    /// Verified matching inner/outer strong signature algorithm.
+    pub signature_algorithm: XmlSignatureAlgorithm,
+    /// Exact raw ASN.1 DER bytes of the CRL `issuer` `Name`.
+    pub issuer_der: Vec<u8>,
+    /// CRL `thisUpdate` timestamp as Unix seconds (UTC).
+    pub this_update_unix: i64,
+    /// Optional CRL `nextUpdate` timestamp as Unix seconds (UTC).
+    pub next_update_unix: Option<i64>,
+    /// Normalized unsigned big-endian serial numbers revoked by this CRL.
+    pub revoked_serials: Vec<Vec<u8>>,
+    /// Raw CRL `signatureValue` bytes (bit-aligned).
+    pub signature_bytes: Vec<u8>,
+}
+
+impl OwnedParsedOfflineCrl {
+    /// Borrows this owned CRL as a [`ParsedOfflineCrl`].
+    #[must_use]
+    pub fn as_borrowed(&self) -> ParsedOfflineCrl<'_> {
+        ParsedOfflineCrl {
+            tbs_der: &self.tbs_der,
+            signature_algorithm: self.signature_algorithm,
+            issuer_der: &self.issuer_der,
+            this_update_unix: self.this_update_unix,
+            next_update_unix: self.next_update_unix,
+            revoked_serials: self.revoked_serials.clone(),
+            signature_bytes: &self.signature_bytes,
+        }
+    }
+
+    /// Returns `true` if `cert_serial_be` appears in this CRL's `revokedCertificates` list.
+    #[must_use]
+    pub fn is_serial_revoked(&self, cert_serial_be: &[u8]) -> bool {
+        let target = normalize_unsigned_serial(cert_serial_be);
+        self.revoked_serials
+            .iter()
+            .any(|rev| ct_eq(rev.as_slice(), target))
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum PreParsedOfflineCrl {
+    Valid(OwnedParsedOfflineCrl),
+    ParseError(XmlSecurityError),
 }
 
 /// Configuration for offline RFC 5280 CRL validation via [`X509OfflineCrlValidator`].
@@ -1319,6 +1387,162 @@ impl X509OfflineCrlValidator {
             }
 
             if parsed.is_serial_revoked(subject_serial) {
+                return Err(XmlSecurityError::new(
+                    XmlSecurityFailureKind::UntrustedSigner,
+                    "CXML_TRUST_CERT_REVOKED",
+                ));
+            }
+
+            saw_valid_not_revoked = true;
+        }
+
+        if saw_valid_not_revoked {
+            Ok(())
+        } else {
+            Err(last_err.unwrap_or_else(|| {
+                XmlSecurityError::new(
+                    XmlSecurityFailureKind::UntrustedSigner,
+                    "CXML_TRUST_REVOCATION_UNKNOWN",
+                )
+            }))
+        }
+    }
+
+    /// Pre-parses a batch of DER-encoded CRLs once so per-verification calls never repeat ASN.1
+    /// decoding while still preserving exact fail-closed error behavior for malformed entries.
+    pub(crate) fn preparse_crls(
+        crls_der: &[Vec<u8>],
+        max_crl_der_bytes: usize,
+    ) -> Vec<PreParsedOfflineCrl> {
+        crls_der
+            .iter()
+            .map(|der| match Self::parse_crl_der(der, max_crl_der_bytes) {
+                Ok(parsed) => PreParsedOfflineCrl::Valid(parsed.to_owned_crl()),
+                Err(err) => PreParsedOfflineCrl::ParseError(err),
+            })
+            .collect()
+    }
+
+    /// Validates a subject serial against pre-parsed CRLs with zero repeat ASN.1 DER parsing,
+    /// enforcing issuer matching, algorithm allowlists, cryptographic signatures (using optional
+    /// pre-verified static issuer signatures), per-call `thisUpdate`/`nextUpdate` freshness, and
+    /// revoked serial membership.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn validate_preparsed_crls_for_entry(
+        subject_serial_be: &[u8],
+        issuer_subject_der: &[u8],
+        issuer_pub_key: &XmlPublicKey,
+        issuer_can_sign_crl: bool,
+        issuer_fingerprint: &[u8],
+        preparsed_crls: &[PreParsedOfflineCrl],
+        verified_crl_sigs: Option<&HashSet<(usize, Vec<u8>)>>,
+        options: &OfflineCrlValidationOptions,
+    ) -> Result<(), XmlSecurityError> {
+        options.validate()?;
+        if preparsed_crls.is_empty() {
+            return Err(XmlSecurityError::new(
+                XmlSecurityFailureKind::UntrustedSigner,
+                "CXML_TRUST_REVOCATION_UNKNOWN",
+            ));
+        }
+        if !issuer_can_sign_crl {
+            return Err(XmlSecurityError::new(
+                XmlSecurityFailureKind::UntrustedSigner,
+                "CXML_TRUST_CRL_MISSING_CRLSIGN",
+            ));
+        }
+
+        let mut saw_valid_not_revoked = false;
+        let mut last_err: Option<XmlSecurityError> = None;
+
+        for (crl_idx, entry) in preparsed_crls.iter().enumerate() {
+            let owned = match entry {
+                PreParsedOfflineCrl::Valid(c) => c,
+                PreParsedOfflineCrl::ParseError(e) => {
+                    last_err = Some(e.clone());
+                    continue;
+                }
+            };
+
+            if !ct_eq(&owned.issuer_der, issuer_subject_der) {
+                continue;
+            }
+
+            let crl_digest = owned.signature_algorithm.digest_algorithm();
+            if !options.allowed_digest_algorithms.contains(&crl_digest) {
+                last_err = Some(XmlSecurityError::new(
+                    XmlSecurityFailureKind::UnsupportedAlgorithm,
+                    "CXML_TRUST_CRL_DISALLOWED_ALG",
+                ));
+                continue;
+            }
+
+            let already_sig_verified = verified_crl_sigs
+                .is_some_and(|set| set.contains(&(crl_idx, issuer_fingerprint.to_vec())));
+            if !already_sig_verified
+                && let Err(e) = verify_x509_raw_signature(
+                    issuer_pub_key,
+                    owned.signature_algorithm,
+                    options.minimum_rsa_key_size_bits,
+                    &owned.tbs_der,
+                    &owned.signature_bytes,
+                )
+                .map_err(|_| {
+                    XmlSecurityError::new(
+                        XmlSecurityFailureKind::AuthenticationFailed,
+                        "CXML_TRUST_CRL_SIGNATURE_INVALID",
+                    )
+                })
+            {
+                last_err = Some(e);
+                continue;
+            }
+
+            let next_upd = match owned.next_update_unix {
+                Some(nu) => Some(nu),
+                None if options.require_next_update => {
+                    last_err = Some(XmlSecurityError::new(
+                        XmlSecurityFailureKind::UntrustedSigner,
+                        "CXML_TRUST_REVOCATION_STALE",
+                    ));
+                    continue;
+                }
+                None => None,
+            };
+
+            if let Some(nu) = next_upd
+                && nu < owned.this_update_unix
+            {
+                last_err = Some(XmlSecurityError::new(
+                    XmlSecurityFailureKind::UntrustedSigner,
+                    "CXML_TRUST_REVOCATION_STALE",
+                ));
+                continue;
+            }
+
+            if owned
+                .this_update_unix
+                .saturating_sub(options.evaluation_time_unix)
+                > options.clock_skew_secs
+            {
+                last_err = Some(XmlSecurityError::new(
+                    XmlSecurityFailureKind::UntrustedSigner,
+                    "CXML_TRUST_REVOCATION_STALE",
+                ));
+                continue;
+            }
+
+            if let Some(nu) = next_upd
+                && options.evaluation_time_unix.saturating_sub(nu) > options.clock_skew_secs
+            {
+                last_err = Some(XmlSecurityError::new(
+                    XmlSecurityFailureKind::UntrustedSigner,
+                    "CXML_TRUST_REVOCATION_STALE",
+                ));
+                continue;
+            }
+
+            if owned.is_serial_revoked(subject_serial_be) {
                 return Err(XmlSecurityError::new(
                     XmlSecurityFailureKind::UntrustedSigner,
                     "CXML_TRUST_CERT_REVOKED",

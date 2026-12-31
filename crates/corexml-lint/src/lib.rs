@@ -1,5 +1,5 @@
 //! Consumer security policy AST linter (`cargo-corexml-audit`) mirroring `CoreXml.Analyzers`
-//! across 34 Rust-applicable rules (`CXML1001`–`CXML9009`), safe `--fix` autofixes, and
+//! across 36 Rust-applicable rules (`CXML1001`–`CXML9009`), safe `--fix` autofixes, and
 //! SARIF 2.1.0 reporting.
 
 #![forbid(unsafe_code)]

@@ -16,9 +16,10 @@ use corexml_core::{ScrubbedBuf, Utf8XmlReaderOptions, Utf8XmlWriter, Utf8XmlWrit
 use corexml_crypto::{
     DigestSink, XmlDecryptionKeyResolver, XmlDecryptionOptions, XmlDigestAlgorithm,
     XmlDigestSigner, XmlEncryptionOptions, XmlEncryptionProfile, XmlEncryptionRecipient,
-    XmlKeyInfo, XmlSignatureAlgorithm, XmlSignatureProfile, XmlSigningInput, XmlTrustPolicy,
-    c14n_algorithm_from_uri, decrypt_detached_binary, encrypt_detached_binary,
-    encrypt_detached_binary_with_type, sign_enveloped_xml, verify_xml_signature,
+    XmlKeyInfo, XmlSecurityFailureKind, XmlSecurityTelemetry, XmlSignatureAlgorithm,
+    XmlSignatureProfile, XmlSigningInput, XmlTrustPolicy, c14n_algorithm_from_uri,
+    decrypt_detached_binary, encrypt_detached_binary, encrypt_detached_binary_with_type,
+    sha256_hex_upper, sign_enveloped_xml, verify_xml_signature,
 };
 use corexml_dom::{XmlDocument, XmlDocumentOptions, XmlElementView, XmlIdAttributeRule};
 
@@ -429,6 +430,29 @@ impl As4MessageProtector {
 #[derive(Debug, Clone, Copy)]
 pub struct As4MessageValidator;
 
+pub(crate) struct VerifiedWsSecAs4Meta {
+    pub sig_alg: XmlSignatureAlgorithm,
+    pub signer_thumbprint_sha256: Option<String>,
+}
+
+pub(crate) fn map_as4_failure_kind(kind: As4FailureKind) -> XmlSecurityFailureKind {
+    match kind {
+        As4FailureKind::ReplayDetected | As4FailureKind::SecurityViolation => {
+            XmlSecurityFailureKind::AuthenticationFailed
+        }
+        As4FailureKind::UnsupportedAlgorithm => XmlSecurityFailureKind::UnsupportedAlgorithm,
+        As4FailureKind::LimitExceeded | As4FailureKind::DecompressionBomb => {
+            XmlSecurityFailureKind::LimitExceeded
+        }
+        As4FailureKind::PModeMismatch | As4FailureKind::ReceiptMismatch => {
+            XmlSecurityFailureKind::ProfileMismatch
+        }
+        As4FailureKind::InvalidInput | As4FailureKind::DtdProhibited => {
+            XmlSecurityFailureKind::InvalidInput
+        }
+    }
+}
+
 impl As4MessageValidator {
     /// Validates an inbound AS4 `multipart/related` package against `pmode`.
     pub fn validate(
@@ -439,6 +463,88 @@ impl As4MessageValidator {
         replay_cache_opt: Option<&dyn As4ReplayCache>,
         now_unix: i64,
     ) -> Result<ValidatedAs4Message, As4Error> {
+        let started = XmlSecurityTelemetry::start_timer(false);
+        let res: Result<_, As4Error> = (|| {
+            let (validated, sig_meta) = Self::validate_without_replay(
+                package,
+                pmode,
+                trust_policy_opt,
+                dec_resolver_opt,
+                now_unix,
+            )?;
+            // STEP 4: Replay check strictly AFTER signature verification succeeds!
+            let mut replay_hash = None;
+            if let Some(cache) = replay_cache_opt {
+                let msg_info = validated
+                    .messaging
+                    .user_message
+                    .as_ref()
+                    .map(|u| &u.message_info)
+                    .or_else(|| {
+                        validated
+                            .messaging
+                            .signal_message
+                            .as_ref()
+                            .map(|s| &s.message_info)
+                    });
+                if let Some(mi) = msg_info {
+                    cache.check_and_record(
+                        &mi.message_id,
+                        mi.timestamp_unix
+                            .saturating_add(pmode.max_message_age_secs)
+                            .saturating_add(pmode.max_timestamp_skew_secs),
+                        now_unix,
+                    )?;
+                    replay_hash = Some(crate::models::as4_replay_key_hash_hex(&mi.message_id));
+                }
+            }
+            Ok((validated, sig_meta, replay_hash))
+        })();
+        match res {
+            Ok((validated, sig_meta, replay_hash)) => {
+                XmlSecurityTelemetry::record_success(
+                    "as4",
+                    "validate",
+                    Some(pmode.signature_profile.name),
+                    sig_meta.as_ref().map(|m| m.sig_alg.uri()),
+                    sig_meta.as_ref().map(|m| m.sig_alg.security_tier()),
+                    sig_meta.and_then(|m| m.signer_thumbprint_sha256),
+                    replay_hash,
+                    started,
+                    None,
+                    Some(now_unix),
+                );
+                Ok(validated)
+            }
+            Err(err) => {
+                let stage = if err.kind == As4FailureKind::ReplayDetected {
+                    "replay"
+                } else {
+                    "validate"
+                };
+                XmlSecurityTelemetry::record_failure(
+                    "as4",
+                    "validate",
+                    stage,
+                    map_as4_failure_kind(err.kind),
+                    err.code,
+                    Some(pmode.signature_profile.name),
+                    started,
+                    None,
+                    Some(now_unix),
+                );
+                Err(err)
+            }
+        }
+    }
+
+    fn validate_without_replay(
+        package: &As4MimePackage,
+        pmode: &As4PMode,
+        trust_policy_opt: Option<&dyn XmlTrustPolicy>,
+        dec_resolver_opt: Option<&dyn XmlDecryptionKeyResolver>,
+        now_unix: i64,
+    ) -> Result<(ValidatedAs4Message, Option<VerifiedWsSecAs4Meta>), As4Error> {
         pmode.validate()?;
         if package.parts.is_empty() || package.parts.len() > pmode.limits.max_parts {
             return Err(As4Error::new(
@@ -681,6 +787,7 @@ impl As4MessageValidator {
                     profile: pmode.encryption_profile.clone(),
                     limits: pmode.limits.to_xml_security_limits(),
                     admission_gate: None,
+                    audit_sink: None,
                 };
                 let dec = decrypt_detached_binary(
                     raw_part.body.as_slice(),
@@ -745,7 +852,7 @@ impl As4MessageValidator {
 
         // STEP 3 (AS4 §3.1): Verify WS-Security multi-reference signature over
         // #messaging, #body, optional #timestamp, AND every uncompressed cid: attachment!
-        let (final_messaging, verified_body_utf8, verified_nrr_refs, was_signed) =
+        let (final_messaging, verified_body_utf8, verified_nrr_refs, was_signed, sig_meta) =
             if let Some(sig_el) = sig_el_opt {
                 let Some(trust) = trust_policy_opt else {
                     return Err(As4Error::new(
@@ -753,16 +860,21 @@ impl As4MessageValidator {
                         "CXML_AS4_MISSING_TRUST_POLICY",
                     ));
                 };
-                let (verified_msg_bytes, verified_body_bytes, verified_ts_opt, verified_refs) =
-                    verify_wssec_as4_signature(
-                        sig_el,
-                        msg_el,
-                        body_el,
-                        ts_el_opt,
-                        &staged_attachments,
-                        pmode,
-                        trust,
-                    )?;
+                let (
+                    verified_msg_bytes,
+                    verified_body_bytes,
+                    verified_ts_opt,
+                    verified_refs,
+                    sig_meta,
+                ) = verify_wssec_as4_signature(
+                    sig_el,
+                    msg_el,
+                    body_el,
+                    ts_el_opt,
+                    &staged_attachments,
+                    pmode,
+                    trust,
+                )?;
                 // Re-validate Timestamp strictly from verified canonical #timestamp bytes!
                 if let Some(ts_bytes) = verified_ts_opt {
                     let ts_doc = parse_soap_dom(ts_bytes.as_slice(), &pmode.limits)?;
@@ -772,45 +884,137 @@ impl As4MessageValidator {
                 let verified_msg =
                     parse_ebms3_messaging_xml(verified_msg_bytes.as_slice(), &pmode.limits)?;
                 validate_pmode_bindings(&verified_msg, pmode)?;
-                (verified_msg, verified_body_bytes, verified_refs, true)
+                (
+                    verified_msg,
+                    verified_body_bytes,
+                    verified_refs,
+                    true,
+                    Some(sig_meta),
+                )
             } else {
                 let body_opts = exc_c14n_opts(pmode.limits.max_soap_bytes.saturating_mul(2));
                 let body_bytes =
                     canonicalize_element(body_el, &body_opts).map_err(As4Error::from)?;
-                (prelim_messaging, body_bytes, Vec::new(), false)
+                (prelim_messaging, body_bytes, Vec::new(), false, None)
             };
 
-        // STEP 4: Replay check strictly AFTER signature verification succeeds!
-        if let Some(cache) = replay_cache_opt {
-            let msg_info = final_messaging
-                .user_message
-                .as_ref()
-                .map(|u| &u.message_info)
-                .or_else(|| {
-                    final_messaging
-                        .signal_message
-                        .as_ref()
-                        .map(|s| &s.message_info)
-                });
-            if let Some(mi) = msg_info {
-                cache.check_and_record(
-                    &mi.message_id,
-                    mi.timestamp_unix
+        Ok((
+            ValidatedAs4Message {
+                messaging: final_messaging,
+                attachments: staged_attachments,
+                verified_nrr_references: verified_nrr_refs,
+                verified_body_utf8,
+                was_signed,
+                was_encrypted: any_encrypted,
+            },
+            sig_meta,
+        ))
+    }
+
+    /// Async counterpart of [`Self::validate`] using [`crate::As4ValidationOptions`] (which
+    /// defaults to a fail-closed [`corexml_crypto::BoundedXmlReplayCache`]) and `"as4"`-scoped
+    /// SHA-256 replay keys.
+    pub async fn validate_with_options_async(
+        package: &As4MimePackage,
+        pmode: &As4PMode,
+        trust_policy_opt: Option<&dyn XmlTrustPolicy>,
+        dec_resolver_opt: Option<&dyn XmlDecryptionKeyResolver>,
+        options: &crate::models::As4ValidationOptions,
+        now_unix: i64,
+    ) -> Result<ValidatedAs4Message, As4Error> {
+        let sink = options.audit_sink.as_deref();
+        let started = XmlSecurityTelemetry::start_timer(sink.is_some());
+        let res: Result<_, As4Error> = async {
+            let (validated, sig_meta) = Self::validate_without_replay(
+                package,
+                pmode,
+                trust_policy_opt,
+                dec_resolver_opt,
+                now_unix,
+            )?;
+            let mut replay_hash = None;
+            if let Some(ref cache) = options.replay_cache {
+                let msg_info = validated
+                    .messaging
+                    .user_message
+                    .as_ref()
+                    .map(|u| &u.message_info)
+                    .or_else(|| {
+                        validated
+                            .messaging
+                            .signal_message
+                            .as_ref()
+                            .map(|s| &s.message_info)
+                    });
+                if let Some(mi) = msg_info {
+                    if mi.message_id.trim().is_empty() {
+                        return Err(As4Error::new(
+                            As4FailureKind::InvalidInput,
+                            "CXML_AS4_EMPTY_MESSAGE_ID",
+                        ));
+                    }
+                    let key = crate::models::as4_replay_key_sha256(&mi.message_id);
+                    let expiry = mi
+                        .timestamp_unix
                         .saturating_add(pmode.max_message_age_secs)
-                        .saturating_add(pmode.max_timestamp_skew_secs),
-                    now_unix,
-                )?;
+                        .saturating_add(pmode.max_timestamp_skew_secs);
+                    match cache
+                        .check_and_record_async(key, expiry, now_unix)
+                        .await
+                        .map_err(As4Error::from)?
+                    {
+                        corexml_crypto::XmlReplayCheckOutcome::Accepted => {
+                            replay_hash =
+                                Some(crate::models::as4_replay_key_hash_hex(&mi.message_id));
+                        }
+                        corexml_crypto::XmlReplayCheckOutcome::Replayed => {
+                            return Err(As4Error::new(
+                                As4FailureKind::ReplayDetected,
+                                "CXML_AS4_REPLAY_DETECTED",
+                            ));
+                        }
+                    }
+                }
+            }
+            Ok((validated, sig_meta, replay_hash))
+        }
+        .await;
+        match res {
+            Ok((validated, sig_meta, replay_hash)) => {
+                XmlSecurityTelemetry::record_success(
+                    "as4",
+                    "validate",
+                    Some(pmode.signature_profile.name),
+                    sig_meta.as_ref().map(|m| m.sig_alg.uri()),
+                    sig_meta.as_ref().map(|m| m.sig_alg.security_tier()),
+                    sig_meta.and_then(|m| m.signer_thumbprint_sha256),
+                    replay_hash,
+                    started,
+                    sink,
+                    Some(now_unix),
+                );
+                Ok(validated)
+            }
+            Err(err) => {
+                let stage = if err.kind == As4FailureKind::ReplayDetected {
+                    "replay"
+                } else {
+                    "validate"
+                };
+                XmlSecurityTelemetry::record_failure(
+                    "as4",
+                    "validate",
+                    stage,
+                    map_as4_failure_kind(err.kind),
+                    err.code,
+                    Some(pmode.signature_profile.name),
+                    started,
+                    sink,
+                    Some(now_unix),
+                );
+                Err(err)
             }
         }
-
-        Ok(ValidatedAs4Message {
-            messaging: final_messaging,
-            attachments: staged_attachments,
-            verified_nrr_references: verified_nrr_refs,
-            verified_body_utf8,
-            was_signed,
-            was_encrypted: any_encrypted,
-        })
     }
 }
 
@@ -953,20 +1157,20 @@ pub fn validate_user_message(
         prof.limits = pmode.limits.to_xml_security_limits();
         let verified =
             verify_xml_signature(soap_part.body.as_slice(), &prof, trust_policy, None, None)?;
-        verified
-            .primary_target_xml_utf8()
-            .ok_or_else(|| {
-                As4Error::new(
-                    As4FailureKind::SecurityViolation,
-                    "CXML_AS4_MISSING_VERIFIED_TARGET",
-                )
-            })?
-            .to_vec()
+        let raw = verified.primary_target_xml_utf8().ok_or_else(|| {
+            As4Error::new(
+                As4FailureKind::SecurityViolation,
+                "CXML_AS4_MISSING_VERIFIED_TARGET",
+            )
+        })?;
+        let mut buf = ScrubbedBuf::with_capacity(raw.len());
+        buf.extend_from_slice(raw);
+        buf
     } else {
-        soap_part.body.as_slice().to_vec()
+        soap_part.body.clone()
     };
 
-    let messaging = parse_ebms3_soap_envelope(&verified_bytes, &pmode.limits)?;
+    let messaging = parse_ebms3_soap_envelope(verified_bytes.as_slice(), &pmode.limits)?;
     validate_pmode_bindings(&messaging, pmode)?;
     let um = messaging.user_message.ok_or_else(|| {
         As4Error::new(
@@ -1056,6 +1260,7 @@ pub fn validate_user_message(
                 profile: pmode.encryption_profile.clone(),
                 limits: pmode.limits.to_xml_security_limits(),
                 admission_gate: None,
+                audit_sink: None,
             };
             let dec = decrypt_detached_binary(
                 part.body.as_slice(),
@@ -1348,6 +1553,7 @@ pub(crate) fn verify_wssec_as4_signature(
         ScrubbedBuf,
         Option<ScrubbedBuf>,
         Vec<EbMs3NonRepudiationReference>,
+        VerifiedWsSecAs4Meta,
     ),
     As4Error,
 > {
@@ -1423,6 +1629,22 @@ pub(crate) fn verify_wssec_as4_signature(
     let si_opts = c14n_opts_for(c14n_alg, max_c14n);
     let canonical_si = canonicalize_element(si_el, &si_opts).map_err(As4Error::from)?;
     let sig_bytes = decode_b64_compact(sv_el.inner_text().as_str())?;
+    // Fail-fast IEEE P1363 fixed-width ECDSA signature length enforcement (rejects DER or
+    // truncated/padded ECDSA signatures before candidate key iteration).
+    let expected_ecdsa_p1363_len = match sig_alg {
+        XmlSignatureAlgorithm::EcdsaP256Sha256 => Some(64usize),
+        XmlSignatureAlgorithm::EcdsaP384Sha384 => Some(96usize),
+        XmlSignatureAlgorithm::EcdsaP521Sha512 => Some(132usize),
+        _ => None,
+    };
+    if let Some(expected_len) = expected_ecdsa_p1363_len
+        && sig_bytes.len() != expected_len
+    {
+        return Err(As4Error::new(
+            As4FailureKind::SecurityViolation,
+            "CXML_AS4_SIGNATURE_INVALID",
+        ));
+    }
     let candidates = trust_policy.resolve_verification_keys(&key_info)?;
     if candidates.is_empty() {
         return Err(As4Error::new(
@@ -1589,7 +1811,21 @@ pub(crate) fn verify_wssec_as4_signature(
         ));
     };
 
-    Ok((v_msg, v_body, verified_ts_bytes, verified_refs))
+    let signer_thumbprint_sha256 = key_info
+        .x509_certificates_der
+        .first()
+        .map(|der| sha256_hex_upper(der));
+
+    Ok((
+        v_msg,
+        v_body,
+        verified_ts_bytes,
+        verified_refs,
+        VerifiedWsSecAs4Meta {
+            sig_alg,
+            signer_thumbprint_sha256,
+        },
+    ))
 }
 
 pub(crate) fn validate_wsu_timestamp_elem(
@@ -1807,17 +2043,48 @@ fn splice_into_wsse_security(
     let soap_str = std::str::from_utf8(soap_utf8)
         .map_err(|_| As4Error::new(As4FailureKind::InvalidInput, "CXML_AS4_INVALID_UTF8"))?;
     let close_tag = "</wsse:Security>";
-    let Some(pos) = soap_str.find(close_tag) else {
+    let (head, mid, tail) = if let Some(pos) = soap_str.find(close_tag) {
+        (
+            soap_str.get(..pos).unwrap_or(""),
+            sig_xml,
+            soap_str.get(pos..).unwrap_or(""),
+        )
+    } else if let Some(start) = soap_str.find("<wsse:Security")
+        && let Some(rel_end) = soap_str.get(start..).and_then(|s| s.find("/>"))
+    {
+        let self_close_pos = start.saturating_add(rel_end);
+        let head = soap_str.get(..self_close_pos).unwrap_or("");
+        let rest = soap_str
+            .get(self_close_pos.saturating_add(2)..)
+            .unwrap_or("");
+        let total = head
+            .len()
+            .saturating_add(1)
+            .saturating_add(sig_xml.len())
+            .saturating_add(close_tag.len())
+            .saturating_add(rest.len());
+        if total > limits.max_soap_bytes {
+            return Err(As4Error::new(
+                As4FailureKind::LimitExceeded,
+                "CXML_AS4_LIMIT_SOAP_BYTES",
+            ));
+        }
+        let mut out = ScrubbedBuf::with_capacity(total);
+        out.extend_from_slice(head.as_bytes());
+        out.extend_from_slice(b">");
+        out.extend_from_slice(sig_xml.as_bytes());
+        out.extend_from_slice(close_tag.as_bytes());
+        out.extend_from_slice(rest.as_bytes());
+        return Ok(out);
+    } else {
         return Err(As4Error::new(
             As4FailureKind::InvalidInput,
             "CXML_AS4_MISSING_SECURITY_HEADER",
         ));
     };
-    let head = soap_str.get(..pos).unwrap_or("");
-    let tail = soap_str.get(pos..).unwrap_or("");
     let total = head
         .len()
-        .saturating_add(sig_xml.len())
+        .saturating_add(mid.len())
         .saturating_add(tail.len());
     if total > limits.max_soap_bytes {
         return Err(As4Error::new(
@@ -1827,7 +2094,7 @@ fn splice_into_wsse_security(
     }
     let mut out = ScrubbedBuf::with_capacity(total);
     out.extend_from_slice(head.as_bytes());
-    out.extend_from_slice(sig_xml.as_bytes());
+    out.extend_from_slice(mid.as_bytes());
     out.extend_from_slice(tail.as_bytes());
     Ok(out)
 }

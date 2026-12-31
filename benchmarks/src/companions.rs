@@ -191,12 +191,92 @@ pub fn run_companions(verify_only: bool) {
         });
     }
 
-    // 5. FHIR R4 XML <-> JSON round-trip
+    // 5. FHIR R4 XML <-> JSON round-trip (single Organization, rich Patient, Bundle-50, Bundle-250)
     let fhir_xml = br#"<Organization xmlns="http://hl7.org/fhir"><id value="org-1"/><active value="true"/><name value="Acme Health QHIN"/><identifier><system value="urn:ietf:rfc:3986"/><value value="urn:oid:2.16.840.1.113883.3.7204.1"/></identifier><telecom><system value="url"/><value value="https://qhin.example.org/fhir"/></telecom></Organization>"#;
     let json_opts = XmlJsonTranscodeOptions::default();
     let fhir_json = fhir_xml_to_json(fhir_xml, &json_opts).expect("fhir xml->json");
     let fhir_rt = fhir_json_to_xml(fhir_json.as_slice(), &json_opts).expect("fhir json->xml");
     assert!(!fhir_rt.is_empty());
+
+    let fhir_patient_xml = concat!(
+        r#"<Patient xmlns="http://hl7.org/fhir">"#,
+        r#"<id value="pat-bench-1"/>"#,
+        r#"<text><status value="generated"/><div xmlns="http://www.w3.org/1999/xhtml"><p>Patient <b>Jane Doe</b> &amp; clinical summary</p></div></text>"#,
+        r#"<identifier><use value="official"/><system value="urn:oid:2.16.840.1.113883.4.1"/><value value="MRN-90042"/></identifier>"#,
+        r#"<active value="true"/>"#,
+        r#"<name><use value="official"/><family value="Doe"/><given value="Jane"/><given value="Marie"/></name>"#,
+        r#"<telecom><system value="phone"/><value value="+1-555-0100"/><use value="home"/><rank value="1"/></telecom>"#,
+        r#"<gender value="female"/>"#,
+        r#"<birthDate value="1985-04-12"><extension url="http://hl7.org/fhir/StructureDefinition/patient-birthTime"><valueDateTime value="1985-04-12T08:15:00Z"/></extension></birthDate>"#,
+        r#"<deceasedBoolean value="false"/>"#,
+        r#"<address><use value="home"/><line value="123 Main St"/><city value="Columbus"/><state value="OH"/><postalCode value="43215"/><country value="US"/></address>"#,
+        r#"<contact><name><family value="Doe"/><given value="John"/></name><gender value="male"/></contact>"#,
+        r#"<communication><language><coding><system value="urn:ietf:bcp:47"/><code value="en"/></coding></language><preferred value="true"/></communication>"#,
+        r#"</Patient>"#
+    );
+    let fhir_patient_bytes = fhir_patient_xml.as_bytes();
+    let fhir_patient_json =
+        fhir_xml_to_json(fhir_patient_bytes, &json_opts).expect("patient xml->json");
+    let fhir_patient_rt =
+        fhir_json_to_xml(fhir_patient_json.as_slice(), &json_opts).expect("patient json->xml");
+    assert!(
+        std::str::from_utf8(fhir_patient_json.as_slice())
+            .unwrap_or("")
+            .contains("\"resourceType\":\"Patient\"")
+    );
+    assert!(!fhir_patient_rt.is_empty());
+
+    let build_fhir_bundle = |entries: usize| -> String {
+        let mut s = format!(
+            r#"<Bundle xmlns="http://hl7.org/fhir"><id value="bnd-{entries}"/><type value="searchset"/><total value="{entries}"/>"#
+        );
+        for i in 0..entries {
+            match i % 3 {
+                0 => s.push_str(&format!(
+                    r#"<entry><fullUrl value="https://qhin.example.org/fhir/Patient/p-{i}"/><resource><Patient xmlns="http://hl7.org/fhir"><id value="p-{i}"/><active value="true"/><name><family value="Doe{i}"/><given value="Jane"/></name><gender value="female"/><birthDate value="1985-04-12"/></Patient></resource><search><mode value="match"/><score value="0.9500"/></search></entry>"#
+                )),
+                1 => s.push_str(&format!(
+                    r#"<entry><fullUrl value="https://qhin.example.org/fhir/Observation/o-{i}"/><resource><Observation xmlns="http://hl7.org/fhir"><id value="o-{i}"/><status value="final"/><code><coding><system value="http://loinc.org"/><code value="8310-5"/></coding></code><subject><reference value="Patient/p-{i}"/></subject><valueQuantity><value value="98.60"/><unit value="degF"/></valueQuantity></Observation></resource><search><mode value="include"/></search></entry>"#
+                )),
+                _ => s.push_str(&format!(
+                    r#"<entry><fullUrl value="https://qhin.example.org/fhir/Organization/org-{i}"/><resource><Organization xmlns="http://hl7.org/fhir"><id value="org-{i}"/><active value="true"/><name value="Hospital {i}"/></Organization></resource></entry>"#
+                )),
+            }
+        }
+        s.push_str("</Bundle>");
+        s
+    };
+
+    let bundle_50_xml = build_fhir_bundle(50);
+    let bundle_50_bytes = bundle_50_xml.as_bytes();
+    let bundle_50_json = fhir_xml_to_json(bundle_50_bytes, &json_opts).expect("b50 xml->json");
+    let bundle_50_rt =
+        fhir_json_to_xml(bundle_50_json.as_slice(), &json_opts).expect("b50 json->xml");
+    assert!(
+        std::str::from_utf8(bundle_50_json.as_slice())
+            .unwrap_or("")
+            .contains("\"total\":50")
+    );
+    assert!(!bundle_50_rt.is_empty());
+
+    let bundle_250_opts = XmlJsonTranscodeOptions {
+        max_elements: 200_000,
+        max_document_bytes: 16 * 1024 * 1024,
+        ..XmlJsonTranscodeOptions::default()
+    };
+    let bundle_250_xml = build_fhir_bundle(250);
+    let bundle_250_bytes = bundle_250_xml.as_bytes();
+    let bundle_250_json =
+        fhir_xml_to_json(bundle_250_bytes, &bundle_250_opts).expect("b250 xml->json");
+    let bundle_250_rt =
+        fhir_json_to_xml(bundle_250_json.as_slice(), &bundle_250_opts).expect("b250 json->xml");
+    assert!(
+        std::str::from_utf8(bundle_250_json.as_slice())
+            .unwrap_or("")
+            .contains("\"total\":250")
+    );
+    assert!(!bundle_250_rt.is_empty());
+
     if !verify_only {
         measure_us("corexml-json", "fhir_r4_xml_to_json", fhir_xml.len(), 15, 100, || {
             fhir_xml_to_json(fhir_xml, &json_opts).expect("xml->json")
@@ -204,6 +284,60 @@ pub fn run_companions(verify_only: bool) {
         measure_us("corexml-json", "fhir_r4_json_to_xml", fhir_json.len(), 15, 100, || {
             fhir_json_to_xml(fhir_json.as_slice(), &json_opts).expect("json->xml")
         });
+        measure_us(
+            "corexml-json",
+            "fhir_r4_patient_xml_to_json",
+            fhir_patient_bytes.len(),
+            15,
+            100,
+            || fhir_xml_to_json(fhir_patient_bytes, &json_opts).expect("patient xml->json"),
+        );
+        measure_us(
+            "corexml-json",
+            "fhir_r4_patient_json_to_xml",
+            fhir_patient_json.len(),
+            15,
+            100,
+            || {
+                fhir_json_to_xml(fhir_patient_json.as_slice(), &json_opts)
+                    .expect("patient json->xml")
+            },
+        );
+        measure_us(
+            "corexml-json",
+            "fhir_r4_bundle_50_xml_to_json",
+            bundle_50_bytes.len(),
+            5,
+            25,
+            || fhir_xml_to_json(bundle_50_bytes, &json_opts).expect("b50 xml->json"),
+        );
+        measure_us(
+            "corexml-json",
+            "fhir_r4_bundle_50_json_to_xml",
+            bundle_50_json.len(),
+            5,
+            25,
+            || fhir_json_to_xml(bundle_50_json.as_slice(), &json_opts).expect("b50 json->xml"),
+        );
+        measure_us(
+            "corexml-json",
+            "fhir_r4_bundle_250_xml_to_json",
+            bundle_250_bytes.len(),
+            3,
+            15,
+            || fhir_xml_to_json(bundle_250_bytes, &bundle_250_opts).expect("b250 xml->json"),
+        );
+        measure_us(
+            "corexml-json",
+            "fhir_r4_bundle_250_json_to_xml",
+            bundle_250_json.len(),
+            3,
+            15,
+            || {
+                fhir_json_to_xml(bundle_250_json.as_slice(), &bundle_250_opts)
+                    .expect("b250 json->xml")
+            },
+        );
     }
 
     // 6. SVG 1.1/2 allowlist sanitization

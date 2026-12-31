@@ -43,21 +43,22 @@ pub use metadata::{
     write_entity_descriptor,
 };
 pub use models::{
-    InMemorySaml2ReplayCache, Saml2Assertion, Saml2Attribute, Saml2AttributeStatement,
-    Saml2AudienceRestriction, Saml2AuthnContext, Saml2AuthnRequest, Saml2AuthnStatement,
-    Saml2Conditions, Saml2Endpoint, Saml2EntitiesDescriptor, Saml2EntityDescriptor,
-    Saml2IdpSsoDescriptor, Saml2IndexedEndpoint, Saml2Issuer, Saml2KeyDescriptor, Saml2KeyUse,
-    Saml2LogoutRequest, Saml2LogoutResponse, Saml2NameId, Saml2ReplayCache, Saml2Response,
-    Saml2SpSsoDescriptor, Saml2Status, Saml2StatusCode, Saml2Subject, Saml2SubjectConfirmation,
-    Saml2SubjectConfirmationData, Saml2TrustedEntity, Saml2VerificationOptions,
-    Saml2VerifiedAssertion, Saml2VerifiedResponse,
+    DEFAULT_SAML2_MAX_ASSERTION_LIFETIME_SECS, InMemorySaml2ReplayCache, Saml2Assertion,
+    Saml2Attribute, Saml2AttributeStatement, Saml2AudienceRestriction, Saml2AuthnContext,
+    Saml2AuthnRequest, Saml2AuthnStatement, Saml2Conditions, Saml2Endpoint,
+    Saml2EntitiesDescriptor, Saml2EntityDescriptor, Saml2IdpSsoDescriptor, Saml2IndexedEndpoint,
+    Saml2Issuer, Saml2KeyDescriptor, Saml2KeyUse, Saml2LogoutRequest, Saml2LogoutResponse,
+    Saml2NameId, Saml2ReplayCache, Saml2Response, Saml2SpSsoDescriptor, Saml2Status,
+    Saml2StatusCode, Saml2Subject, Saml2SubjectConfirmation, Saml2SubjectConfirmationData,
+    Saml2TrustedEntity, Saml2VerificationOptions, Saml2VerifiedAssertion, Saml2VerifiedResponse,
+    saml2_replay_key_hash_hex, saml2_replay_key_sha256,
 };
 pub use profiles::{Saml2EncryptionProfiles, Saml2SignatureProfiles};
 pub use protocol::{
     parse_assertion, parse_authn_request, parse_logout_request, parse_logout_response,
     parse_response, sign_assertion, sign_authn_request, sign_logout_request, sign_response,
-    verify_signed_assertion, verify_signed_assertion_strict, verify_signed_response,
-    write_assertion, write_authn_request, write_logout_request, write_logout_response,
-    write_response,
+    verify_signed_assertion, verify_signed_assertion_async, verify_signed_assertion_strict,
+    verify_signed_response, verify_signed_response_async, write_assertion, write_authn_request,
+    write_logout_request, write_logout_response, write_response,
 };
 pub use scanner::{Saml2WireInspection, inspect_wire_safety};

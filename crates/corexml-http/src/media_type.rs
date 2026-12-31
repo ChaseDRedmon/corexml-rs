@@ -322,17 +322,36 @@ pub fn decode_http_xml_bytes(
     }
 
     // BOM takes precedence over generic utf-16 and single-byte labels (RFC 7303 §3.2).
+    // Reject duplicate leading BOMs so a second U+FEFF cannot be smuggled into downstream readers.
     match detected {
         XmlDetectedEncoding::Utf8WithBom => {
             let body = bytes.get(3..).unwrap_or(&[]);
+            if body.starts_with(&[0xEF, 0xBB, 0xBF]) {
+                return Err(HttpXmlError::new(
+                    HttpXmlFailureKind::InvalidEncoding,
+                    "CXML_HTTP_DUPLICATE_BOM",
+                ));
+            }
             return copy_strict_utf8(body, max_bytes);
         }
         XmlDetectedEncoding::Utf16LittleEndianWithBom => {
             let body = bytes.get(2..).unwrap_or(&[]);
+            if body.starts_with(&[0xFF, 0xFE]) {
+                return Err(HttpXmlError::new(
+                    HttpXmlFailureKind::InvalidEncoding,
+                    "CXML_HTTP_DUPLICATE_BOM",
+                ));
+            }
             return decode_utf16(body, true, max_bytes);
         }
         XmlDetectedEncoding::Utf16BigEndianWithBom => {
             let body = bytes.get(2..).unwrap_or(&[]);
+            if body.starts_with(&[0xFE, 0xFF]) {
+                return Err(HttpXmlError::new(
+                    HttpXmlFailureKind::InvalidEncoding,
+                    "CXML_HTTP_DUPLICATE_BOM",
+                ));
+            }
             return decode_utf16(body, false, max_bytes);
         }
         XmlDetectedEncoding::Utf32LittleEndianWithBom
@@ -495,7 +514,68 @@ fn decode_utf16(
         }
         out.extend_from_slice(s.as_bytes());
     }
+    validate_utf16_xml_decl_encoding(out.as_slice(), little_endian)?;
     Ok(out)
+}
+
+fn validate_utf16_xml_decl_encoding(
+    decoded_utf8: &[u8],
+    little_endian: bool,
+) -> Result<(), HttpXmlError> {
+    let Ok(s) = std::str::from_utf8(decoded_utf8) else {
+        return Ok(());
+    };
+    let Some(rest) = s.strip_prefix("<?xml") else {
+        return Ok(());
+    };
+    if !rest
+        .bytes()
+        .next()
+        .is_some_and(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+    {
+        return Ok(());
+    }
+    let Some(end) = rest.find("?>") else {
+        return Ok(());
+    };
+    let decl = rest.get(..end).unwrap_or("");
+    let Some(enc_pos) = decl.find("encoding") else {
+        return Ok(());
+    };
+    let after_enc = decl
+        .get(enc_pos + 8..)
+        .unwrap_or("")
+        .trim_start_matches([' ', '\t', '\r', '\n']);
+    let Some(after_eq) = after_enc.strip_prefix('=') else {
+        return Ok(());
+    };
+    let after_eq = after_eq.trim_start_matches([' ', '\t', '\r', '\n']);
+    let Some(quote) = after_eq.bytes().next().filter(|&b| b == b'"' || b == b'\'') else {
+        return Ok(());
+    };
+    let tail = after_eq.get(1..).unwrap_or("");
+    let Some(q_end) = tail.find(char::from(quote)) else {
+        return Ok(());
+    };
+    let declared = tail.get(..q_end).unwrap_or("").trim().to_ascii_lowercase();
+    let compatible = if little_endian {
+        matches!(
+            declared.as_str(),
+            "utf-16" | "utf-16le" | "utf16" | "utf16le"
+        )
+    } else {
+        matches!(
+            declared.as_str(),
+            "utf-16" | "utf-16be" | "utf16" | "utf16be"
+        )
+    };
+    if !compatible {
+        return Err(HttpXmlError::new(
+            HttpXmlFailureKind::InvalidEncoding,
+            "CXML_HTTP_BOM_DECL_CONFLICT",
+        ));
+    }
+    Ok(())
 }
 
 fn decode_latin1(bytes: &[u8], max_bytes: usize) -> Result<ScrubbedBuf, HttpXmlError> {

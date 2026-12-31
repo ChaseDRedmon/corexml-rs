@@ -27,6 +27,7 @@ serde = { workspace = true }
 thiserror = { workspace = true }
 tower-layer = { workspace = true }
 tower-service = { workspace = true }
+tracing = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true }

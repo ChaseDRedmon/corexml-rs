@@ -27,6 +27,7 @@ corexml-dom = { workspace = true }
 corexml-xpath = { workspace = true }
 der = { workspace = true }
 thiserror = { workspace = true }
+tracing = { workspace = true }
 x509-cert = { workspace = true }
 zeroize = { workspace = true }
 

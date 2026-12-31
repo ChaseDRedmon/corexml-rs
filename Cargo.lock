@@ -335,6 +335,7 @@ dependencies = [
  "tower",
  "tower-layer",
  "tower-service",
+ "tracing",
 ]
 
 [[package]]
@@ -422,6 +423,7 @@ dependencies = [
  "corexml-xpath",
  "der",
  "thiserror",
+ "tracing",
  "x509-cert",
  "zeroize",
 ]

@@ -2,7 +2,8 @@
 //! (`X509ChainTrustPolicy`) backed by `aws-lc-rs` with zero operating-system trust store leaks
 //! and zero network calls.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use der::{Decode, Encode};
@@ -12,9 +13,9 @@ use crate::algorithms::XmlDigestAlgorithm;
 use crate::crl::{
     DEFAULT_MAX_CRL_DER_BYTES, OID_EXT_AKI, OID_EXT_BASIC_CONSTRAINTS, OID_EXT_CERT_POLICIES,
     OID_EXT_EKU, OID_EXT_KEY_USAGE, OID_EXT_SAN, OID_EXT_SKI, OfflineCrlValidationOptions,
-    X509OfflineCrlValidator, bit_is_set, cert_validity_unix, ct_eq, extract_aki_key_id,
-    extract_basic_constraints, extract_eku_oids, extract_key_usage_bits, extract_san_dns_and_uris,
-    extract_ski, parse_cert_signature_parts, verify_x509_raw_signature,
+    PreParsedOfflineCrl, X509OfflineCrlValidator, bit_is_set, cert_validity_unix, ct_eq,
+    extract_aki_key_id, extract_basic_constraints, extract_eku_oids, extract_key_usage_bits,
+    extract_san_dns_and_uris, extract_ski, parse_cert_signature_parts, verify_x509_raw_signature,
 };
 use crate::error::{XmlSecurityError, XmlSecurityFailureKind};
 use crate::key_info::{XmlKeyInfoMatchMode, XmlKeyInfoMatcher, sha256_hex_upper};
@@ -104,6 +105,10 @@ pub struct X509ChainTrustPolicyOptions {
     pub max_certificate_der_bytes: usize,
     /// Maximum DER byte length accepted for any offline CRL (default: `8 MiB`).
     pub max_crl_der_bytes: usize,
+    /// Maximum number of verified leaf certificate chains retained in the bounded LRU cache
+    /// (`1..=4096`, default: `64`). Untrusted leaves are never cached; validity windows and
+    /// offline CRL freshness are always re-checked on every cache hit.
+    pub max_cached_leaf_certificates: usize,
 }
 
 impl Default for X509ChainTrustPolicyOptions {
@@ -132,6 +137,7 @@ impl Default for X509ChainTrustPolicyOptions {
             ],
             max_certificate_der_bytes: 16_384,
             max_crl_der_bytes: DEFAULT_MAX_CRL_DER_BYTES,
+            max_cached_leaf_certificates: 64,
         }
     }
 }
@@ -153,6 +159,7 @@ pub struct ValidatedX509Chain {
 struct ParsedCertEntry {
     der: Vec<u8>,
     fingerprint: Vec<u8>,
+    serial_number_be: Vec<u8>,
     subject_der: Vec<u8>,
     issuer_der: Vec<u8>,
     ski: Option<Vec<u8>>,
@@ -162,6 +169,10 @@ struct ParsedCertEntry {
     not_after_unix: i64,
     basic_constraints: Option<(bool, Option<u64>)>,
     key_usage: Option<(Vec<u8>, u8)>,
+    can_sign_crl: bool,
+    eku_oids: Vec<String>,
+    san_dns_names: Vec<String>,
+    san_uri_names: Vec<String>,
     has_unhandled_critical_ext: bool,
     subject_string: String,
 }
@@ -196,6 +207,12 @@ impl ParsedCertEntry {
         let (not_before_unix, not_after_unix) = cert_validity_unix(&cert)?;
         let basic_constraints = extract_basic_constraints(&cert)?;
         let key_usage = extract_key_usage_bits(&cert)?;
+        let can_sign_crl = match key_usage {
+            Some((ref bytes, unused)) => bit_is_set(bytes, unused, 6),
+            None => true,
+        };
+        let eku_oids = extract_eku_oids(&cert)?;
+        let (san_dns_names, san_uri_names) = extract_san_dns_and_uris(&cert)?;
         let ski = extract_ski(&cert)?;
         let aki = extract_aki_key_id(&cert)?;
         let has_unhandled_critical_ext =
@@ -210,11 +227,13 @@ impl ParsedCertEntry {
                     })
                 });
         let fingerprint = XmlDigestAlgorithm::Sha256.digest_bytes(der);
+        let serial_number_be = cert.tbs_certificate.serial_number.as_bytes().to_vec();
         let subject_string = cert.tbs_certificate.subject.to_string();
 
         Ok(Self {
             der: der.to_vec(),
             fingerprint,
+            serial_number_be,
             subject_der,
             issuer_der,
             ski,
@@ -224,6 +243,10 @@ impl ParsedCertEntry {
             not_after_unix,
             basic_constraints,
             key_usage,
+            can_sign_crl,
+            eku_oids,
+            san_dns_names,
+            san_uri_names,
             has_unhandled_critical_ext,
             subject_string,
         })
@@ -234,15 +257,74 @@ impl ParsedCertEntry {
     }
 }
 
+#[derive(Debug, Clone)]
+struct CachedLeafEntry {
+    chain: Vec<ParsedCertEntry>,
+    validated: ValidatedX509Chain,
+}
+
+#[derive(Debug)]
+struct LeafCertCache {
+    max_entries: usize,
+    entries: HashMap<String, CachedLeafEntry>,
+    order: VecDeque<String>,
+}
+
+impl LeafCertCache {
+    fn new(max_entries: usize) -> Self {
+        Self {
+            max_entries: max_entries.max(1),
+            entries: HashMap::with_capacity(max_entries.min(16)),
+            order: VecDeque::with_capacity(max_entries.min(16)),
+        }
+    }
+
+    fn get_and_promote(&mut self, key: &str) -> Option<CachedLeafEntry> {
+        let found = self.entries.get(key).cloned()?;
+        if let Some(pos) = self.order.iter().position(|k| k == key) {
+            let _ = self.order.remove(pos);
+        }
+        self.order.push_back(key.to_owned());
+        Some(found)
+    }
+
+    fn insert(&mut self, key: String, value: CachedLeafEntry) {
+        if self.entries.contains_key(&key) {
+            if let Some(pos) = self.order.iter().position(|k| k == &key) {
+                let _ = self.order.remove(pos);
+            }
+            self.order.push_back(key.clone());
+            self.entries.insert(key, value);
+            return;
+        }
+        while self.entries.len() >= self.max_entries {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            self.entries.remove(&oldest);
+        }
+        self.order.push_back(key.clone());
+        self.entries.insert(key, value);
+    }
+
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
+
 /// Fail-closed offline RFC 5280 X.509 certificate chain trust policy backed by `aws-lc-rs`.
 ///
-/// Never consults operating-system trust stores and performs zero network I/O.
-#[derive(Debug, Clone)]
+/// Pre-parses trusted roots, intermediates, known signers, and offline CRLs once at construction
+/// time, caches anchor-verified leaf chains in a bounded LRU cache (never caching untrusted
+/// leaves), and re-checks validity windows and offline CRL freshness on every call. Never consults
+/// operating-system trust stores and performs zero network I/O.
+#[derive(Debug)]
 pub struct X509ChainTrustPolicy {
     roots: Vec<ParsedCertEntry>,
     intermediates: Vec<ParsedCertEntry>,
-    known_signers_der: Vec<Vec<u8>>,
-    offline_crls_der: Vec<Vec<u8>>,
+    known_signers: Vec<ParsedCertEntry>,
+    preparsed_crls: Vec<PreParsedOfflineCrl>,
+    verified_crl_sigs: HashSet<(usize, Vec<u8>)>,
     revocation_policy: X509RevocationPolicy,
     revocation_scope: X509RevocationScope,
     required_eku_oids: Vec<String>,
@@ -258,6 +340,37 @@ pub struct X509ChainTrustPolicy {
     allowed_digest_algorithms: Vec<XmlDigestAlgorithm>,
     max_certificate_der_bytes: usize,
     max_crl_der_bytes: usize,
+    max_cached_leaf_certificates: usize,
+    leaf_cache: Mutex<LeafCertCache>,
+}
+
+impl Clone for X509ChainTrustPolicy {
+    fn clone(&self) -> Self {
+        Self {
+            roots: self.roots.clone(),
+            intermediates: self.intermediates.clone(),
+            known_signers: self.known_signers.clone(),
+            preparsed_crls: self.preparsed_crls.clone(),
+            verified_crl_sigs: self.verified_crl_sigs.clone(),
+            revocation_policy: self.revocation_policy,
+            revocation_scope: self.revocation_scope,
+            required_eku_oids: self.required_eku_oids.clone(),
+            require_digital_signature_key_usage: self.require_digital_signature_key_usage,
+            allowed_subject_names: self.allowed_subject_names.clone(),
+            allowed_dns_names: self.allowed_dns_names.clone(),
+            allowed_uri_names: self.allowed_uri_names.clone(),
+            evaluation_time_unix: self.evaluation_time_unix,
+            clock_skew_secs: self.clock_skew_secs,
+            enforce_validity_window: self.enforce_validity_window,
+            max_chain_depth: self.max_chain_depth,
+            minimum_rsa_key_size_bits: self.minimum_rsa_key_size_bits,
+            allowed_digest_algorithms: self.allowed_digest_algorithms.clone(),
+            max_certificate_der_bytes: self.max_certificate_der_bytes,
+            max_crl_der_bytes: self.max_crl_der_bytes,
+            max_cached_leaf_certificates: self.max_cached_leaf_certificates,
+            leaf_cache: Mutex::new(LeafCertCache::new(self.max_cached_leaf_certificates)),
+        }
+    }
 }
 
 impl X509ChainTrustPolicy {
@@ -305,6 +418,12 @@ impl X509ChainTrustPolicy {
                 "CXML_TRUST_INVALID_LIMIT",
             ));
         }
+        if !(1..=4096).contains(&options.max_cached_leaf_certificates) {
+            return Err(XmlSecurityError::new(
+                XmlSecurityFailureKind::InvalidInput,
+                "CXML_TRUST_INVALID_LIMIT",
+            ));
+        }
         if options.offline_crls_der.iter().any(Vec::is_empty) {
             return Err(XmlSecurityError::new(
                 XmlSecurityFailureKind::InvalidInput,
@@ -326,15 +445,52 @@ impl X509ChainTrustPolicy {
                 options.max_certificate_der_bytes,
             )?);
         }
+        let mut known_signers = Vec::with_capacity(options.known_signer_certificates_der.len());
         for der in &options.known_signer_certificates_der {
-            let _ = ParsedCertEntry::parse(der, options.max_certificate_der_bytes)?;
+            known_signers.push(ParsedCertEntry::parse(
+                der,
+                options.max_certificate_der_bytes,
+            )?);
         }
 
+        let preparsed_crls = X509OfflineCrlValidator::preparse_crls(
+            &options.offline_crls_der,
+            options.max_crl_der_bytes,
+        );
+        let mut verified_crl_sigs = HashSet::new();
+        for (crl_idx, crl_entry) in preparsed_crls.iter().enumerate() {
+            let PreParsedOfflineCrl::Valid(owned) = crl_entry else {
+                continue;
+            };
+            let dig = owned.signature_algorithm.digest_algorithm();
+            if !options.allowed_digest_algorithms.contains(&dig) {
+                continue;
+            }
+            for ca in roots.iter().chain(intermediates.iter()) {
+                if !ct_eq(&owned.issuer_der, &ca.subject_der) {
+                    continue;
+                }
+                if verify_x509_raw_signature(
+                    &ca.public_key,
+                    owned.signature_algorithm,
+                    options.minimum_rsa_key_size_bits,
+                    &owned.tbs_der,
+                    &owned.signature_bytes,
+                )
+                .is_ok()
+                {
+                    verified_crl_sigs.insert((crl_idx, ca.fingerprint.clone()));
+                }
+            }
+        }
+
+        let max_cached = options.max_cached_leaf_certificates;
         Ok(Self {
             roots,
             intermediates,
-            known_signers_der: options.known_signer_certificates_der,
-            offline_crls_der: options.offline_crls_der,
+            known_signers,
+            preparsed_crls,
+            verified_crl_sigs,
             revocation_policy: options.revocation_policy,
             revocation_scope: options.revocation_scope,
             required_eku_oids: options.required_eku_oids,
@@ -350,7 +506,15 @@ impl X509ChainTrustPolicy {
             allowed_digest_algorithms: options.allowed_digest_algorithms,
             max_certificate_der_bytes: options.max_certificate_der_bytes,
             max_crl_der_bytes: options.max_crl_der_bytes,
+            max_cached_leaf_certificates: max_cached,
+            leaf_cache: Mutex::new(LeafCertCache::new(max_cached)),
         })
+    }
+
+    /// Returns the number of anchor-verified leaf chains currently retained in the bounded LRU cache.
+    #[must_use]
+    pub fn cached_leaf_count(&self) -> usize {
+        self.leaf_cache.lock().map(|g| g.len()).unwrap_or(0)
     }
 
     /// Performs full offline RFC 5280 chain building, cryptographic signature verification,
@@ -361,18 +525,50 @@ impl X509ChainTrustPolicy {
         leaf_der: &[u8],
         extra_untrusted_certs_der: &[Vec<u8>],
     ) -> Result<ValidatedX509Chain, XmlSecurityError> {
+        self.validate_certificate_der_at(
+            leaf_der,
+            extra_untrusted_certs_der,
+            self.effective_eval_time_unix(),
+        )
+    }
+
+    /// Evaluates [`Self::validate_certificate_der`] at an explicit UTC Unix timestamp
+    /// `evaluation_time_unix`, always re-enforcing validity windows and offline CRL freshness
+    /// even when the anchor-verified chain hits the bounded LRU leaf cache.
+    pub fn validate_certificate_der_at(
+        &self,
+        leaf_der: &[u8],
+        extra_untrusted_certs_der: &[Vec<u8>],
+        evaluation_time_unix: i64,
+    ) -> Result<ValidatedX509Chain, XmlSecurityError> {
+        if leaf_der.is_empty() || leaf_der.len() > self.max_certificate_der_bytes {
+            return Err(XmlSecurityError::new(
+                XmlSecurityFailureKind::LimitExceeded,
+                "CXML_TRUST_CERT_SIZE_INVALID",
+            ));
+        }
+
+        let eval_time = evaluation_time_unix;
+        let cache_key = compute_leaf_cache_key(leaf_der, extra_untrusted_certs_der);
+
+        // Fast path: anchor-verified leaf chain hit in bounded LRU cache.
+        // Validity windows and offline CRL revocation are ALWAYS re-evaluated against `eval_time`.
+        if let Some(cached) = self
+            .leaf_cache
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.get_and_promote(&cache_key))
+        {
+            self.check_chain_validity_and_revocation(&cached.chain, eval_time)?;
+            return Ok(cached.validated);
+        }
+
         let leaf = ParsedCertEntry::parse(leaf_der, self.max_certificate_der_bytes)?;
-        let leaf_cert = Certificate::from_der(leaf_der).map_err(|_| {
-            XmlSecurityError::new(
-                XmlSecurityFailureKind::InvalidInput,
-                "CXML_TRUST_INVALID_CERT",
-            )
-        })?;
 
         // 1. Fast fail-closed leaf policy gates.
         self.check_leaf_key_usage(&leaf)?;
-        self.check_leaf_ekus(&leaf_cert)?;
-        self.check_leaf_names(&leaf, &leaf_cert)?;
+        self.check_leaf_ekus(&leaf)?;
+        self.check_leaf_names(&leaf)?;
 
         // Parse any untrusted helper certificates bundled alongside the leaf (e.g. from KeyInfo).
         let mut extra_parsed = Vec::new();
@@ -386,8 +582,8 @@ impl X509ChainTrustPolicy {
         let chain = self.build_chain(leaf, &extra_parsed)?;
         let count = chain.len();
 
-        // 3. Enforce unhandled critical extensions, validity windows, key hygiene, and pathLen.
-        let eval_time = self.effective_eval_time_unix();
+        // 3. Enforce time-independent chain invariants: critical extensions, key hygiene,
+        //    CA BasicConstraints, KeyUsage, pathLenConstraint, and signature algorithm hygiene.
         for (idx, elem) in chain.iter().enumerate() {
             if elem.has_unhandled_critical_ext {
                 return Err(XmlSecurityError::new(
@@ -395,21 +591,6 @@ impl X509ChainTrustPolicy {
                     "CXML_TRUST_UNHANDLED_CRITICAL_EXT",
                 ));
             }
-            if self.enforce_validity_window {
-                if elem.not_before_unix.saturating_sub(eval_time) > self.clock_skew_secs {
-                    return Err(XmlSecurityError::new(
-                        XmlSecurityFailureKind::UntrustedSigner,
-                        "CXML_TRUST_CERT_NOT_YET_VALID",
-                    ));
-                }
-                if eval_time.saturating_sub(elem.not_after_unix) > self.clock_skew_secs {
-                    return Err(XmlSecurityError::new(
-                        XmlSecurityFailureKind::UntrustedSigner,
-                        "CXML_TRUST_CERT_EXPIRED",
-                    ));
-                }
-            }
-            // Enforce public-key strength on every cert in the chain.
             if let XmlPublicKey::Rsa { modulus_bits, .. } = elem.public_key
                 && modulus_bits < self.minimum_rsa_key_size_bits
             {
@@ -418,7 +599,6 @@ impl X509ChainTrustPolicy {
                     "CXML_TRUST_KEY_SIZE_TOO_SMALL",
                 ));
             }
-            // Enforce CA constraints and RFC 5280 pathLenConstraint on every CA (idx >= 1).
             if idx >= 1 {
                 let Some((is_ca, path_len)) = elem.basic_constraints else {
                     return Err(XmlSecurityError::new(
@@ -441,8 +621,6 @@ impl X509ChainTrustPolicy {
                     ));
                 }
                 if let Some(max_intermediates) = path_len {
-                    // RFC 5280 §6.1.4(l): count non-self-issued intermediate CAs strictly below
-                    // this CA (indices 1..idx, excluding end-entity leaf at index 0).
                     let intermediate_count = chain
                         .get(1..idx)
                         .unwrap_or(&[])
@@ -459,7 +637,6 @@ impl X509ChainTrustPolicy {
             }
         }
 
-        // Enforce signature algorithm hygiene on every non-root cert (or sole self-signed root).
         let hygiene_limit = if count > 1 {
             count.saturating_sub(1)
         } else {
@@ -476,7 +653,60 @@ impl X509ChainTrustPolicy {
             }
         }
 
-        // 4. Offline CRL revocation checks (fail-closed by default).
+        let Some(leaf_entry) = chain.first() else {
+            return Err(XmlSecurityError::new(
+                XmlSecurityFailureKind::UntrustedSigner,
+                "CXML_TRUST_CHAIN_INVALID",
+            ));
+        };
+        let validated = ValidatedX509Chain {
+            chain_certificates_der: chain.iter().map(|c| c.der.clone()).collect(),
+            leaf_public_key: leaf_entry.public_key.clone(),
+            leaf_thumbprint_sha256: sha256_hex_upper(&leaf_entry.der),
+            leaf_subject: leaf_entry.subject_string.clone(),
+        };
+
+        // 4. Enforce live validity window and offline CRL revocation BEFORE returning.
+        self.check_chain_validity_and_revocation(&chain, eval_time)?;
+
+        // Cache ONLY after full anchor, hygiene, validity, and revocation checks succeed
+        // (untrusted or revoked leaves never occupy or evict cache slots).
+        if let Ok(mut guard) = self.leaf_cache.lock() {
+            guard.insert(
+                cache_key,
+                CachedLeafEntry {
+                    chain,
+                    validated: validated.clone(),
+                },
+            );
+        }
+
+        Ok(validated)
+    }
+
+    fn check_chain_validity_and_revocation(
+        &self,
+        chain: &[ParsedCertEntry],
+        eval_time: i64,
+    ) -> Result<(), XmlSecurityError> {
+        let count = chain.len();
+        if self.enforce_validity_window {
+            for elem in chain {
+                if elem.not_before_unix.saturating_sub(eval_time) > self.clock_skew_secs {
+                    return Err(XmlSecurityError::new(
+                        XmlSecurityFailureKind::UntrustedSigner,
+                        "CXML_TRUST_CERT_NOT_YET_VALID",
+                    ));
+                }
+                if eval_time.saturating_sub(elem.not_after_unix) > self.clock_skew_secs {
+                    return Err(XmlSecurityError::new(
+                        XmlSecurityFailureKind::UntrustedSigner,
+                        "CXML_TRUST_CERT_EXPIRED",
+                    ));
+                }
+            }
+        }
+
         if self.revocation_policy == X509RevocationPolicy::OfflineCrls {
             let rev_count = match self.revocation_scope {
                 X509RevocationScope::EndCertificateOnly => 1,
@@ -508,32 +738,19 @@ impl X509ChainTrustPolicy {
                     break;
                 };
                 let issuer = chain.get(i.saturating_add(1)).unwrap_or(subject);
-                X509OfflineCrlValidator::validate_certificate_against_crls(
-                    &subject.der,
-                    &issuer.der,
-                    &self.offline_crls_der,
+                X509OfflineCrlValidator::validate_preparsed_crls_for_entry(
+                    &subject.serial_number_be,
+                    &issuer.subject_der,
+                    &issuer.public_key,
+                    issuer.can_sign_crl,
+                    &issuer.fingerprint,
+                    &self.preparsed_crls,
+                    Some(&self.verified_crl_sigs),
                     &crl_opts,
                 )?;
             }
         }
-
-        let Some(leaf_entry) = chain.first() else {
-            return Err(XmlSecurityError::new(
-                XmlSecurityFailureKind::UntrustedSigner,
-                "CXML_TRUST_CHAIN_INVALID",
-            ));
-        };
-        let leaf_thumbprint_sha256 = sha256_hex_upper(&leaf_entry.der);
-        let leaf_public_key = leaf_entry.public_key.clone();
-        let leaf_subject = leaf_entry.subject_string.clone();
-        let chain_certificates_der = chain.into_iter().map(|c| c.der).collect();
-
-        Ok(ValidatedX509Chain {
-            chain_certificates_der,
-            leaf_public_key,
-            leaf_thumbprint_sha256,
-            leaf_subject,
-        })
+        Ok(())
     }
 
     fn effective_eval_time_unix(&self) -> i64 {
@@ -569,13 +786,12 @@ impl X509ChainTrustPolicy {
         }
     }
 
-    fn check_leaf_ekus(&self, leaf_cert: &Certificate) -> Result<(), XmlSecurityError> {
+    fn check_leaf_ekus(&self, leaf: &ParsedCertEntry) -> Result<(), XmlSecurityError> {
         if self.required_eku_oids.is_empty() {
             return Ok(());
         }
-        let present = extract_eku_oids(leaf_cert)?;
         for req in &self.required_eku_oids {
-            if !present.iter().any(|p| p == req) {
+            if !leaf.eku_oids.iter().any(|p| p == req) {
                 return Err(XmlSecurityError::new(
                     XmlSecurityFailureKind::UntrustedSigner,
                     "CXML_TRUST_EKU_MISMATCH",
@@ -585,11 +801,7 @@ impl X509ChainTrustPolicy {
         Ok(())
     }
 
-    fn check_leaf_names(
-        &self,
-        leaf: &ParsedCertEntry,
-        leaf_cert: &Certificate,
-    ) -> Result<(), XmlSecurityError> {
+    fn check_leaf_names(&self, leaf: &ParsedCertEntry) -> Result<(), XmlSecurityError> {
         if !self.allowed_subject_names.is_empty()
             && !self
                 .allowed_subject_names
@@ -602,30 +814,28 @@ impl X509ChainTrustPolicy {
             ));
         }
 
-        if !self.allowed_dns_names.is_empty() || !self.allowed_uri_names.is_empty() {
-            let (dns_names, uri_names) = extract_san_dns_and_uris(leaf_cert)?;
-            if !self.allowed_dns_names.is_empty()
-                && !dns_names.iter().any(|d| {
-                    self.allowed_dns_names
-                        .iter()
-                        .any(|a| a.eq_ignore_ascii_case(d))
-                })
-            {
-                return Err(XmlSecurityError::new(
-                    XmlSecurityFailureKind::UntrustedSigner,
-                    "CXML_TRUST_SAN_MISMATCH",
-                ));
-            }
-            if !self.allowed_uri_names.is_empty()
-                && !uri_names
+        if !self.allowed_dns_names.is_empty()
+            && !leaf.san_dns_names.iter().any(|d| {
+                self.allowed_dns_names
                     .iter()
-                    .any(|u| self.allowed_uri_names.iter().any(|a| a == u))
-            {
-                return Err(XmlSecurityError::new(
-                    XmlSecurityFailureKind::UntrustedSigner,
-                    "CXML_TRUST_SAN_MISMATCH",
-                ));
-            }
+                    .any(|a| a.eq_ignore_ascii_case(d))
+            })
+        {
+            return Err(XmlSecurityError::new(
+                XmlSecurityFailureKind::UntrustedSigner,
+                "CXML_TRUST_SAN_MISMATCH",
+            ));
+        }
+        if !self.allowed_uri_names.is_empty()
+            && !leaf
+                .san_uri_names
+                .iter()
+                .any(|u| self.allowed_uri_names.iter().any(|a| a == u))
+        {
+            return Err(XmlSecurityError::new(
+                XmlSecurityFailureKind::UntrustedSigner,
+                "CXML_TRUST_SAN_MISMATCH",
+            ));
         }
 
         Ok(())
@@ -772,6 +982,25 @@ impl X509ChainTrustPolicy {
     }
 }
 
+fn compute_leaf_cache_key(leaf_der: &[u8], extra_untrusted_certs_der: &[Vec<u8>]) -> String {
+    if extra_untrusted_certs_der.is_empty() {
+        return sha256_hex_upper(leaf_der);
+    }
+    let mut material = Vec::with_capacity(
+        leaf_der
+            .len()
+            .saturating_add(8)
+            .saturating_add(extra_untrusted_certs_der.len().saturating_mul(64)),
+    );
+    material.extend_from_slice(&(leaf_der.len() as u64).to_be_bytes());
+    material.extend_from_slice(leaf_der);
+    for extra in extra_untrusted_certs_der {
+        material.extend_from_slice(&(extra.len() as u64).to_be_bytes());
+        material.extend_from_slice(extra);
+    }
+    sha256_hex_upper(&material)
+}
+
 fn check_ca_eligibility(ca: &ParsedCertEntry) -> Result<(), XmlSecurityError> {
     let Some((is_ca, _)) = ca.basic_constraints else {
         return Err(XmlSecurityError::new(
@@ -817,24 +1046,24 @@ impl XmlTrustPolicy for X509ChainTrustPolicy {
             return Ok(vec![validated.leaf_public_key]);
         }
 
-        if !self.known_signers_der.is_empty() {
+        if !self.known_signers.is_empty() {
             let has_hint = key_info.x509_ski.is_some()
                 || key_info.x509_issuer_serial.is_some()
                 || key_info.x509_subject_name.is_some()
                 || key_info.key_value_spki_der.is_some();
             let mut keys = Vec::new();
             let mut last_err: Option<XmlSecurityError> = None;
-            for known_der in &self.known_signers_der {
+            for known in &self.known_signers {
                 if has_hint
                     && !XmlKeyInfoMatcher::matches_key_info_against_cert_der(
                         key_info,
-                        known_der,
+                        &known.der,
                         XmlKeyInfoMatchMode::PublicKey,
                     )?
                 {
                     continue;
                 }
-                match self.validate_certificate_der(known_der, &[]) {
+                match self.validate_certificate_der(&known.der, &[]) {
                     Ok(validated) => keys.push(validated.leaf_public_key),
                     Err(e) => last_err = Some(e),
                 }

@@ -25,6 +25,7 @@ pub use attachments::{
 };
 pub use audit::{
     CollectingAuditSink, SoapSecurityAuditEvent, SoapSecurityAuditSink, TracingAuditSink,
+    XmlSecurityAuditSinkAdapter,
 };
 pub use constants::{
     BASE64_ENCODING_TYPE, IDENTITY_CLAIMS_DIALECT, IHE_HOME_COMMUNITY_ID, SAML2_ASSERTION_NS,

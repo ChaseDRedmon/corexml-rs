@@ -204,9 +204,9 @@ impl PartHeaders {
             ));
         };
         if !is_mime_token(name_raw) {
-            return Err(MtomError::InvalidHeader(format!(
-                "invalid header name '{name_raw}'"
-            )));
+            return Err(MtomError::InvalidHeader(
+                "invalid MIME part header name".to_owned(),
+            ));
         }
 
         let name = name_raw.to_ascii_lowercase();
@@ -218,16 +218,16 @@ impl PartHeaders {
             .iter()
             .any(|(existing, _)| existing == &name)
         {
-            return Err(MtomError::InvalidHeader(format!(
-                "duplicate '{name}' header"
-            )));
+            return Err(MtomError::InvalidHeader(
+                "duplicate MIME part header".to_owned(),
+            ));
         }
 
         let value = value_raw.trim_matches([' ', '\t']);
         if value.chars().any(|c| c.is_control() && c != '\t') {
-            return Err(MtomError::InvalidHeader(format!(
-                "control character in '{name}' header value"
-            )));
+            return Err(MtomError::InvalidHeader(
+                "control character in MIME part header value".to_owned(),
+            ));
         }
 
         self.raw_headers.push((name, value.to_owned()));
@@ -681,18 +681,16 @@ impl<'s, S: AttachmentStore + ?Sized> MultipartParser<'s, S> {
             };
             let ct = parse_content_type(ct_raw)?;
             if !ct.is_essence(XOP_XML_ESSENCE) {
-                return Err(MtomError::UnsupportedMediaType(format!(
-                    "root MIME part Content-Type '{}' is not {XOP_XML_ESSENCE}",
-                    ct.media_type()
-                )));
+                return Err(MtomError::UnsupportedMediaType(
+                    "root MIME part Content-Type is not application/xop+xml".to_owned(),
+                ));
             }
             if let Some(inner_type_raw) = ct.param("type") {
                 let inner_type = parse_content_type(inner_type_raw)?;
                 if !inner_type.is_essence(SOAP_XML_ESSENCE) {
-                    return Err(MtomError::UnsupportedMediaType(format!(
-                        "root MIME part type '{}' is not {SOAP_XML_ESSENCE}",
-                        inner_type.media_type()
-                    )));
+                    return Err(MtomError::UnsupportedMediaType(
+                        "root MIME part type is not application/soap+xml".to_owned(),
+                    ));
                 }
             }
             self.root_xml = Some(BytesMut::new());

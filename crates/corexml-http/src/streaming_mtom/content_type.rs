@@ -124,14 +124,14 @@ pub fn parse_content_type(raw: &str) -> Result<ContentType, MtomError> {
 
     let essence = essence_raw.trim_matches([' ', '\t']);
     let Some((major, minor)) = essence.split_once('/') else {
-        return Err(MtomError::MalformedContentType(format!(
-            "invalid media type '{essence}'"
-        )));
+        return Err(MtomError::MalformedContentType(
+            "invalid media type".to_owned(),
+        ));
     };
     if !is_mime_token(major) || !is_mime_token(minor) {
-        return Err(MtomError::MalformedContentType(format!(
-            "invalid media type '{essence}'"
-        )));
+        return Err(MtomError::MalformedContentType(
+            "invalid media type".to_owned(),
+        ));
     }
 
     let media_type = format!(
@@ -147,24 +147,24 @@ pub fn parse_content_type(raw: &str) -> Result<ContentType, MtomError> {
             break;
         }
         let Some((name_raw, after_eq)) = rest.split_once('=') else {
-            return Err(MtomError::MalformedContentType(format!(
-                "parameter missing '=' near '{rest}'"
-            )));
+            return Err(MtomError::MalformedContentType(
+                "Content-Type parameter missing '='".to_owned(),
+            ));
         };
         let name = name_raw.trim_matches([' ', '\t']);
         if !is_mime_token(name) {
-            return Err(MtomError::MalformedContentType(format!(
-                "invalid parameter name '{name}'"
-            )));
+            return Err(MtomError::MalformedContentType(
+                "invalid Content-Type parameter name".to_owned(),
+            ));
         }
         let lower_name = name.to_ascii_lowercase();
         if params
             .iter()
             .any(|(existing, _): &(String, String)| existing == &lower_name)
         {
-            return Err(MtomError::MalformedContentType(format!(
-                "duplicate parameter '{lower_name}'"
-            )));
+            return Err(MtomError::MalformedContentType(
+                "duplicate Content-Type parameter".to_owned(),
+            ));
         }
 
         let after_eq = after_eq.trim_start_matches([' ', '\t']);
@@ -192,20 +192,18 @@ pub fn parse_inbound_media_type(raw: &str) -> Result<InboundMediaType, MtomError
         };
         let root_type = parse_content_type(root_type_raw)?;
         if !root_type.is_essence(XOP_XML_ESSENCE) {
-            return Err(MtomError::UnsupportedMediaType(format!(
-                "multipart/related type '{}' is not {XOP_XML_ESSENCE}",
-                root_type.media_type()
-            )));
+            return Err(MtomError::UnsupportedMediaType(
+                "multipart/related type is not application/xop+xml".to_owned(),
+            ));
         }
 
         let start_info = ct.param("start-info").map(str::to_owned);
         if let Some(ref si) = start_info {
             let parsed_si = parse_content_type(si)?;
             if !parsed_si.is_essence(SOAP_XML_ESSENCE) {
-                return Err(MtomError::UnsupportedMediaType(format!(
-                    "multipart/related start-info '{}' is not {SOAP_XML_ESSENCE}",
-                    parsed_si.media_type()
-                )));
+                return Err(MtomError::UnsupportedMediaType(
+                    "multipart/related start-info is not application/soap+xml".to_owned(),
+                ));
             }
         }
 
@@ -227,7 +225,9 @@ pub fn parse_inbound_media_type(raw: &str) -> Result<InboundMediaType, MtomError
         });
     }
 
-    Err(MtomError::UnsupportedMediaType(ct.media_type().to_owned()))
+    Err(MtomError::UnsupportedMediaType(
+        "unsupported media type".to_owned(),
+    ))
 }
 
 /// Validates a MIME boundary string against RFC 2046 Section 5.1.1 rules.
@@ -374,9 +374,9 @@ fn parse_param_value(input: &str) -> Result<(String, &str), MtomError> {
             return Ok((out, ""));
         }
         let Some(after_semi) = tail.strip_prefix(';') else {
-            return Err(MtomError::MalformedContentType(format!(
-                "expected ';' after quoted parameter near '{tail}'"
-            )));
+            return Err(MtomError::MalformedContentType(
+                "expected ';' after quoted Content-Type parameter".to_owned(),
+            ));
         };
         Ok((out, after_semi))
     } else {
@@ -386,9 +386,9 @@ fn parse_param_value(input: &str) -> Result<(String, &str), MtomError> {
         };
         let tok = tok_raw.trim_matches([' ', '\t']);
         if !is_mime_token(tok) {
-            return Err(MtomError::MalformedContentType(format!(
-                "invalid unquoted parameter value '{tok}'"
-            )));
+            return Err(MtomError::MalformedContentType(
+                "invalid unquoted Content-Type parameter value".to_owned(),
+            ));
         }
         Ok((tok.to_owned(), rest))
     }

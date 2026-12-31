@@ -8,5 +8,8 @@ pub mod fhir_bridge;
 pub mod problem;
 
 pub use extractor::{CoreXml, CoreXmlConfig, SerdeXml};
-pub use fhir_bridge::{FhirBridgeOptions, FhirDirectoryBridge, negotiate_fhir_accept};
+pub use fhir_bridge::{
+    COREXML_FHIR_BRIDGE_TELEMETRY_TARGET, CollectingFhirDirectoryAuditSink, FhirBridgeOptions,
+    FhirDirectoryAuditEvent, FhirDirectoryAuditSink, FhirDirectoryBridge, negotiate_fhir_accept,
+};
 pub use problem::{PROBLEM_XML_MEDIA_TYPE, PROBLEM_XML_NS, ProblemValidationError, ProblemXml};

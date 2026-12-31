@@ -1,4 +1,4 @@
-//! Integration tests for `corexml-lint` covering all 34 security policy rules, inline
+//! Integration tests for `corexml-lint` covering all 36 security policy rules, inline
 //! suppression, safe `--fix` autofixes, SARIF 2.1.0 output, and zero-false-positive workspace
 //! self-audit.
 
@@ -13,11 +13,15 @@ use corexml_lint::{
 };
 
 #[test]
-fn detects_all_34_consumer_security_policy_rules() {
+fn detects_all_36_consumer_security_policy_rules() {
     let bad = r#"
 use corexml_crypto_legacy::LegacyCbcAlgorithm;
 
 fn bad_config(mut w: Writer, untrusted: &str) {
+    let buf = ScrubbedBuf::new();
+    let _leaked = buf.as_slice().to_vec();
+    let verified = verify_xml_signature(b"<a/>", &p, &t, None, None).unwrap();
+    let _plain = verified.primary_target_xml_utf8().unwrap().to_vec();
     let _p = WsSecuritySoapProfile::soap11_bsp11_signed_v1();
     let _alg = XmlDigestAlgorithm::Sha1;
     let _cbc = LegacyCbcAlgorithm::Aes256Cbc;
@@ -62,7 +66,7 @@ fn bad_config(mut w: Writer, untrusted: &str) {
 "#;
     let diags = audit_source("src/app.rs", bad, LintOptions::default()).unwrap();
     let ids: HashSet<&str> = diags.iter().map(|d| d.id).collect();
-    assert_eq!(RULE_CATALOG.len(), 34);
+    assert_eq!(RULE_CATALOG.len(), 36);
     for rule in RULE_CATALOG {
         assert!(
             ids.contains(rule.id),

@@ -17,6 +17,8 @@ pub enum Saml2FailureKind {
     UntrustedSigner,
     /// `NotBefore`, `NotOnOrAfter`, or `validUntil` check failed.
     ValidityWindowFailed,
+    /// Previously observed assertion or response ID was replayed.
+    ReplayDetected,
     /// Audience, recipient, `InResponseTo`, issuer, or status mismatch.
     ClaimMismatch,
     /// Disallowed or unsupported algorithm or binding.

@@ -1,5 +1,5 @@
-//! Bounded, zero-`unsafe` XML↔JSON transcoder with convention, schema, and FHIR R4 Directory
-//! profiles backed by `corexml-core`.
+//! Bounded, zero-`unsafe` XML↔JSON transcoder with convention, schema, and FHIR R4
+//! (Directory, Core, Clinical, and Metadata) profiles backed by `corexml-core`.
 
 #![forbid(unsafe_code)]
 

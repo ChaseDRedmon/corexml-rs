@@ -3,7 +3,8 @@
 use corexml_c14n::XmlCanonicalizationAlgorithm;
 use corexml_core::{ScrubbedBuf, Utf8XmlReaderOptions, Utf8XmlWriter, Utf8XmlWriterOptions};
 use corexml_crypto::{
-    XmlDigestAlgorithm, XmlDigestSigner, XmlTrustPolicy, sign_enveloped_xml, verify_xml_signature,
+    XmlDigestAlgorithm, XmlDigestSigner, XmlSecurityFailureKind, XmlSecurityTelemetry,
+    XmlTrustPolicy, sha256_hex_upper, sign_enveloped_xml, verify_xml_signature,
 };
 use corexml_dom::{XmlDocument, XmlDocumentOptions, XmlElementView, XmlIdAttributeRule};
 
@@ -362,6 +363,44 @@ pub fn parse_logout_response(
     })
 }
 
+pub(crate) fn map_saml2_failure_kind(kind: Saml2FailureKind) -> XmlSecurityFailureKind {
+    match kind {
+        Saml2FailureKind::ReplayDetected
+        | Saml2FailureKind::ClaimMismatch
+        | Saml2FailureKind::ValidityWindowFailed => XmlSecurityFailureKind::AuthenticationFailed,
+        Saml2FailureKind::UntrustedSigner => XmlSecurityFailureKind::UntrustedSigner,
+        Saml2FailureKind::LimitExceeded => XmlSecurityFailureKind::LimitExceeded,
+        Saml2FailureKind::UnsupportedAlgorithm => XmlSecurityFailureKind::UnsupportedAlgorithm,
+        Saml2FailureKind::SecurityViolation => XmlSecurityFailureKind::ProfileMismatch,
+        Saml2FailureKind::InvalidInput => XmlSecurityFailureKind::InvalidInput,
+    }
+}
+
+pub(crate) fn emit_saml2_failure(
+    operation: &'static str,
+    stage_override: Option<&'static str>,
+    err: &Saml2Error,
+    started: Option<std::time::Instant>,
+    options: &Saml2VerificationOptions,
+) {
+    let stage = stage_override.unwrap_or(if err.kind == Saml2FailureKind::ReplayDetected {
+        "replay"
+    } else {
+        "verify"
+    });
+    XmlSecurityTelemetry::record_failure(
+        "saml2",
+        operation,
+        stage,
+        map_saml2_failure_kind(err.kind),
+        err.code,
+        Some(options.signature_profile.name),
+        started,
+        options.audit_sink.as_deref(),
+        Some(options.evaluation_time_unix),
+    );
+}
+
 /// Verifies a signed `<saml:Assertion>` (or a signed assertion inside `<samlp:Response>`) using
 /// anti-XSW `VerifiedXmlSelection`, parsing the returned model strictly from verified canonical
 /// bytes — never from untrusted input bytes.
@@ -370,6 +409,59 @@ pub fn verify_signed_assertion(
     trust_policy: &dyn XmlTrustPolicy,
     options: &Saml2VerificationOptions,
 ) -> Result<Saml2VerifiedAssertion, Saml2Error> {
+    let started = XmlSecurityTelemetry::start_timer(options.audit_sink.is_some());
+    match verify_signed_assertion_core(signed_xml, trust_policy, options) {
+        Ok((verified, thumb, replay_hash)) => {
+            XmlSecurityTelemetry::record_success(
+                "saml2",
+                "verify-assertion",
+                Some(options.signature_profile.name),
+                Some(verified.signature_algorithm.uri()),
+                Some(verified.security_tier),
+                thumb,
+                replay_hash,
+                started,
+                options.audit_sink.as_deref(),
+                Some(options.evaluation_time_unix),
+            );
+            Ok(verified)
+        }
+        Err(err) => {
+            emit_saml2_failure("verify-assertion", None, &err, started, options);
+            Err(err)
+        }
+    }
+}
+
+pub(crate) fn verify_signed_assertion_core(
+    signed_xml: &[u8],
+    trust_policy: &dyn XmlTrustPolicy,
+    options: &Saml2VerificationOptions,
+) -> Result<(Saml2VerifiedAssertion, Option<String>, Option<String>), Saml2Error> {
+    let (verified, thumb) =
+        verify_signed_assertion_without_replay(signed_xml, trust_policy, options)?;
+    let replay_hash = if let Some(ref cache) = options.replay_cache {
+        let replay_expiry = compute_assertion_replay_expiry(&verified.assertion, options);
+        let scoped_key = format!(
+            "{}\x1f{}",
+            verified.assertion.issuer.value, verified.assertion.id
+        );
+        cache.check_and_record(&scoped_key, replay_expiry, options.evaluation_time_unix)?;
+        Some(crate::models::saml2_replay_key_hash_hex(
+            &verified.assertion.issuer.value,
+            &verified.assertion.id,
+        ))
+    } else {
+        None
+    };
+    Ok((verified, thumb, replay_hash))
+}
+
+fn verify_signed_assertion_without_replay(
+    signed_xml: &[u8],
+    trust_policy: &dyn XmlTrustPolicy,
+    options: &Saml2VerificationOptions,
+) -> Result<(Saml2VerifiedAssertion, Option<String>), Saml2Error> {
     options.limits.validate()?;
     let _ = inspect_wire_safety(signed_xml, &options.limits)?;
     let mut profile = options.signature_profile.clone();
@@ -380,6 +472,11 @@ pub fn verify_signed_assertion(
     profile.allow_multiple_references = false;
 
     let verified = verify_xml_signature(signed_xml, &profile, trust_policy, None, None)?;
+    let thumb = verified
+        .signing_key_info
+        .x509_certificates_der
+        .first()
+        .map(|der| sha256_hex_upper(der));
     let verified_bytes = verified.primary_target_xml_utf8().ok_or_else(|| {
         Saml2Error::new(
             Saml2FailureKind::SecurityViolation,
@@ -387,12 +484,15 @@ pub fn verify_signed_assertion(
         )
     })?;
     let assertion = parse_assertion(verified_bytes, &options.limits)?;
-    validate_assertion_claims(&assertion, options)?;
-    Ok(Saml2VerifiedAssertion {
-        signature_algorithm: verified.signature_algorithm,
-        security_tier: verified.signature_algorithm.security_tier(),
-        assertion,
-    })
+    validate_assertion_claims(&assertion, options, false)?;
+    Ok((
+        Saml2VerifiedAssertion {
+            signature_algorithm: verified.signature_algorithm,
+            security_tier: verified.signature_algorithm.security_tier(),
+            assertion,
+        },
+        thumb,
+    ))
 }
 
 /// Strictly verifies a signed `<saml:Assertion>` enforcing full XSW 1–8 structural slot
@@ -403,26 +503,50 @@ pub fn verify_signed_assertion_strict(
     trust_policy: &dyn XmlTrustPolicy,
     options: &Saml2VerificationOptions,
 ) -> Result<Saml2VerifiedAssertion, Saml2Error> {
-    options.limits.validate()?;
-    let inspection = inspect_wire_safety(signed_xml, &options.limits)?;
-    let valid_standalone = inspection.root_namespace_uri == SAML2_ASSERTION_NS_URI
-        && inspection.root_local_name == "Assertion"
-        && inspection.signature_count == 1
-        && inspection.root_has_direct_signature
-        && inspection.total_assertion_count == 1;
-    let valid_response_wrapped = inspection.root_namespace_uri == SAML2_PROTOCOL_NS_URI
-        && inspection.root_local_name == "Response"
-        && inspection.signature_count == 1
-        && inspection.direct_assertion_count == 1
-        && inspection.total_assertion_count == 1
-        && inspection.direct_assertion_has_direct_signature;
-    if !valid_standalone && !valid_response_wrapped {
-        return Err(Saml2Error::new(
-            Saml2FailureKind::SecurityViolation,
-            "CXML_SAML2_XSW_SLOT_VIOLATION",
-        ));
+    let started = XmlSecurityTelemetry::start_timer(options.audit_sink.is_some());
+    let res = (|| {
+        options.limits.validate()?;
+        let inspection = inspect_wire_safety(signed_xml, &options.limits)?;
+        let valid_standalone = inspection.root_namespace_uri == SAML2_ASSERTION_NS_URI
+            && inspection.root_local_name == "Assertion"
+            && inspection.signature_count == 1
+            && inspection.root_has_direct_signature
+            && inspection.total_assertion_count == 1;
+        let valid_response_wrapped = inspection.root_namespace_uri == SAML2_PROTOCOL_NS_URI
+            && inspection.root_local_name == "Response"
+            && inspection.signature_count == 1
+            && inspection.direct_assertion_count == 1
+            && inspection.total_assertion_count == 1
+            && inspection.direct_assertion_has_direct_signature;
+        if !valid_standalone && !valid_response_wrapped {
+            return Err(Saml2Error::new(
+                Saml2FailureKind::SecurityViolation,
+                "CXML_SAML2_XSW_SLOT_VIOLATION",
+            ));
+        }
+        verify_signed_assertion_core(signed_xml, trust_policy, options)
+    })();
+    match res {
+        Ok((verified, thumb, replay_hash)) => {
+            XmlSecurityTelemetry::record_success(
+                "saml2",
+                "verify-assertion",
+                Some(options.signature_profile.name),
+                Some(verified.signature_algorithm.uri()),
+                Some(verified.security_tier),
+                thumb,
+                replay_hash,
+                started,
+                options.audit_sink.as_deref(),
+                Some(options.evaluation_time_unix),
+            );
+            Ok(verified)
+        }
+        Err(err) => {
+            emit_saml2_failure("verify-assertion", None, &err, started, options);
+            Err(err)
+        }
     }
-    verify_signed_assertion(signed_xml, trust_policy, options)
 }
 
 /// Verifies a signed `<samlp:Response>` using anti-XSW `VerifiedXmlSelection` and structural
@@ -432,6 +556,65 @@ pub fn verify_signed_response(
     trust_policy: &dyn XmlTrustPolicy,
     options: &Saml2VerificationOptions,
 ) -> Result<Saml2VerifiedResponse, Saml2Error> {
+    let started = XmlSecurityTelemetry::start_timer(options.audit_sink.is_some());
+    let res = (|| {
+        let (verified, thumb) =
+            verify_signed_response_without_replay(signed_xml, trust_policy, options)?;
+        let replay_hash = if let Some(ref cache) = options.replay_cache {
+            let issuer_key = verified
+                .response
+                .issuer
+                .as_ref()
+                .map(|i| i.value.as_str())
+                .unwrap_or("");
+            let scoped_key = format!("{issuer_key}\x1f{}", verified.response.id);
+            let max_exp = clamp_saml2_replay_expiry(
+                verified.response.issue_instant_unix.saturating_add(300),
+                options,
+            );
+            cache.check_and_record(&scoped_key, max_exp, options.evaluation_time_unix)?;
+            for assertion in &verified.response.assertions {
+                let replay_expiry = compute_assertion_replay_expiry(assertion, options);
+                let a_key = format!("{}\x1f{}", assertion.issuer.value, assertion.id);
+                cache.check_and_record(&a_key, replay_expiry, options.evaluation_time_unix)?;
+            }
+            Some(crate::models::saml2_replay_key_hash_hex(
+                issuer_key,
+                &verified.response.id,
+            ))
+        } else {
+            None
+        };
+        Ok((verified, thumb, replay_hash))
+    })();
+    match res {
+        Ok((verified, thumb, replay_hash)) => {
+            XmlSecurityTelemetry::record_success(
+                "saml2",
+                "verify-response",
+                Some(options.signature_profile.name),
+                Some(verified.signature_algorithm.uri()),
+                Some(verified.security_tier),
+                thumb,
+                replay_hash,
+                started,
+                options.audit_sink.as_deref(),
+                Some(options.evaluation_time_unix),
+            );
+            Ok(verified)
+        }
+        Err(err) => {
+            emit_saml2_failure("verify-response", None, &err, started, options);
+            Err(err)
+        }
+    }
+}
+
+fn verify_signed_response_without_replay(
+    signed_xml: &[u8],
+    trust_policy: &dyn XmlTrustPolicy,
+    options: &Saml2VerificationOptions,
+) -> Result<(Saml2VerifiedResponse, Option<String>), Saml2Error> {
     options.limits.validate()?;
     let inspection = inspect_wire_safety(signed_xml, &options.limits)?;
     if inspection.root_namespace_uri != SAML2_PROTOCOL_NS_URI
@@ -453,6 +636,11 @@ pub fn verify_signed_response(
     profile.allow_multiple_references = false;
 
     let verified = verify_xml_signature(signed_xml, &profile, trust_policy, None, None)?;
+    let thumb = verified
+        .signing_key_info
+        .x509_certificates_der
+        .first()
+        .map(|der| sha256_hex_upper(der));
     let verified_bytes = verified.primary_target_xml_utf8().ok_or_else(|| {
         Saml2Error::new(
             Saml2FailureKind::SecurityViolation,
@@ -482,29 +670,230 @@ pub fn verify_signed_response(
             "CXML_SAML2_IN_RESPONSE_TO_MISMATCH",
         ));
     }
-    if let Some(ref cache) = options.replay_cache {
-        cache.check_and_record(
-            &response.id,
-            response.issue_instant_unix.saturating_add(300),
-            options.evaluation_time_unix,
-        )?;
-    }
     for assertion in &response.assertions {
-        validate_assertion_claims(assertion, options)?;
+        validate_assertion_claims(assertion, options, false)?;
     }
-    Ok(Saml2VerifiedResponse {
-        signature_algorithm: verified.signature_algorithm,
-        security_tier: verified.signature_algorithm.security_tier(),
-        response,
-    })
+    Ok((
+        Saml2VerifiedResponse {
+            signature_algorithm: verified.signature_algorithm,
+            security_tier: verified.signature_algorithm.security_tier(),
+            response,
+        },
+        thumb,
+    ))
+}
+
+/// Async counterpart of [`verify_signed_assertion`] accepting a runtime-agnostic
+/// [`corexml_crypto::XmlAsyncReplayCache`] (e.g., Redis/PostgreSQL or [`corexml_crypto::BoundedXmlReplayCache`]).
+pub async fn verify_signed_assertion_async(
+    xml: &[u8],
+    trust_policy: &dyn XmlTrustPolicy,
+    options: &Saml2VerificationOptions,
+    async_replay_cache: Option<&dyn corexml_crypto::XmlAsyncReplayCache>,
+) -> Result<Saml2VerifiedAssertion, Saml2Error> {
+    let started = XmlSecurityTelemetry::start_timer(options.audit_sink.is_some());
+    let res = async {
+        let (verified, thumb) = verify_signed_assertion_without_replay(xml, trust_policy, options)?;
+        let expiry = compute_assertion_replay_expiry(&verified.assertion, options);
+        let mut replay_hash = None;
+        if let Some(cache) = async_replay_cache {
+            let key = crate::models::saml2_replay_key_sha256(
+                &verified.assertion.issuer.value,
+                &verified.assertion.id,
+            );
+            match cache
+                .check_and_record_async(key, expiry, options.evaluation_time_unix)
+                .await
+                .map_err(Saml2Error::from)?
+            {
+                corexml_crypto::XmlReplayCheckOutcome::Accepted => {
+                    replay_hash = Some(crate::models::saml2_replay_key_hash_hex(
+                        &verified.assertion.issuer.value,
+                        &verified.assertion.id,
+                    ));
+                }
+                corexml_crypto::XmlReplayCheckOutcome::Replayed => {
+                    return Err(Saml2Error::new(
+                        Saml2FailureKind::ReplayDetected,
+                        "CXML_SAML2_REPLAY_DETECTED",
+                    ));
+                }
+            }
+        } else if let Some(ref cache) = options.replay_cache {
+            let scoped_key = format!(
+                "{}\x1f{}",
+                verified.assertion.issuer.value, verified.assertion.id
+            );
+            cache.check_and_record(&scoped_key, expiry, options.evaluation_time_unix)?;
+            replay_hash = Some(crate::models::saml2_replay_key_hash_hex(
+                &verified.assertion.issuer.value,
+                &verified.assertion.id,
+            ));
+        }
+        Ok((verified, thumb, replay_hash))
+    }
+    .await;
+    match res {
+        Ok((verified, thumb, replay_hash)) => {
+            XmlSecurityTelemetry::record_success(
+                "saml2",
+                "verify-assertion",
+                Some(options.signature_profile.name),
+                Some(verified.signature_algorithm.uri()),
+                Some(verified.security_tier),
+                thumb,
+                replay_hash,
+                started,
+                options.audit_sink.as_deref(),
+                Some(options.evaluation_time_unix),
+            );
+            Ok(verified)
+        }
+        Err(err) => {
+            emit_saml2_failure("verify-assertion", None, &err, started, options);
+            Err(err)
+        }
+    }
+}
+
+/// Async counterpart of [`verify_signed_response`] accepting a runtime-agnostic
+/// [`corexml_crypto::XmlAsyncReplayCache`].
+pub async fn verify_signed_response_async(
+    xml: &[u8],
+    trust_policy: &dyn XmlTrustPolicy,
+    options: &Saml2VerificationOptions,
+    async_replay_cache: Option<&dyn corexml_crypto::XmlAsyncReplayCache>,
+) -> Result<Saml2VerifiedResponse, Saml2Error> {
+    let started = XmlSecurityTelemetry::start_timer(options.audit_sink.is_some());
+    let res = async {
+        let (verified, thumb) = verify_signed_response_without_replay(xml, trust_policy, options)?;
+        let resp_issuer = verified
+            .response
+            .issuer
+            .as_ref()
+            .map(|i| i.value.as_str())
+            .unwrap_or("");
+        let resp_expiry = clamp_saml2_replay_expiry(
+            verified.response.issue_instant_unix.saturating_add(300),
+            options,
+        );
+        let mut replay_hash = None;
+        if let Some(cache) = async_replay_cache {
+            let resp_key =
+                crate::models::saml2_replay_key_sha256(resp_issuer, &verified.response.id);
+            match cache
+                .check_and_record_async(resp_key, resp_expiry, options.evaluation_time_unix)
+                .await
+                .map_err(Saml2Error::from)?
+            {
+                corexml_crypto::XmlReplayCheckOutcome::Accepted => {
+                    replay_hash = Some(crate::models::saml2_replay_key_hash_hex(
+                        resp_issuer,
+                        &verified.response.id,
+                    ));
+                }
+                corexml_crypto::XmlReplayCheckOutcome::Replayed => {
+                    return Err(Saml2Error::new(
+                        Saml2FailureKind::ReplayDetected,
+                        "CXML_SAML2_REPLAY_DETECTED",
+                    ));
+                }
+            }
+            for assertion in &verified.response.assertions {
+                let a_exp = compute_assertion_replay_expiry(assertion, options);
+                let a_key =
+                    crate::models::saml2_replay_key_sha256(&assertion.issuer.value, &assertion.id);
+                match cache
+                    .check_and_record_async(a_key, a_exp, options.evaluation_time_unix)
+                    .await
+                    .map_err(Saml2Error::from)?
+                {
+                    corexml_crypto::XmlReplayCheckOutcome::Accepted => {}
+                    corexml_crypto::XmlReplayCheckOutcome::Replayed => {
+                        return Err(Saml2Error::new(
+                            Saml2FailureKind::ReplayDetected,
+                            "CXML_SAML2_REPLAY_DETECTED",
+                        ));
+                    }
+                }
+            }
+        } else if let Some(ref cache) = options.replay_cache {
+            let scoped_resp = format!("{resp_issuer}\x1f{}", verified.response.id);
+            cache.check_and_record(&scoped_resp, resp_expiry, options.evaluation_time_unix)?;
+            for assertion in &verified.response.assertions {
+                let a_exp = compute_assertion_replay_expiry(assertion, options);
+                let scoped_a = format!("{}\x1f{}", assertion.issuer.value, assertion.id);
+                cache.check_and_record(&scoped_a, a_exp, options.evaluation_time_unix)?;
+            }
+            replay_hash = Some(crate::models::saml2_replay_key_hash_hex(
+                resp_issuer,
+                &verified.response.id,
+            ));
+        }
+        Ok((verified, thumb, replay_hash))
+    }
+    .await;
+    match res {
+        Ok((verified, thumb, replay_hash)) => {
+            XmlSecurityTelemetry::record_success(
+                "saml2",
+                "verify-response",
+                Some(options.signature_profile.name),
+                Some(verified.signature_algorithm.uri()),
+                Some(verified.security_tier),
+                thumb,
+                replay_hash,
+                started,
+                options.audit_sink.as_deref(),
+                Some(options.evaluation_time_unix),
+            );
+            Ok(verified)
+        }
+        Err(err) => {
+            emit_saml2_failure("verify-response", None, &err, started, options);
+            Err(err)
+        }
+    }
+}
+
+fn clamp_saml2_replay_expiry(raw_expiry: i64, options: &Saml2VerificationOptions) -> i64 {
+    let skew = options.clock_skew_secs.max(0);
+    let max_lifetime = options.max_assertion_lifetime_secs.max(1);
+    let cap = options
+        .evaluation_time_unix
+        .saturating_add(max_lifetime)
+        .saturating_add(skew.saturating_mul(2));
+    raw_expiry.min(cap)
+}
+
+fn compute_assertion_replay_expiry(
+    assertion: &Saml2Assertion,
+    options: &Saml2VerificationOptions,
+) -> i64 {
+    let skew = options.clock_skew_secs.max(0);
+    let raw = assertion
+        .conditions
+        .as_ref()
+        .and_then(|c| c.not_on_or_after_unix)
+        .map(|noa| noa.saturating_add(skew))
+        .unwrap_or_else(|| assertion.issue_instant_unix.saturating_add(300));
+    clamp_saml2_replay_expiry(raw, options)
 }
 
 fn validate_assertion_claims(
     assertion: &Saml2Assertion,
     options: &Saml2VerificationOptions,
+    record_sync_replay: bool,
 ) -> Result<(), Saml2Error> {
     let now = options.evaluation_time_unix;
     let skew = options.clock_skew_secs.max(0);
+    let max_lifetime = options.max_assertion_lifetime_secs;
+    if max_lifetime <= 0 {
+        return Err(Saml2Error::new(
+            Saml2FailureKind::InvalidInput,
+            "CXML_SAML2_INVALID_LIFETIME_LIMIT",
+        ));
+    }
     if let Some(ref exp_issuer) = options.expected_issuer
         && assertion.issuer.value != *exp_issuer
     {
@@ -514,7 +903,6 @@ fn validate_assertion_claims(
         ));
     }
 
-    let mut replay_expiry = assertion.issue_instant_unix.saturating_add(300);
     if let Some(ref cond) = assertion.conditions {
         if let Some(nb) = cond.not_before_unix
             && now.saturating_add(skew) < nb
@@ -531,7 +919,13 @@ fn validate_assertion_claims(
                     "CXML_SAML2_EXPIRED",
                 ));
             }
-            replay_expiry = noa.saturating_add(skew);
+            let window_start = cond.not_before_unix.unwrap_or(assertion.issue_instant_unix);
+            if noa <= window_start || noa.saturating_sub(window_start) > max_lifetime {
+                return Err(Saml2Error::new(
+                    Saml2FailureKind::ValidityWindowFailed,
+                    "CXML_SAML2_LIFETIME_EXCEEDED",
+                ));
+            }
         }
         if let Some(ref exp_aud) = options.expected_audience {
             let matched = cond
@@ -588,8 +982,10 @@ fn validate_assertion_claims(
         }
     }
 
-    if let Some(ref cache) = options.replay_cache {
-        cache.check_and_record(&assertion.id, replay_expiry, now)?;
+    if record_sync_replay && let Some(ref cache) = options.replay_cache {
+        let replay_expiry = compute_assertion_replay_expiry(assertion, options);
+        let scoped_key = format!("{}\x1f{}", assertion.issuer.value, assertion.id);
+        cache.check_and_record(&scoped_key, replay_expiry, now)?;
     }
     Ok(())
 }

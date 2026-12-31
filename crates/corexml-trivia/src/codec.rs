@@ -24,6 +24,7 @@ pub fn decode_text(raw_utf8: &[u8]) -> Result<String, TriviaError> {
     }
     let mut out = ScrubbedString::with_capacity(raw.len());
     unescape_text_into(raw, XmlVersion::Xml10, &mut out)?;
+    // corexml-lint: allow(CXML1015) -- public API returns owned decoded String
     Ok(out.as_str().to_owned())
 }
 
@@ -43,6 +44,7 @@ pub fn decode_attribute_value(raw_utf8: &[u8]) -> Result<String, TriviaError> {
     }
     let mut out = ScrubbedString::with_capacity(raw.len());
     unescape_attr_into(raw, XmlVersion::Xml10, &mut out)?;
+    // corexml-lint: allow(CXML1015) -- public API returns owned decoded String
     Ok(out.as_str().to_owned())
 }
 

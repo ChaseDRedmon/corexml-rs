@@ -3,12 +3,13 @@
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 
 use corexml_c14n::XmlCanonicalizationAlgorithm;
 use corexml_core::ScrubbedBuf;
 use corexml_crypto::{
-    XmlAlgorithmSecurityTier, XmlDigestAlgorithm, XmlSecurityError, XmlSecurityFailureKind,
-    XmlSecurityLimits, XmlSignatureAlgorithm, XmlTrustPolicy,
+    XmlAlgorithmSecurityTier, XmlDigestAlgorithm, XmlSecurityAuditSink, XmlSecurityError,
+    XmlSecurityFailureKind, XmlSecurityLimits, XmlSignatureAlgorithm, XmlTrustPolicy,
 };
 
 /// Boxed `Send` future alias used by offline async timestamp/revocation provider hooks.
@@ -374,6 +375,8 @@ pub struct XadesVerificationOptions {
     pub max_revocation_age_secs: Option<i64>,
     /// Resource limits.
     pub limits: XadesLimits,
+    /// Optional privacy-safe security audit sink receiving XAdES verification outcomes.
+    pub audit_sink: Option<Arc<dyn XmlSecurityAuditSink>>,
 }
 
 impl fmt::Debug for XadesVerificationOptions {
@@ -384,6 +387,7 @@ impl fmt::Debug for XadesVerificationOptions {
             .field("evaluation_time_unix", &self.evaluation_time_unix)
             .field("has_tsa_trust", &self.tsa_trust_policy.is_some())
             .field("has_rev_trust", &self.revocation_trust_policy.is_some())
+            .field("has_audit_sink", &self.audit_sink.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -422,6 +426,7 @@ impl Default for XadesVerificationOptions {
             require_revocation_after_signing: false,
             max_revocation_age_secs: None,
             limits: XadesLimits::default(),
+            audit_sink: None,
         }
     }
 }

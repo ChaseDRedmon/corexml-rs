@@ -77,12 +77,54 @@ const ENC_KEY_LEN: usize = 32;
 /// AES-256-GCM authentication tag length in bytes.
 const ENC_TAG_LEN: usize = 16;
 
+/// Maximum bytes overwritten per temp file during best-effort SC-4 Drop cleanup (`64 MiB`).
+const MAX_ZERO_OVERWRITE_BYTES: u64 = 64 * 1024 * 1024;
+/// Stack chunk size used for best-effort zero-overwrite before unlink (`64 KiB`).
+const ZERO_OVERWRITE_CHUNK_BYTES: usize = 64 * 1024;
+
+/// Best-effort NIST SP 800-53 SC-4 zero-overwrite of a regular temp file before unlinking.
+///
+/// Checks `symlink_metadata` first so symlinks are never followed, caps overwrite to
+/// `MAX_ZERO_OVERWRITE_BYTES`, truncates to `0`, and always proceeds to unlink on error.
+fn best_effort_zero_overwrite_regular_file(path: &Path) {
+    use std::io::{Seek as _, SeekFrom, Write as _};
+
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    if !meta.file_type().is_file() {
+        return;
+    }
+    let to_wipe = meta.len().min(MAX_ZERO_OVERWRITE_BYTES);
+    let Ok(mut file) = std::fs::OpenOptions::new().write(true).open(path) else {
+        return;
+    };
+    if to_wipe > 0 && file.seek(SeekFrom::Start(0)).is_ok() {
+        let zeros = [0u8; ZERO_OVERWRITE_CHUNK_BYTES];
+        let mut remaining = to_wipe;
+        while remaining > 0 {
+            let step = usize::try_from(remaining.min(ZERO_OVERWRITE_CHUNK_BYTES as u64))
+                .unwrap_or(ZERO_OVERWRITE_CHUNK_BYTES);
+            let Some(slice) = zeros.get(..step) else {
+                break;
+            };
+            if file.write_all(slice).is_err() {
+                break;
+            }
+            remaining = remaining.saturating_sub(step as u64);
+        }
+        let _ = file.flush();
+    }
+    let _ = file.set_len(0);
+}
+
 struct TempFileGuard {
     path: PathBuf,
 }
 
 impl Drop for TempFileGuard {
     fn drop(&mut self) {
+        best_effort_zero_overwrite_regular_file(&self.path);
         if let Err(err) = std::fs::remove_file(&self.path)
             && err.kind() != io::ErrorKind::NotFound
         {
