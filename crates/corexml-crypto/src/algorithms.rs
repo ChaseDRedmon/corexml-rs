@@ -62,6 +62,30 @@ impl XmlDigestAlgorithm {
         }
     }
 
+    /// Returns the rolling deprecation lifecycle metadata for this digest algorithm.
+    #[must_use]
+    pub const fn lifecycle(self) -> crate::lifecycle::XmlAlgorithmLifecycleMetadata {
+        use crate::lifecycle::{XmlAlgorithmLifecycleMetadata, XmlCryptoLifecycleStage};
+        match self {
+            Self::Sha256 => XmlAlgorithmLifecycleMetadata {
+                stage: XmlCryptoLifecycleStage::Active,
+                security_tier: XmlAlgorithmSecurityTier::LegacyCompat,
+                replacement: Some("XmlDigestAlgorithm::Sha384"),
+                legacy_mirror: None,
+                target_eviction_version: None,
+                reason: "SHA-256 remains active for compatibility; prefer SHA-384 or SHA-512 for CNSA 2.0 and strict classical profiles.",
+            },
+            Self::Sha384 | Self::Sha512 => XmlAlgorithmLifecycleMetadata {
+                stage: XmlCryptoLifecycleStage::Active,
+                security_tier: XmlAlgorithmSecurityTier::ClassicalStrong,
+                replacement: None,
+                legacy_mirror: None,
+                target_eviction_version: None,
+                reason: "Active quantum-resistant hash family (CNSA 2.0 / NIST IR 8547).",
+            },
+        }
+    }
+
     /// Returns the underlying `aws-lc-rs` digest algorithm descriptor.
     #[must_use]
     pub fn aws_lc_algorithm(self) -> &'static digest::Algorithm {
@@ -251,6 +275,73 @@ impl XmlSignatureAlgorithm {
             | Self::EcdsaP384Sha384
             | Self::EcdsaP521Sha512 => XmlAlgorithmSecurityTier::ClassicalStrong,
             Self::MlDsa44 | Self::MlDsa65 | Self::MlDsa87 => XmlAlgorithmSecurityTier::PostQuantum,
+        }
+    }
+
+    /// Returns the rolling deprecation lifecycle metadata for this signature algorithm.
+    #[must_use]
+    pub const fn lifecycle(self) -> crate::lifecycle::XmlAlgorithmLifecycleMetadata {
+        use crate::lifecycle::{XmlAlgorithmLifecycleMetadata, XmlCryptoLifecycleStage};
+        match self {
+            Self::RsaSha256 => XmlAlgorithmLifecycleMetadata {
+                stage: XmlCryptoLifecycleStage::Active,
+                security_tier: XmlAlgorithmSecurityTier::LegacyCompat,
+                replacement: Some("XmlSignatureAlgorithm::RsaPssSha384"),
+                legacy_mirror: Some("XmlLegacyProfiles::stage2_classical_mirror_signature"),
+                target_eviction_version: Some("2.0"),
+                reason: "RSASSA-PKCS1-v1_5 with SHA-256; prefer RSASSA-PSS or ECDSA P-384+.",
+            },
+            Self::RsaSha384 => XmlAlgorithmLifecycleMetadata {
+                stage: XmlCryptoLifecycleStage::Active,
+                security_tier: XmlAlgorithmSecurityTier::ClassicalStrong,
+                replacement: Some("XmlSignatureAlgorithm::RsaPssSha384"),
+                legacy_mirror: None,
+                target_eviction_version: Some("2.0"),
+                reason: "RSASSA-PKCS1-v1_5; prefer RSASSA-PSS or ECDSA P-384+.",
+            },
+            Self::RsaSha512 => XmlAlgorithmLifecycleMetadata {
+                stage: XmlCryptoLifecycleStage::Active,
+                security_tier: XmlAlgorithmSecurityTier::ClassicalStrong,
+                replacement: Some("XmlSignatureAlgorithm::RsaPssSha512"),
+                legacy_mirror: None,
+                target_eviction_version: Some("2.0"),
+                reason: "RSASSA-PKCS1-v1_5; prefer RSASSA-PSS or ECDSA P-384+.",
+            },
+            Self::RsaPssSha256 => XmlAlgorithmLifecycleMetadata {
+                stage: XmlCryptoLifecycleStage::Deprecated,
+                security_tier: XmlAlgorithmSecurityTier::LegacyCompat,
+                replacement: Some("XmlSignatureAlgorithm::RsaPssSha384"),
+                legacy_mirror: Some("XmlLegacyProfiles::stage2_classical_mirror_signature"),
+                target_eviction_version: Some("2.0"),
+                reason: "Uses SHA-256 / Stage-2 RSA floor; migrate to RsaPssSha384.",
+            },
+            Self::EcdsaP256Sha256 => XmlAlgorithmLifecycleMetadata {
+                stage: XmlCryptoLifecycleStage::Deprecated,
+                security_tier: XmlAlgorithmSecurityTier::LegacyCompat,
+                replacement: Some("XmlSignatureAlgorithm::EcdsaP384Sha384"),
+                legacy_mirror: Some("XmlLegacyProfiles::stage2_classical_mirror_signature"),
+                target_eviction_version: Some("2.0"),
+                reason: "ECDSA-SHA256 permits NIST P-256; migrate to EcdsaP384Sha384.",
+            },
+            Self::RsaPssSha384
+            | Self::RsaPssSha512
+            | Self::EcdsaP384Sha384
+            | Self::EcdsaP521Sha512 => XmlAlgorithmLifecycleMetadata {
+                stage: XmlCryptoLifecycleStage::Active,
+                security_tier: XmlAlgorithmSecurityTier::ClassicalStrong,
+                replacement: None,
+                legacy_mirror: None,
+                target_eviction_version: Some("3.0"),
+                reason: "Active strict classical signature algorithm (NIST IR 8547 interim hardening through 2030).",
+            },
+            Self::MlDsa44 | Self::MlDsa65 | Self::MlDsa87 => XmlAlgorithmLifecycleMetadata {
+                stage: XmlCryptoLifecycleStage::Preview,
+                security_tier: XmlAlgorithmSecurityTier::PostQuantum,
+                replacement: None,
+                legacy_mirror: None,
+                target_eviction_version: None,
+                reason: "Post-quantum FIPS 204 ML-DSA preview aligned with draft-eastlake-rfc9231bis and CNSA 2.0.",
+            },
         }
     }
 }

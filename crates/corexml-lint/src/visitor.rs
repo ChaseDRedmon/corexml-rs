@@ -1,4 +1,4 @@
-//! `syn::visit::Visit` AST analyzer implementing all 34 `corexml-lint` consumer security policy
+//! `syn::visit::Visit` AST analyzer implementing all 39 `corexml-lint` consumer security policy
 //! rules with inline suppression (`// corexml-lint: allow(CXMLxxxx)`) and safe autofix spans.
 
 use std::collections::HashSet;
@@ -13,8 +13,10 @@ use syn::{
 };
 
 use crate::rules::{
-    BANNED_LEGACY_URIS, BANNED_SCHEMATRON_BINDINGS, DEPRECATED_PROFILE_CALLS, LEGACY_CBC_IDENTS,
-    LintDiagnostic, LintError, LintFix, LintOptions, LintSeverity, SYNTHETIC_TEST_HELPERS,
+    BANNED_LEGACY_URIS, BANNED_SCHEMATRON_BINDINGS, DEPRECATED_LEGACY_CALLS,
+    DEPRECATED_PROFILE_CALLS, LEGACY_CBC_CALLS, LEGACY_CBC_IDENTS, LintDiagnostic, LintError,
+    LintFix, LintOptions, LintSeverity, PQ_UPGRADEABLE_CLASSICAL_CALLS, RSA_PKCS1_IDENTS,
+    STAGE2_DEPRECATED_ALG_IDENTS, SYNTHETIC_TEST_HELPERS,
 };
 
 /// Audits a single Rust source string for CoreXml security policy violations.
@@ -55,8 +57,10 @@ pub fn audit_source(
             || file_path.contains("corexml-publishing\\src\\"),
         in_localization_crate: file_path.contains("corexml-localization/src/")
             || file_path.contains("corexml-localization\\src\\"),
+        in_crypto_provider_crate: is_internal_crypto_provider_file(file_path),
         in_default_impl: false,
         in_scrubbing_wrapper: false,
+        has_outer_sig_guard: false,
         scrubbed_locals: HashSet::new(),
         crypto_result_locals: HashSet::new(),
         diagnostics: Vec::new(),
@@ -147,8 +151,10 @@ struct AuditVisitor<'src> {
     in_epub_crate: bool,
     in_dtd_or_pub_crate: bool,
     in_localization_crate: bool,
+    in_crypto_provider_crate: bool,
     in_default_impl: bool,
     in_scrubbing_wrapper: bool,
+    has_outer_sig_guard: bool,
     scrubbed_locals: HashSet<String>,
     crypto_result_locals: HashSet<String>,
     diagnostics: Vec<LintDiagnostic>,
@@ -537,17 +543,28 @@ impl AuditVisitor<'_> {
                 );
             }
             "minimum_rsa_key_size_bits" => {
-                if let Some(bits) = extract_u64(expr)
-                    && bits < 2048
-                {
-                    self.emit(
-                        "CXML9002",
-                        LintSeverity::Warning,
-                        span,
-                        format!("RSA key floor below 2048 bits ({bits})."),
-                        "Use at least 3072 bits for strict classical compliance (2048 minimum).",
-                        None,
-                    );
+                if let Some(bits) = extract_u64(expr) {
+                    if bits < 2048 && !self.in_legacy_crate {
+                        self.emit(
+                            "CXML9002",
+                            LintSeverity::Warning,
+                            span,
+                            format!("RSA key floor below 2048 bits ({bits})."),
+                            "Use at least 3072 bits for strict classical compliance (2048 minimum).",
+                            None,
+                        );
+                    } else if bits < 3072 && !self.in_crypto_provider_crate {
+                        self.emit(
+                            "CXML9002",
+                            LintSeverity::Warning,
+                            span,
+                            format!(
+                                "RSA key floor ({bits} bits) is below the strict classical 3072-bit floor."
+                            ),
+                            "Use at least 3072 bits for strict classical compliance (NIST IR 8547 / CNSA 2.0).",
+                            None,
+                        );
+                    }
                 }
             }
             "allow_legacy_sha1_bit_rot_check" if is_bool_lit(expr, true) => {
@@ -778,9 +795,12 @@ impl<'ast> Visit<'ast> for AuditVisitor<'_> {
         }
         let prev_scrubbed = std::mem::take(&mut self.scrubbed_locals);
         let prev_crypto = std::mem::take(&mut self.crypto_result_locals);
+        let prev_guard = self.has_outer_sig_guard;
+        self.has_outer_sig_guard = block_calls_outer_sig_guard(&node.block);
         visit::visit_item_fn(self, node);
         self.scrubbed_locals = prev_scrubbed;
         self.crypto_result_locals = prev_crypto;
+        self.has_outer_sig_guard = prev_guard;
     }
 
     fn visit_impl_item_fn(&mut self, node: &'ast ImplItemFn) {
@@ -789,9 +809,12 @@ impl<'ast> Visit<'ast> for AuditVisitor<'_> {
         }
         let prev_scrubbed = std::mem::take(&mut self.scrubbed_locals);
         let prev_crypto = std::mem::take(&mut self.crypto_result_locals);
+        let prev_guard = self.has_outer_sig_guard;
+        self.has_outer_sig_guard = block_calls_outer_sig_guard(&node.block);
         visit::visit_impl_item_fn(self, node);
         self.scrubbed_locals = prev_scrubbed;
         self.crypto_result_locals = prev_crypto;
+        self.has_outer_sig_guard = prev_guard;
     }
 
     fn visit_local(&mut self, node: &'ast Local) {
@@ -978,16 +1001,54 @@ impl<'ast> Visit<'ast> for AuditVisitor<'_> {
                     "Use a production RFC 3161 TSA or CRL/OCSP source outside `#[cfg(test)]`.",
                     None,
                 );
+            } else if !self.in_legacy_crate && DEPRECATED_LEGACY_CALLS.contains(&name.as_str()) {
+                self.emit(
+                    "CXML9007",
+                    LintSeverity::Warning,
+                    seg.ident.span(),
+                    format!(
+                        "Deprecated legacy cryptography API `{name}` scheduled for removal from `corexml-crypto-legacy`."
+                    ),
+                    "Migrate to `XmlLegacyProfiles::legacy_aes256_cbc_rsa15_encryption()` or modern `corexml-crypto` AEAD.",
+                    None,
+                );
             } else if !self.in_legacy_crate
-                && !self.in_soap_crate
+                && !self.has_outer_sig_guard
+                && LEGACY_CBC_CALLS.contains(&name.as_str())
+            {
+                self.emit(
+                    "CXML9006",
+                    LintSeverity::Warning,
+                    seg.ident.span(),
+                    format!(
+                        "Unauthenticated legacy AES-CBC API `{name}` called without an enclosing outer-signature guard."
+                    ),
+                    "Call `XmlLegacyEncryptionPolicy::ensure_outer_signature_if_unauthenticated(...)` in the enclosing scope or migrate to AES-256-GCM.",
+                    None,
+                );
+            } else if !self.in_crypto_provider_crate
                 && DEPRECATED_PROFILE_CALLS.contains(&name.as_str())
             {
                 self.emit(
                     "CXML9001",
                     LintSeverity::Warning,
                     seg.ident.span(),
-                    format!("Deprecated or legacy security profile constructor `{name}` called."),
-                    "Prefer strict SOAP 1.2 classical-strong (`RSA >= 3072`, `P-384+`) or post-quantum profiles.",
+                    format!("Deprecated Stage-2 or legacy security profile constructor `{name}` called."),
+                    "Prefer strict classical (`RSA >= 3072`, `P-384+`, `AES-256-GCM`) or post-quantum/transition profiles.",
+                    None,
+                );
+            } else if self.options.enable_pq_hints
+                && !self.in_crypto_provider_crate
+                && PQ_UPGRADEABLE_CLASSICAL_CALLS.contains(&name.as_str())
+            {
+                self.emit(
+                    "CXML9008",
+                    LintSeverity::Info,
+                    seg.ident.span(),
+                    format!(
+                        "Post-quantum or PQ/strict-classical transition preset available for `{name}`."
+                    ),
+                    "Consider adopting `transition_pq_strict_classical*` or `post_quantum*` / `cnsa20*` presets for NIST IR 8547 / CNSA 2.0 readiness.",
                     None,
                 );
             } else if !self.in_soap_crate
@@ -1091,6 +1152,14 @@ impl<'ast> Visit<'ast> for AuditVisitor<'_> {
             && let Some(last) = node.path.segments.last()
         {
             let name = last.ident.to_string();
+            let prev_seg = node
+                .path
+                .segments
+                .len()
+                .checked_sub(2)
+                .and_then(|idx| node.path.segments.get(idx))
+                .map(|s| s.ident.to_string());
+
             if name == "RsaSha1"
                 || (name == "Sha1"
                     && node.path.segments.iter().any(|s| {
@@ -1102,16 +1171,52 @@ impl<'ast> Visit<'ast> for AuditVisitor<'_> {
                     LintSeverity::Warning,
                     last.ident.span(),
                     format!("Deprecated SHA-1 cryptographic algorithm `{name}` referenced."),
-                    "Use SHA-256, SHA-384, or SHA-512 with RSA-PSS/ECDSA/ML-DSA.",
+                    "Use SHA-384 or SHA-512 with RSA-PSS, ECDSA P-384+, or ML-DSA.",
                     None,
                 );
-            } else if LEGACY_CBC_IDENTS.contains(&name.as_str()) {
+            } else if !self.in_crypto_provider_crate
+                && prev_seg.as_deref() == Some("EcCurve")
+                && name == "P256"
+            {
+                self.emit(
+                    "CXML9002",
+                    LintSeverity::Warning,
+                    last.ident.span(),
+                    "NIST P-256 (`EcCurve::P256`) is below the strict classical P-384 floor.",
+                    "Migrate to `EcCurve::P384` or `EcCurve::P521` (or ML-DSA/ML-KEM).",
+                    None,
+                );
+            } else if !self.in_crypto_provider_crate
+                && STAGE2_DEPRECATED_ALG_IDENTS.contains(&name.as_str())
+            {
+                self.emit(
+                    "CXML9003",
+                    LintSeverity::Warning,
+                    last.ident.span(),
+                    format!("Deprecated Stage-2 classical algorithm `{name}` referenced."),
+                    "Migrate to strict classical (`AES-256-GCM`, `P-384+`, `SHA-384/512`) or post-quantum algorithms.",
+                    None,
+                );
+            } else if !self.in_crypto_provider_crate && RSA_PKCS1_IDENTS.contains(&name.as_str()) {
+                self.emit(
+                    "CXML9005",
+                    LintSeverity::Info,
+                    last.ident.span(),
+                    format!(
+                        "RSASSA-PKCS1-v1_5 (`{name}`) referenced; prefer RSA-PSS or ECDSA P-384+."
+                    ),
+                    "Prefer `RsaPssSha384`/`RsaPssSha512`, `EcdsaP384Sha384`, or `MlDsa65`/`MlDsa87`.",
+                    None,
+                );
+            } else if !self.has_outer_sig_guard && LEGACY_CBC_IDENTS.contains(&name.as_str()) {
                 self.emit(
                     "CXML9006",
                     LintSeverity::Warning,
                     last.ident.span(),
-                    format!("Unauthenticated legacy CBC encryption type `{name}` referenced."),
-                    "Use authenticated `AES-256-GCM` (`corexml-crypto`) instead of CBC.",
+                    format!(
+                        "Unauthenticated legacy CBC encryption type `{name}` referenced without outer-signature guard."
+                    ),
+                    "Call `XmlLegacyEncryptionPolicy::ensure_outer_signature_if_unauthenticated(...)` in the enclosing scope or migrate to AES-256-GCM.",
                     None,
                 );
             }
@@ -1165,6 +1270,69 @@ fn compute_line_starts(source: &str) -> Vec<usize> {
         }
     }
     starts
+}
+
+fn is_internal_crypto_provider_file(path: &str) -> bool {
+    const INTERNAL_PREFIXES: &[&str] = &[
+        "corexml-crypto/src/",
+        "corexml-crypto\\src\\",
+        "corexml-crypto-legacy/src/",
+        "corexml-crypto-legacy\\src\\",
+        "corexml-saml2/src/",
+        "corexml-saml2\\src\\",
+        "corexml-as4/src/",
+        "corexml-as4\\src\\",
+        "corexml-soap/src/",
+        "corexml-soap\\src\\",
+        "corexml-xades/src/",
+        "corexml-xades\\src\\",
+        "corexml-iso20022/src/",
+        "corexml-iso20022\\src\\",
+        "corexml-epub/src/",
+        "corexml-epub\\src\\",
+        "corexml-imf/src/",
+        "corexml-imf\\src\\",
+    ];
+    INTERNAL_PREFIXES.iter().any(|p| path.contains(p))
+}
+
+struct OuterSigGuardFinder {
+    found: bool,
+}
+
+impl<'ast> Visit<'ast> for OuterSigGuardFinder {
+    fn visit_expr_call(&mut self, node: &'ast ExprCall) {
+        if self.found {
+            return;
+        }
+        if let Expr::Path(ExprPath { path, .. }) = node.func.as_ref()
+            && path
+                .segments
+                .last()
+                .is_some_and(|s| s.ident == "ensure_outer_signature_if_unauthenticated")
+        {
+            self.found = true;
+            return;
+        }
+        visit::visit_expr_call(self, node);
+    }
+
+    fn visit_expr_method_call(&mut self, node: &'ast ExprMethodCall) {
+        if self.found {
+            return;
+        }
+        if node.method == "ensure_outer_signature_if_unauthenticated" {
+            self.found = true;
+            return;
+        }
+        visit::visit_expr_method_call(self, node);
+    }
+}
+
+fn block_calls_outer_sig_guard(block: &syn::Block) -> bool {
+    let mut finder = OuterSigGuardFinder { found: false };
+    finder.visit_block(block);
+    finder.found
 }
 
 fn line_col_to_byte(source: &str, line_starts: &[usize], line: usize, col: usize) -> Option<usize> {

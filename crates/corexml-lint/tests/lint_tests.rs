@@ -1,4 +1,4 @@
-//! Integration tests for `corexml-lint` covering all 36 security policy rules, inline
+//! Integration tests for `corexml-lint` covering all 39 security policy rules, inline
 //! suppression, safe `--fix` autofixes, SARIF 2.1.0 output, and zero-false-positive workspace
 //! self-audit.
 
@@ -13,7 +13,7 @@ use corexml_lint::{
 };
 
 #[test]
-fn detects_all_36_consumer_security_policy_rules() {
+fn detects_all_39_consumer_security_policy_rules() {
     let bad = r#"
 use corexml_crypto_legacy::LegacyCbcAlgorithm;
 
@@ -24,7 +24,10 @@ fn bad_config(mut w: Writer, untrusted: &str) {
     let _plain = verified.primary_target_xml_utf8().unwrap().to_vec();
     let _p = WsSecuritySoapProfile::soap11_bsp11_signed_v1();
     let _alg = XmlDigestAlgorithm::Sha1;
+    let _rsa_pkcs1 = XmlSignatureAlgorithm::RsaSha384;
     let _cbc = LegacyCbcAlgorithm::Aes256Cbc;
+    let _dep_legacy = XmlLegacyProfiles::carequality_aes256_cbc_rsa15_encryption();
+    let _strict = XmlSignatureProfile::strict_classical_enveloped();
     w.write_raw_xml(untrusted);
     let _soap = SoapCfg {
         allow_soap11: true,
@@ -64,9 +67,17 @@ fn bad_config(mut w: Writer, untrusted: &str) {
     let _uri = "http://www.w3.org/2000/09/xmldsig#rsa-sha1";
 }
 "#;
-    let diags = audit_source("src/app.rs", bad, LintOptions::default()).unwrap();
+    let diags = audit_source(
+        "src/app.rs",
+        bad,
+        LintOptions {
+            enable_pq_hints: true,
+            ..LintOptions::default()
+        },
+    )
+    .unwrap();
     let ids: HashSet<&str> = diags.iter().map(|d| d.id).collect();
-    assert_eq!(RULE_CATALOG.len(), 36);
+    assert_eq!(RULE_CATALOG.len(), 39);
     for rule in RULE_CATALOG {
         assert!(
             ids.contains(rule.id),
@@ -75,6 +86,10 @@ fn bad_config(mut w: Writer, untrusted: &str) {
             ids
         );
     }
+
+    // By default, CXML9008 is disabled (opt-in only).
+    let default_diags = audit_source("src/app.rs", bad, LintOptions::default()).unwrap();
+    assert!(!default_diags.iter().any(|d| d.id == "CXML9008"));
 
     // Legacy crate itself suppresses CXML9004 / CXML9006 / CXML9009.
     let legacy_diags = audit_source(

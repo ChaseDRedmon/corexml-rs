@@ -199,6 +199,29 @@ impl Iso20022SignatureProfile {
         )
     }
 
+    /// Directional transition dual-reference ISO 20022 profile accepting post-quantum
+    /// (`ML-DSA-65/87`) and strict classical (`RSA >= 3072`, `P-384/P-521`, `SHA-384/512`).
+    #[must_use]
+    pub fn transition_pq_strict_classical_exc_c14n() -> Self {
+        Self::preset(
+            "cxml-iso20022-transition-pq-strict-classical-exc-c14n/v1",
+            vec![
+                XmlSignatureAlgorithm::MlDsa65,
+                XmlSignatureAlgorithm::MlDsa87,
+                XmlSignatureAlgorithm::RsaPssSha384,
+                XmlSignatureAlgorithm::RsaPssSha512,
+                XmlSignatureAlgorithm::EcdsaP384Sha384,
+                XmlSignatureAlgorithm::EcdsaP521Sha512,
+                XmlSignatureAlgorithm::RsaSha384,
+                XmlSignatureAlgorithm::RsaSha512,
+            ],
+            vec![XmlDigestAlgorithm::Sha384, XmlDigestAlgorithm::Sha512],
+            XmlDigestAlgorithm::Sha384,
+            XmlCanonicalizationAlgorithm::ExclusiveC14n10WithoutComments,
+            3072,
+        )
+    }
+
     fn strict_classical(name: &'static str, c14n: XmlCanonicalizationAlgorithm) -> Self {
         Self::preset(
             name,

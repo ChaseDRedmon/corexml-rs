@@ -27,6 +27,7 @@ use crate::package::{
 };
 
 const SVG_NS: &str = "http://www.w3.org/2000/svg";
+// corexml-lint: allow(CXML9009) -- EPUB 3.3 legacy encryption detection denylist constant
 const RSA_OAEP_MGF1P_URI: &str = "http://www.w3.org/2001/04/xmlenc#rsa-oaep-mgf1p";
 
 const FORBIDDEN_ENCRYPTED_TARGETS: &[&str] = &[
@@ -115,6 +116,39 @@ impl EpubValidator {
             allow_detached_reference: true,
             allow_multiple_references: true,
             limits: corexml_crypto::XmlSecurityLimits::default(),
+        }
+    }
+
+    /// Post-quantum detached XMLDSig profile (`ML-DSA-65/87`, `SHA-384/512`).
+    #[must_use]
+    pub fn post_quantum_signature_profile() -> XmlSignatureProfile {
+        XmlSignatureProfile {
+            name: "cxml-epub33-post-quantum-detached/v1",
+            allowed_signature_algorithms: vec![
+                XmlSignatureAlgorithm::MlDsa65,
+                XmlSignatureAlgorithm::MlDsa87,
+            ],
+            ..Self::strict_classical_signature_profile()
+        }
+    }
+
+    /// Directional transition detached XMLDSig profile accepting post-quantum (`ML-DSA-65/87`)
+    /// and strict classical (`RSA >= 3072`, `P-384/P-521`, `SHA-384/512`).
+    #[must_use]
+    pub fn transition_pq_strict_classical_signature_profile() -> XmlSignatureProfile {
+        XmlSignatureProfile {
+            name: "cxml-epub33-transition-pq-strict-classical-detached/v1",
+            allowed_signature_algorithms: vec![
+                XmlSignatureAlgorithm::MlDsa65,
+                XmlSignatureAlgorithm::MlDsa87,
+                XmlSignatureAlgorithm::RsaPssSha384,
+                XmlSignatureAlgorithm::RsaPssSha512,
+                XmlSignatureAlgorithm::EcdsaP384Sha384,
+                XmlSignatureAlgorithm::EcdsaP521Sha512,
+                XmlSignatureAlgorithm::RsaSha384,
+                XmlSignatureAlgorithm::RsaSha512,
+            ],
+            ..Self::strict_classical_signature_profile()
         }
     }
 

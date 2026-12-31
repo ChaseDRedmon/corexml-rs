@@ -26,19 +26,16 @@ corexml-crypto = "0.1"
 ## Key Public APIs
 
 - `XmlAlgorithmSecurityTier`
-- `XmlSecurityAdmissionGate`
-- `XmlSecurityAdmissionPermit`
-- `DigestSink`
-- `ENVELOPED_SIGNATURE_URI`
-- `XPATH_FILTER2_URI`
-- `XmlDigestAlgorithm`
-- `XmlSignatureAlgorithm`
-- `XmlTransformAlgorithm`
-- `c14n_algorithm_from_uri`
-- `ecdsa_der_to_raw_rs`
-- `DEFAULT_MAX_CRL_DER_BYTES`
-- `OfflineCrlValidationOptions`
-- `ParsedOfflineCrl`
+- `XmlCryptoLifecycleStage` / `XmlAlgorithmLifecycleMetadata` / `XmlAlgorithmUri`
+- `XmlKeyConstraintPolicy` / `XmlCryptoProviderCapabilities`
+- `XmlCryptoProviderSet` / `XmlExtendedSignatureProfile` / `XmlExtendedEncryptionProfile`
+- `XmlSignatureProfile::transition_pq_strict_classical_enveloped` / `XmlEncryptionProfile::transition_pq_strict_classical_v1`
+- `XmlSecurityTelemetry` / `XmlSecurityAuditEvent` / `XmlSecurityAuditSink`
+- `XmlReplayCache` / `XmlAsyncReplayCache` / `BoundedXmlReplayCache`
+- `XmlSecurityAdmissionGate` / `XmlSecurityAdmissionPermit`
+- `DigestSink` / `ENVELOPED_SIGNATURE_URI` / `XPATH_FILTER2_URI`
+- `XmlDigestAlgorithm` / `XmlSignatureAlgorithm` / `XmlTransformAlgorithm`
+- `X509ChainTrustPolicy` / `X509OfflineCrlValidator` / `PreParsedOfflineCrl`
 
 ## Workspace Dependencies
 

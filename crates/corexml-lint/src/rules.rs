@@ -79,6 +79,8 @@ pub struct LintOptions {
     pub max_clock_skew_warn: u64,
     /// Warn when Zstd `max_window_log2` exceeds this bound (default `27`, 128 MiB).
     pub max_window_log2_warn: u64,
+    /// Enable opt-in `CXML9008` post-quantum / transition preset hints (default `false`).
+    pub enable_pq_hints: bool,
 }
 
 impl Default for LintOptions {
@@ -91,6 +93,7 @@ impl Default for LintOptions {
             min_severity: LintSeverity::Info,
             max_clock_skew_warn: 900,
             max_window_log2_warn: 27,
+            enable_pq_hints: false,
         }
     }
 }
@@ -105,7 +108,7 @@ pub struct LintError {
     pub message: String,
 }
 
-/// Complete static catalog of all 36 security policy rules implemented in `corexml-lint`.
+/// Complete static catalog of all 39 security policy rules implemented in `corexml-lint`.
 pub const RULE_CATALOG: &[RuleInfo] = &[
     RuleInfo {
         id: "CXML1001",
@@ -291,19 +294,19 @@ pub const RULE_CATALOG: &[RuleInfo] = &[
         id: "CXML9001",
         default_severity: LintSeverity::Warning,
         category: "CryptoGovernance",
-        summary: "Deprecated/legacy profile constructor or omitted explicit Stage-2 XML security profile.",
+        summary: "Deprecated Stage-2 XML security profile preset or omitted explicit profile default.",
     },
     RuleInfo {
         id: "CXML9002",
         default_severity: LintSeverity::Warning,
         category: "CryptoGovernance",
-        summary: "Classical RSA key floor below 2048 bits.",
+        summary: "Classical RSA key floor below 3072 bits or NIST P-256 curve referenced.",
     },
     RuleInfo {
         id: "CXML9003",
         default_severity: LintSeverity::Warning,
         category: "CryptoGovernance",
-        summary: "Deprecated SHA-1 cryptographic digest or signature algorithm referenced.",
+        summary: "Deprecated SHA-1 or Stage-2 classical cryptographic algorithm enum referenced.",
     },
     RuleInfo {
         id: "CXML9004",
@@ -312,10 +315,28 @@ pub const RULE_CATALOG: &[RuleInfo] = &[
         summary: "Dependency on quarantined `corexml_crypto_legacy` crate.",
     },
     RuleInfo {
+        id: "CXML9005",
+        default_severity: LintSeverity::Info,
+        category: "CryptoGovernance",
+        summary: "Prefer RSA-PSS or ECDSA P-384+ over RSASSA-PKCS1-v1_5 signature algorithms.",
+    },
+    RuleInfo {
         id: "CXML9006",
         default_severity: LintSeverity::Warning,
         category: "CryptoGovernance",
-        summary: "Unauthenticated legacy CBC encryption algorithm referenced.",
+        summary: "Unauthenticated legacy AES-CBC encryption used without outer-signature guard.",
+    },
+    RuleInfo {
+        id: "CXML9007",
+        default_severity: LintSeverity::Warning,
+        category: "CryptoGovernance",
+        summary: "Deprecated legacy cryptography API scheduled for removal from `corexml-crypto-legacy`.",
+    },
+    RuleInfo {
+        id: "CXML9008",
+        default_severity: LintSeverity::Info,
+        category: "CryptoGovernance",
+        summary: "Opt-in post-quantum or PQ/strict-classical transition preset available for active classical preset.",
     },
     RuleInfo {
         id: "CXML9009",
@@ -333,6 +354,7 @@ pub(crate) const BANNED_LEGACY_URIS: &[&str] = &[
     "http://www.w3.org/2001/04/xmlenc#aes256-cbc",
     "http://www.w3.org/2001/04/xmlenc#tripledes-cbc",
     "http://www.w3.org/2001/04/xmlenc#rsa-1_5",
+    "http://www.w3.org/2001/04/xmlenc#rsa-oaep-mgf1p",
     "http://www.w3.org/TR/1999/REC-xpath-19991116",
     "http://www.w3.org/TR/1999/REC-xslt-19991116",
     "http://www.w3.org/1999/XSL/Transform",
@@ -348,6 +370,45 @@ pub(crate) const DEPRECATED_PROFILE_CALLS: &[&str] = &[
     "soap11_bsp11_signed_v1",
     "legacy_sha1_enveloped",
     "legacy_cbc_v1",
+    "saml2_tefca_enveloped",
+    "soap_multi_reference",
+    "aes256_gcm_rsa_oaep_sha256_v1",
+    "aes256_gcm_ecdh_es_hkdf_v1",
+    "detached_aes256_gcm_rsa_oaep_sha256_v1",
+    "detached_aes256_gcm_ecdh_es_hkdf_v1",
+    "modern_v1",
+    "rsa_sha256_exc_c14n",
+    "rsa_sha256_c14n11",
+    "ecdsa_sha256_exc_c14n",
+];
+
+pub(crate) const DEPRECATED_LEGACY_CALLS: &[&str] = &["carequality_aes256_cbc_rsa15_encryption"];
+
+pub(crate) const RSA_PKCS1_IDENTS: &[&str] = &["RsaSha256", "RsaSha384", "RsaSha512"];
+
+pub(crate) const STAGE2_DEPRECATED_ALG_IDENTS: &[&str] = &[
+    "Aes128Gcm",
+    "EcdsaP256Sha256",
+    "EcdhEsHkdfSha256Aes128KeyWrap",
+    "EcdhEsHkdfSha256Aes256KeyWrap",
+    "RsaOaepSha256Mgf1Sha256",
+];
+
+pub(crate) const LEGACY_CBC_CALLS: &[&str] = &[
+    "legacy_aes256_cbc_rsa15_encryption",
+    "with_legacy_aes_cbc_rsa15",
+    "encrypt_aes_cbc_iso10126",
+    "decrypt_aes_cbc_iso10126",
+];
+
+pub(crate) const PQ_UPGRADEABLE_CLASSICAL_CALLS: &[&str] = &[
+    "strict_classical_enveloped",
+    "classical_strong_v1",
+    "soap12_signed_v1",
+    "soap12_sign_then_encrypt_v1",
+    "strict_classical_v1",
+    "edelivery_20_strict_classical",
+    "strict_classical_exc_c14n",
 ];
 
 pub(crate) const LEGACY_CBC_IDENTS: &[&str] = &[

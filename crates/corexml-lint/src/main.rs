@@ -26,6 +26,7 @@ fn main() -> ExitCode {
         match arg.as_str() {
             "corexml-audit" => {}
             "--include-tests" => options.include_tests = true,
+            "--enable-pq-hints" => options.enable_pq_hints = true,
             "--deny-warnings" => deny_warnings = true,
             "--fix" => apply_fixes = true,
             "--format" => match args.next().as_deref() {
@@ -49,7 +50,7 @@ fn main() -> ExitCode {
             },
             "--help" | "-h" => {
                 println!(
-                    "Usage: cargo-corexml-audit [--include-tests] [--deny-warnings] [--fix] [--format text|sarif] [--min-severity info|warning|error] [PATH...]"
+                    "Usage: cargo-corexml-audit [--include-tests] [--enable-pq-hints] [--deny-warnings] [--fix] [--format text|sarif] [--min-severity info|warning|error] [PATH...]"
                 );
                 return ExitCode::SUCCESS;
             }

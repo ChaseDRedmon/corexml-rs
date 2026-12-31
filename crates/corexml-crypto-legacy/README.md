@@ -32,20 +32,15 @@ corexml-crypto-legacy = "0.1"
 
 ## Key Public APIs
 
-- `LegacyCbcAlgorithm`
-- `decrypt_aes_cbc_iso10126`
-- `encrypt_aes_cbc_iso10126`
-- `LegacyDigestAlgorithm`
-- `LegacyDigestSink`
-- `LegacyKeyTransportAlgorithm`
-- `LegacyOaepWireParams`
-- `unwrap_key_legacy`
-- `wrap_key_legacy`
-- `LegacyEcdsaSigner`
-- `LegacyRsaSigner`
-- `LegacySignatureAlgorithm`
-- `LegacySignatureProfile`
-- `LegacyVerifiedReference`
+- `XmlLegacyProfiles` (Carequality/TEFCA SAML & WS-Security presets, `legacy_aes256_cbc_rsa15_encryption`, all 8 `stage2_classical_mirror_*` presets, and `create_*_provider_set` factories)
+- `XmlLegacyEncryptionPolicy::ensure_outer_signature_if_unauthenticated` (`CXML9006` CBC outer-signature guard)
+- `with_legacy_rsa_sha1` / `with_legacy_aes_cbc_rsa15` (per-profile zero-global-registry helpers)
+- `XmlLegacyRsaSha1SignatureProvider` / `XmlLegacySha1DigestProvider` / `XmlLegacyCbcEncryptionProvider` / `XmlLegacyKeyManagementProvider`
+- `XmlStage2ClassicalSignatureProvider` / `XmlStage2Aes128GcmEncryptionProvider`
+- `LegacyCbcAlgorithm` / `decrypt_aes_cbc_iso10126` / `encrypt_aes_cbc_iso10126`
+- `LegacyDigestAlgorithm` / `LegacyDigestSink`
+- `LegacyKeyTransportAlgorithm` / `LegacyOaepWireParams` / `unwrap_key_legacy` / `wrap_key_legacy`
+- `LegacySignatureAlgorithm` / `LegacySignatureProfile` / `LegacyXmlEncryptionProfile`
 
 ## Workspace Dependencies
 

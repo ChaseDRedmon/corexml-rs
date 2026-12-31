@@ -13,9 +13,11 @@ pub mod error;
 pub mod key_info;
 pub mod keys;
 pub mod lau;
+pub mod lifecycle;
 pub mod limits;
 pub mod pqc;
 pub mod profile;
+pub mod providers;
 pub mod replay;
 pub mod x509_trust;
 pub mod xmlenc;
@@ -55,6 +57,10 @@ pub use keys::{
     XmlPublicKey, XmlSigningInput, XmlTrustPolicy, XmlX509IssuerSerial,
 };
 pub use lau::{XmlHmacAlgorithm, XmlHmacLauAuthenticator};
+pub use lifecycle::{
+    ED25519_URI, X25519_URI, XmlAlgorithmLifecycleMetadata, XmlAlgorithmUri,
+    XmlCryptoLifecycleStage, XmlCryptoProviderCapabilities, XmlKeyConstraintPolicy,
+};
 pub use limits::XmlSecurityLimits;
 pub use pqc::{
     AwsLcMlDsaSigner, ML_DSA_44_URI, ML_DSA_65_URI, ML_DSA_87_URI, ML_DSA_MAX_CONTEXT_BYTES,
@@ -62,6 +68,12 @@ pub use pqc::{
     derive_ml_kem_kek, ml_kem_encapsulate, pq_backend_supported, verify_ml_dsa,
 };
 pub use profile::XmlSignatureProfile;
+pub use providers::{
+    ProviderVerifiedReference, ProviderVerifiedXmlSelection, XmlContentEncryptionProvider,
+    XmlCryptoProviderSet, XmlDigestAlgorithmProvider, XmlExtendedEncryptionProfile,
+    XmlExtendedSignatureProfile, XmlKeyManagementProvider, XmlSignatureAlgorithmProvider,
+    verify_xml_signature_with_providers,
+};
 pub use replay::{
     BoundedXmlReplayCache, ReplayBoxFuture, XmlAsyncReplayCache, XmlReplayCache,
     XmlReplayCheckOutcome, compute_replay_key_hash_hex, compute_replay_key_sha256,

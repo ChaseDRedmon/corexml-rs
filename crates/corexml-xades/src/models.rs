@@ -431,6 +431,50 @@ impl Default for XadesVerificationOptions {
     }
 }
 
+impl XadesVerificationOptions {
+    /// Strict classical ETSI EN 319 132-1 XAdES verification preset (`RSA >= 3072`,
+    /// `ECDSA P-384/P-521`, `SHA-384/512`, rejecting `P-256` and `SHA-256`).
+    #[must_use]
+    pub fn strict_classical_v1() -> Self {
+        Self {
+            allowed_c14n_algorithms: vec![
+                XmlCanonicalizationAlgorithm::ExclusiveC14n10WithoutComments,
+                XmlCanonicalizationAlgorithm::InclusiveC14n11WithoutComments,
+            ],
+            allowed_digest_algorithms: vec![XmlDigestAlgorithm::Sha384, XmlDigestAlgorithm::Sha512],
+            allowed_signature_algorithms: vec![
+                XmlSignatureAlgorithm::RsaPssSha384,
+                XmlSignatureAlgorithm::RsaPssSha512,
+                XmlSignatureAlgorithm::RsaSha384,
+                XmlSignatureAlgorithm::RsaSha512,
+                XmlSignatureAlgorithm::EcdsaP384Sha384,
+                XmlSignatureAlgorithm::EcdsaP521Sha512,
+            ],
+            minimum_rsa_key_size_bits: 3072,
+            ..Self::default()
+        }
+    }
+
+    /// Directional transition XAdES verification preset accepting post-quantum (`ML-DSA-65/87`)
+    /// and strict classical (`RSA >= 3072`, `P-384/P-521`, `SHA-384/512`).
+    #[must_use]
+    pub fn transition_pq_strict_classical_v1() -> Self {
+        Self {
+            allowed_signature_algorithms: vec![
+                XmlSignatureAlgorithm::MlDsa65,
+                XmlSignatureAlgorithm::MlDsa87,
+                XmlSignatureAlgorithm::RsaPssSha384,
+                XmlSignatureAlgorithm::RsaPssSha512,
+                XmlSignatureAlgorithm::RsaSha384,
+                XmlSignatureAlgorithm::RsaSha512,
+                XmlSignatureAlgorithm::EcdsaP384Sha384,
+                XmlSignatureAlgorithm::EcdsaP521Sha512,
+            ],
+            ..Self::strict_classical_v1()
+        }
+    }
+}
+
 /// Verified XAdES result returned by [`crate::verify_xades`] and [`crate::verify_xades_detached`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct XadesVerificationResult {

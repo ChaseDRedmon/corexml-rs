@@ -233,4 +233,113 @@ impl XmlSignatureProfile {
             ..Self::post_quantum_enveloped()
         }
     }
+
+    /// Directional transition preset accepting post-quantum (`ML-DSA-65/87`) and strict classical
+    /// (`RSA >= 3072`, `P-384`/`P-521`, `SHA-384`/`SHA-512`) while rejecting Stage-2 `P-256`,
+    /// `RSA-2048`, and `SHA-256`.
+    #[must_use]
+    pub fn transition_pq_strict_classical_enveloped() -> Self {
+        Self {
+            name: "cxml-xmldsig-transition-pq-strict-classical/v1",
+            allowed_signature_algorithms: vec![
+                XmlSignatureAlgorithm::MlDsa65,
+                XmlSignatureAlgorithm::MlDsa87,
+                XmlSignatureAlgorithm::RsaPssSha384,
+                XmlSignatureAlgorithm::RsaPssSha512,
+                XmlSignatureAlgorithm::RsaSha384,
+                XmlSignatureAlgorithm::RsaSha512,
+                XmlSignatureAlgorithm::EcdsaP384Sha384,
+                XmlSignatureAlgorithm::EcdsaP521Sha512,
+            ],
+            allowed_digest_algorithms: vec![XmlDigestAlgorithm::Sha384, XmlDigestAlgorithm::Sha512],
+            allowed_c14n_algorithms: vec![
+                XmlCanonicalizationAlgorithm::ExclusiveC14n10WithoutComments,
+                XmlCanonicalizationAlgorithm::InclusiveC14n11WithoutComments,
+            ],
+            allowed_transforms: vec![
+                XmlTransformAlgorithm::EnvelopedSignature,
+                XmlTransformAlgorithm::ExclusiveC14n10WithoutComments,
+                XmlTransformAlgorithm::InclusiveC14n11WithoutComments,
+            ],
+            id_attribute_rules: XmlIdAttributeRule::ALL_SECURITY_ID_RULES.to_vec(),
+            minimum_rsa_key_size_bits: 3072,
+            allow_whole_document_reference: true,
+            allow_same_document_id_reference: true,
+            allow_detached_reference: false,
+            allow_multiple_references: false,
+            limits: XmlSecurityLimits::default(),
+        }
+    }
+
+    /// Wraps this profile with a per-profile [`crate::XmlCryptoProviderSet`] and optional inbound
+    /// allowlists / outbound default URIs (zero global state).
+    #[must_use]
+    pub fn with_crypto_providers(
+        self,
+        providers: crate::providers::XmlCryptoProviderSet,
+        allowed_signature_algorithm_uris: Vec<String>,
+        allowed_digest_algorithm_uris: Vec<String>,
+        outbound_signature_algorithm_uri: Option<String>,
+        outbound_digest_algorithm_uri: Option<String>,
+    ) -> crate::providers::XmlExtendedSignatureProfile {
+        crate::providers::XmlExtendedSignatureProfile::new(
+            self,
+            providers,
+            allowed_signature_algorithm_uris,
+            allowed_digest_algorithm_uris,
+            outbound_signature_algorithm_uri,
+            outbound_digest_algorithm_uri,
+        )
+    }
+
+    /// Returns the rolling deprecation lifecycle classification for this signature profile.
+    #[must_use]
+    pub fn lifecycle(&self) -> crate::lifecycle::XmlAlgorithmLifecycleMetadata {
+        use crate::XmlAlgorithmSecurityTier;
+        use crate::lifecycle::{XmlAlgorithmLifecycleMetadata, XmlCryptoLifecycleStage};
+
+        let all_pq = !self.allowed_signature_algorithms.is_empty()
+            && self
+                .allowed_signature_algorithms
+                .iter()
+                .all(|a| a.is_post_quantum());
+        if all_pq {
+            return XmlAlgorithmLifecycleMetadata {
+                stage: XmlCryptoLifecycleStage::Preview,
+                security_tier: XmlAlgorithmSecurityTier::PostQuantum,
+                replacement: None,
+                legacy_mirror: None,
+                target_eviction_version: None,
+                reason: "Post-quantum ML-DSA signature profile (Stage 0 preview).",
+            };
+        }
+
+        let has_stage2 = self.minimum_rsa_key_size_bits < 3072
+            || self
+                .allowed_signature_algorithms
+                .iter()
+                .any(|a| a.security_tier() == XmlAlgorithmSecurityTier::LegacyCompat)
+            || self
+                .allowed_digest_algorithms
+                .contains(&XmlDigestAlgorithm::Sha256);
+        if has_stage2 {
+            XmlAlgorithmLifecycleMetadata {
+                stage: XmlCryptoLifecycleStage::Deprecated,
+                security_tier: XmlAlgorithmSecurityTier::LegacyCompat,
+                replacement: Some("XmlSignatureProfile::strict_classical_enveloped"),
+                legacy_mirror: Some("XmlLegacyProfiles::stage2_classical_mirror_signature"),
+                target_eviction_version: Some("2.0"),
+                reason: "Permits Stage-2 RSA-2048, P-256, or SHA-256; migrate to strict_classical_enveloped or transition_pq_strict_classical_enveloped.",
+            }
+        } else {
+            XmlAlgorithmLifecycleMetadata {
+                stage: XmlCryptoLifecycleStage::Active,
+                security_tier: XmlAlgorithmSecurityTier::ClassicalStrong,
+                replacement: Some("XmlSignatureProfile::transition_pq_strict_classical_enveloped"),
+                legacy_mirror: None,
+                target_eviction_version: Some("3.0"),
+                reason: "Active strict classical / PQ-transition signature profile (RSA >= 3072, P-384+, SHA-384/512).",
+            }
+        }
+    }
 }

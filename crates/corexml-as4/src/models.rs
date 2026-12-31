@@ -221,6 +221,103 @@ impl As4PMode {
             .iter()
             .any(|c| c.eq_ignore_ascii_case(compression_type))
     }
+
+    /// Strict classical eDelivery AS4 1.15 PMode (`RSA >= 3072`, `P-384`/`P-521`, `SHA-384`/`512`,
+    /// `AES-256-GCM`, signed NRR receipts, GZip compression).
+    #[must_use]
+    pub fn edelivery_115_strict_classical(id: impl Into<String>) -> Self {
+        Self::build_preset(
+            id,
+            As4ProfileVersion::EDelivery115,
+            XmlSignatureProfile::strict_classical_enveloped(),
+            XmlEncryptionProfile::classical_strong_v1(),
+        )
+    }
+
+    /// Strict classical eDelivery AS4 2.0 PMode (`RSA >= 3072`, `P-384`/`P-521`, `SHA-384`/`512`,
+    /// `AES-256-GCM`, signed NRR receipts, GZip compression).
+    #[must_use]
+    pub fn edelivery_20_strict_classical(id: impl Into<String>) -> Self {
+        Self::build_preset(
+            id,
+            As4ProfileVersion::EDelivery20,
+            XmlSignatureProfile::strict_classical_enveloped(),
+            XmlEncryptionProfile::classical_strong_v1(),
+        )
+    }
+
+    /// Post-quantum eDelivery AS4 2.0 PMode (`ML-DSA-65/87`, `ML-KEM-768/1024`, `AES-256-GCM`).
+    #[must_use]
+    pub fn post_quantum_v1(id: impl Into<String>) -> Self {
+        Self::build_preset(
+            id,
+            As4ProfileVersion::EDelivery20,
+            XmlSignatureProfile::post_quantum_enveloped(),
+            XmlEncryptionProfile::post_quantum_v1(),
+        )
+    }
+
+    /// CNSA 2.0 strict eDelivery AS4 2.0 PMode (`ML-DSA-87`, `ML-KEM-1024`, `AES-256-GCM`).
+    #[must_use]
+    pub fn cnsa20_v1(id: impl Into<String>) -> Self {
+        Self::build_preset(
+            id,
+            As4ProfileVersion::EDelivery20,
+            XmlSignatureProfile::cnsa20_enveloped(),
+            XmlEncryptionProfile::cnsa20_v1(),
+        )
+    }
+
+    /// Directional transition eDelivery AS4 2.0 PMode accepting post-quantum (`ML-DSA-65/87`,
+    /// `ML-KEM-768/1024`) and strict classical (`RSA >= 3072`, `P-384+`, `SHA-384/512`,
+    /// `AES-256-GCM`).
+    #[must_use]
+    pub fn transition_pq_strict_classical_v1(id: impl Into<String>) -> Self {
+        Self::build_preset(
+            id,
+            As4ProfileVersion::EDelivery20,
+            XmlSignatureProfile::transition_pq_strict_classical_enveloped(),
+            XmlEncryptionProfile::transition_pq_strict_classical_v1(),
+        )
+    }
+
+    fn build_preset(
+        id: impl Into<String>,
+        profile_version: As4ProfileVersion,
+        mut signature_profile: XmlSignatureProfile,
+        mut encryption_profile: XmlEncryptionProfile,
+    ) -> Self {
+        signature_profile.allow_multiple_references = true;
+        // corexml-lint: allow(CXML6003) -- AS4 ebMS 3.0 signs and encrypts detached MIME attachments
+        signature_profile.allow_detached_reference = true;
+        // corexml-lint: allow(CXML6003) -- AS4 ebMS 3.0 uses detached CipherReference payloads
+        encryption_profile.allow_detached_cipher_reference = true;
+        Self {
+            id: id.into(),
+            mep: As4Mep::OneWayPush,
+            profile_version,
+            require_signature: true,
+            require_encryption: true,
+            require_compression: true,
+            require_timestamp: true,
+            require_nrr_receipt: true,
+            require_signed_receipt: true,
+            max_timestamp_skew_secs: 300,
+            max_message_age_secs: 300,
+            allowed_compression_types: vec![APPLICATION_GZIP.to_owned()],
+            expected_service: None,
+            expected_action: None,
+            expected_from_role: None,
+            expected_to_role: None,
+            expected_from_party_id: None,
+            expected_to_party_id: None,
+            expected_agreement_ref: None,
+            expected_mpc: None,
+            signature_profile,
+            encryption_profile,
+            limits: As4Limits::default(),
+        }
+    }
 }
 
 /// `<eb:PartyId>`.

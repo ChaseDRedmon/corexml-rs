@@ -3,7 +3,7 @@
 This document maps all **156** diagnostic IDs from C# [`CoreXml.Analyzers`](https://github.com/ChaseDRedmon/CoreXml) into their Rust enforcement layer in `corexml-rs`:
 
 1. **`corexml-derive`** — Compile-time proc-macro diagnostics verified by `trybuild` (`CXMLG006`, `CXMLG007`, `CXMLG010`, `CXMLG011`).
-2. **`corexml-lint` (`cargo-corexml-audit`)** — 36 AST security policy rules (`CXML1001`–`CXML9009`) with safe `--fix` autofixes, `--format sarif`, `--min-severity`, and inline `// corexml-lint: allow(CXMLxxxx)` suppressions.
+2. **`corexml-lint` (`cargo-corexml-audit`)** — 39 AST security policy rules (`CXML1001`–`CXML9009`, including all 9 crypto lifecycle governance rules) with safe `--fix` autofixes, `--enable-pq-hints`, `--format sarif`, `--min-severity`, and inline `// corexml-lint: allow(CXMLxxxx)` suppressions.
 3. **Rust compiler / borrow checker / `Drop` / `clippy.toml` / `#[must_use]`** — Rules enforced unconditionally by Rust's type system and workspace lint gates (disposal, escaping views, zero-on-reuse, zero-`unsafe`, banned `Vec::clear`/`from_utf8_lossy`).
 4. **.NET / BCL-specific (N/A in Rust)** — Rules specific to `System.Xml` migration, Roslyn source-generator contexts, ASP.NET Core / CoreWCF middleware registration, or `ArrayPool<T>`.
 
@@ -14,6 +14,9 @@ This document maps all **156** diagnostic IDs from C# [`CoreXml.Analyzers`](http
 ```bash
 # Audit production code and fail on any warning or error
 cargo run -p corexml-lint -- --deny-warnings src/
+
+# Enable opt-in post-quantum / PQ-transition preset hints (CXML9008)
+cargo run -p corexml-lint -- --enable-pq-hints src/
 
 # Apply safe mechanical fail-closed autofixes (boolean opt-outs)
 cargo run -p corexml-lint -- --fix src/
@@ -91,13 +94,16 @@ let profile = WsSecuritySoapProfile { allow_soap11: true, ..WsSecuritySoapProfil
 | `CXML6004` | **`corexml-lint`** (Error) | Zero `XmlSecurityLimits` (`max_references: 0`, `max_certificates_in_key_info: 0`, etc.). |
 | `CXML6010` | **`corexml-lint`** (Warning) | Materializing verified/decrypted XML plaintext (`VerifiedXmlSelection`, `DecryptedXmlResult`) into an unzeroed `Vec<u8>`/`String` without `ScrubbedBuf`/`Zeroizing`. |
 | `CXML6001`–`CXML6002` | **Rust `Drop` & `VerifiedXmlSelection`** | Zeroized verified/decrypted buffers on drop; `VerifiedXmlSelection` exposes only the authenticated subtree bytes. |
-| `CXML9001` | **`corexml-lint`** (Warning) | Deprecated/legacy profile constructor calls (`soap11_bsp11_signed_v1`, `legacy_sha1_enveloped`, `legacy_cbc_v1`). |
-| `CXML9002` | **`corexml-lint`** (Warning) | Classical RSA key floor below 2048 bits (`minimum_rsa_key_size_bits`). |
-| `CXML9003` | **`corexml-lint`** (Warning, `--fix`) | Deprecated SHA-1 algorithm (`allow_legacy_sha1_bit_rot_check: true`, `RsaSha1`, `XmlDigestAlgorithm::Sha1`). |
+| `CXML9001` | **`corexml-lint`** (Warning) | Deprecated Stage-2 / legacy profile constructors (`soap11_bsp11_signed_v1`, `saml2_tefca_enveloped`, `soap_multi_reference`, `aes256_gcm_rsa_oaep_sha256_v1`, `modern_v1`, etc.) or omitted explicit profile defaults on SAML2/XUA/WS-Security options. |
+| `CXML9002` | **`corexml-lint`** (Warning) | Classical RSA key floor below `3072` bits (`minimum_rsa_key_size_bits`) or NIST P-256 (`EcCurve::P256`). |
+| `CXML9003` | **`corexml-lint`** (Warning, `--fix`) | Deprecated SHA-1 (`allow_legacy_sha1_bit_rot_check: true`, `RsaSha1`, `Sha1`) or Stage-2 classical algorithm enums (`Aes128Gcm`, `EcdsaP256Sha256`, `EcdhEsHkdfSha256*`, `RsaOaepSha256Mgf1Sha256`). |
 | `CXML9004` | **`corexml-lint`** (Warning) | `use corexml_crypto_legacy::...` outside the quarantined crate. |
-| `CXML9006` | **`corexml-lint`** (Warning) | Unauthenticated legacy CBC algorithms (`LegacyCbcAlgorithm`, `Aes128Cbc`, `Aes256Cbc`, `TripleDesCbc`). |
-| `CXML9009` | **`corexml-lint`** (Error) | Banned SHA-1 / CBC / RSA-1.5 / XPath1 / XSLT URI string literals. |
-| `CXML6005`–`CXML6009`, `CXML9005`, `CXML9007`–`CXML9008` | .NET / advisory N/A | Legacy `SignedXml`/`EncryptedXml` migration and .NET serializer-context hints. |
+| `CXML9005` | **`corexml-lint`** (Info) | Prefer `RSA-PSS` (`RsaPssSha384`/`512`) or `ECDSA P-384+` over `RSASSA-PKCS1-v1_5` (`RsaSha256`/`384`/`512`). |
+| `CXML9006` | **`corexml-lint`** (Warning) | Unauthenticated legacy AES-CBC (`LegacyCbcAlgorithm`, `Aes128Cbc`, `Aes256Cbc`, `TripleDesCbc`, `legacy_aes256_cbc_rsa15_encryption`, `with_legacy_aes_cbc_rsa15`) used without an enclosing `ensure_outer_signature_if_unauthenticated(...)` call. |
+| `CXML9007` | **`corexml-lint`** (Warning) | Stage-4 deprecated legacy cryptography API scheduled for removal from `corexml-crypto-legacy` (e.g. `carequality_aes256_cbc_rsa15_encryption`). |
+| `CXML9008` | **`corexml-lint`** (Info, opt-in via `--enable-pq-hints`) | Post-quantum or PQ/strict-classical transition preset available for active classical presets (`strict_classical_enveloped`, `classical_strong_v1`, `soap12_signed_v1`, etc.). |
+| `CXML9009` | **`corexml-lint`** (Error) | Banned SHA-1 / CBC / RSA-1.5 / RSA-OAEP-MGF1P / XPath1 / XSLT URI string literals outside `corexml-crypto-legacy`. |
+| `CXML6005`–`CXML6009` | .NET / advisory N/A | Legacy .NET `SignedXml` / `EncryptedXml` migration hints. |
 
 ### 7. XPath, Schema, Schematron & RELAX NG (`CXML7001`–`CXML7024`, 20 rules)
 

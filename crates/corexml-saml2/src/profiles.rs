@@ -149,4 +149,11 @@ impl Saml2EncryptionProfiles {
     pub fn cnsa20_v1() -> XmlEncryptionProfile {
         XmlEncryptionProfile::cnsa20_v1()
     }
+
+    /// Directional transition profile: accepts ML-KEM-768/1024 and strict classical
+    /// (`RSA >= 3072` OAEP-SHA384/512, `ECDH-ES P-384/P-521` HKDF-SHA384/512) with `AES-256-GCM`.
+    #[must_use]
+    pub fn transition_pq_strict_classical_v1() -> XmlEncryptionProfile {
+        XmlEncryptionProfile::transition_pq_strict_classical_v1()
+    }
 }

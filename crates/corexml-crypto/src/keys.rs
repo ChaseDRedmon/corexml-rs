@@ -61,6 +61,39 @@ impl EcCurve {
             _ => None,
         }
     }
+
+    /// Returns the rolling deprecation lifecycle metadata for this NIST elliptic curve.
+    #[must_use]
+    pub const fn lifecycle(self) -> crate::lifecycle::XmlAlgorithmLifecycleMetadata {
+        use crate::XmlAlgorithmSecurityTier;
+        use crate::lifecycle::{XmlAlgorithmLifecycleMetadata, XmlCryptoLifecycleStage};
+        match self {
+            Self::P256 => XmlAlgorithmLifecycleMetadata {
+                stage: XmlCryptoLifecycleStage::Deprecated,
+                security_tier: XmlAlgorithmSecurityTier::LegacyCompat,
+                replacement: Some("EcCurve::P384"),
+                legacy_mirror: Some("XmlLegacyProfiles::stage2_classical_mirror_signature"),
+                target_eviction_version: Some("2.0"),
+                reason: "NIST P-256 is below the strict classical P-384 floor; migrate to EcCurve::P384.",
+            },
+            Self::P384 => XmlAlgorithmLifecycleMetadata {
+                stage: XmlCryptoLifecycleStage::Active,
+                security_tier: XmlAlgorithmSecurityTier::ClassicalStrong,
+                replacement: None,
+                legacy_mirror: None,
+                target_eviction_version: Some("3.0"),
+                reason: "Active strict classical curve (NIST IR 8547 interim hardening through 2030).",
+            },
+            Self::P521 => XmlAlgorithmLifecycleMetadata {
+                stage: XmlCryptoLifecycleStage::Active,
+                security_tier: XmlAlgorithmSecurityTier::ClassicalStrong,
+                replacement: None,
+                legacy_mirror: None,
+                target_eviction_version: Some("3.0"),
+                reason: "Active strict classical curve (NIST IR 8547 interim hardening through 2030).",
+            },
+        }
+    }
 }
 
 /// Verified public key extracted from SPKI DER, X.509 DER, or an `aws-lc-rs` key pair.

@@ -87,6 +87,36 @@ impl WsSecuritySoapProfile {
             limits: SoapEnvelopeLimits::default(),
         }
     }
+
+    /// Strict SOAP 1.2 CNSA 2.0 profile (`ML-DSA-87`, `ML-KEM-1024`, `AES-256-GCM`).
+    #[must_use]
+    pub fn soap12_cnsa20_v1() -> Self {
+        Self {
+            allow_soap11: false,
+            bsp11_compliance: false,
+            require_encryption: true,
+            max_clock_skew_seconds: 300,
+            signature_profile: XmlSignatureProfile::cnsa20_enveloped(),
+            encryption_profile: XmlEncryptionProfile::cnsa20_v1(),
+            limits: SoapEnvelopeLimits::default(),
+        }
+    }
+
+    /// Directional SOAP 1.2 transition profile accepting post-quantum (`ML-DSA-65/87`,
+    /// `ML-KEM-768/1024`) and strict classical (`RSA >= 3072`, `P-384+`, `SHA-384/512`,
+    /// `AES-256-GCM`).
+    #[must_use]
+    pub fn soap12_transition_pq_strict_classical_v1() -> Self {
+        Self {
+            allow_soap11: false,
+            bsp11_compliance: false,
+            require_encryption: false,
+            max_clock_skew_seconds: 300,
+            signature_profile: XmlSignatureProfile::transition_pq_strict_classical_enveloped(),
+            encryption_profile: XmlEncryptionProfile::transition_pq_strict_classical_v1(),
+            limits: SoapEnvelopeLimits::default(),
+        }
+    }
 }
 
 /// Optional XUA SAML 2.0 subject confirmation policy.

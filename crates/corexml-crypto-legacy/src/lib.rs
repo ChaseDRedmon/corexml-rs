@@ -14,6 +14,9 @@
 pub mod cbc;
 pub mod digest;
 pub mod key_transport;
+pub mod policy;
+pub mod profiles;
+pub mod providers;
 pub mod signature;
 pub mod uris;
 pub mod xmlenc_legacy;
@@ -22,6 +25,13 @@ pub use cbc::{LegacyCbcAlgorithm, decrypt_aes_cbc_iso10126, encrypt_aes_cbc_iso1
 pub use digest::{LegacyDigestAlgorithm, LegacyDigestSink};
 pub use key_transport::{
     LegacyKeyTransportAlgorithm, LegacyOaepWireParams, unwrap_key_legacy, wrap_key_legacy,
+};
+pub use policy::XmlLegacyEncryptionPolicy;
+pub use profiles::{XmlLegacyProfiles, with_legacy_aes_cbc_rsa15, with_legacy_rsa_sha1};
+pub use providers::{
+    XmlLegacyCbcEncryptionProvider, XmlLegacyKeyManagementProvider,
+    XmlLegacyRsaSha1SignatureProvider, XmlLegacySha1DigestProvider,
+    XmlStage2Aes128GcmEncryptionProvider, XmlStage2ClassicalSignatureProvider,
 };
 pub use signature::{
     LegacyEcdsaSigner, LegacyRsaSigner, LegacySignatureAlgorithm, LegacySignatureProfile,

@@ -116,6 +116,30 @@ impl XmlContentEncryptionAlgorithm {
             Self::Aes128Gcm => XmlAlgorithmSecurityTier::LegacyCompat,
         }
     }
+
+    /// Returns the rolling deprecation lifecycle metadata for this content encryption algorithm.
+    #[must_use]
+    pub const fn lifecycle(self) -> crate::lifecycle::XmlAlgorithmLifecycleMetadata {
+        use crate::lifecycle::{XmlAlgorithmLifecycleMetadata, XmlCryptoLifecycleStage};
+        match self {
+            Self::Aes256Gcm => XmlAlgorithmLifecycleMetadata {
+                stage: XmlCryptoLifecycleStage::Active,
+                security_tier: XmlAlgorithmSecurityTier::ClassicalStrong,
+                replacement: None,
+                legacy_mirror: None,
+                target_eviction_version: None,
+                reason: "Active quantum-resistant AEAD content encryption algorithm (CNSA 2.0 / NIST IR 8547).",
+            },
+            Self::Aes128Gcm => XmlAlgorithmLifecycleMetadata {
+                stage: XmlCryptoLifecycleStage::Deprecated,
+                security_tier: XmlAlgorithmSecurityTier::LegacyCompat,
+                replacement: Some("XmlContentEncryptionAlgorithm::Aes256Gcm"),
+                legacy_mirror: Some("XmlLegacyProfiles::stage2_classical_mirror_encryption"),
+                target_eviction_version: Some("2.0"),
+                reason: "Prefer AES-256-GCM for strict classical and post-quantum security margins.",
+            },
+        }
+    }
 }
 
 /// Permitted XML Encryption 1.1 key transport and key agreement algorithms.
@@ -443,6 +467,58 @@ impl XmlKeyManagementAlgorithm {
             | Self::MlKem1024HkdfSha512Aes256KeyWrap => XmlAlgorithmSecurityTier::PostQuantum,
         }
     }
+
+    /// Returns the rolling deprecation lifecycle metadata for this key management algorithm.
+    #[must_use]
+    pub const fn lifecycle(self) -> crate::lifecycle::XmlAlgorithmLifecycleMetadata {
+        use crate::lifecycle::{XmlAlgorithmLifecycleMetadata, XmlCryptoLifecycleStage};
+        match self {
+            Self::RsaOaepSha256Mgf1Sha256 => XmlAlgorithmLifecycleMetadata {
+                stage: XmlCryptoLifecycleStage::Deprecated,
+                security_tier: XmlAlgorithmSecurityTier::LegacyCompat,
+                replacement: Some("XmlKeyManagementAlgorithm::RsaOaepSha384Mgf1Sha384"),
+                legacy_mirror: Some("XmlLegacyProfiles::stage2_classical_mirror_encryption"),
+                target_eviction_version: Some("2.0"),
+                reason: "Stage-2 SHA-256 RSA-OAEP; migrate to RsaOaepSha384Mgf1Sha384 or ML-KEM.",
+            },
+            Self::EcdhEsHkdfSha256Aes128KeyWrap | Self::EcdhEsHkdfSha256Aes256KeyWrap => {
+                XmlAlgorithmLifecycleMetadata {
+                    stage: XmlCryptoLifecycleStage::Deprecated,
+                    security_tier: XmlAlgorithmSecurityTier::LegacyCompat,
+                    replacement: Some("XmlKeyManagementAlgorithm::EcdhEsHkdfSha384Aes256KeyWrap"),
+                    legacy_mirror: Some(
+                        "XmlLegacyProfiles::stage2_classical_mirror_ecdh_p256_encryption",
+                    ),
+                    target_eviction_version: Some("2.0"),
+                    reason: "Permits NIST P-256 and HKDF-SHA256; migrate to EcdhEsHkdfSha384Aes256KeyWrap.",
+                }
+            }
+            Self::RsaOaepSha384Mgf1Sha384
+            | Self::RsaOaepSha512Mgf1Sha512
+            | Self::EcdhEsHkdfSha384Aes256KeyWrap
+            | Self::EcdhEsHkdfSha512Aes256KeyWrap => XmlAlgorithmLifecycleMetadata {
+                stage: XmlCryptoLifecycleStage::Active,
+                security_tier: XmlAlgorithmSecurityTier::ClassicalStrong,
+                replacement: None,
+                legacy_mirror: None,
+                target_eviction_version: Some("3.0"),
+                reason: "Active strict classical key management (NIST IR 8547 interim hardening through 2030).",
+            },
+            Self::MlKem512HkdfSha384Aes256KeyWrap
+            | Self::MlKem512HkdfSha512Aes256KeyWrap
+            | Self::MlKem768HkdfSha384Aes256KeyWrap
+            | Self::MlKem768HkdfSha512Aes256KeyWrap
+            | Self::MlKem1024HkdfSha384Aes256KeyWrap
+            | Self::MlKem1024HkdfSha512Aes256KeyWrap => XmlAlgorithmLifecycleMetadata {
+                stage: XmlCryptoLifecycleStage::Preview,
+                security_tier: XmlAlgorithmSecurityTier::PostQuantum,
+                replacement: None,
+                legacy_mirror: None,
+                target_eviction_version: None,
+                reason: "Post-quantum FIPS 203 ML-KEM preview aligned with draft-eastlake-rfc9231bis and CNSA 2.0.",
+            },
+        }
+    }
 }
 
 /// Target replacement mode for XML Encryption 1.1.
@@ -640,6 +716,107 @@ impl XmlEncryptionProfile {
             name: "detached-post-quantum-v1".to_owned(),
             allow_detached_cipher_reference: true,
             ..Self::post_quantum_v1()
+        }
+    }
+
+    /// Directional transition profile accepting post-quantum (`ML-KEM-768/1024`) and strict
+    /// classical (`RSA >= 3072` OAEP-SHA384/512, `ECDH-ES P-384/P-521` HKDF-SHA384/512) with
+    /// `AES-256-GCM` only.
+    #[must_use]
+    pub fn transition_pq_strict_classical_v1() -> Self {
+        Self {
+            name: "transition-pq-strict-classical-v1".to_owned(),
+            allowed_content_algorithms: vec![XmlContentEncryptionAlgorithm::Aes256Gcm],
+            allowed_key_management_algorithms: vec![
+                XmlKeyManagementAlgorithm::MlKem768HkdfSha384Aes256KeyWrap,
+                XmlKeyManagementAlgorithm::MlKem768HkdfSha512Aes256KeyWrap,
+                XmlKeyManagementAlgorithm::MlKem1024HkdfSha384Aes256KeyWrap,
+                XmlKeyManagementAlgorithm::MlKem1024HkdfSha512Aes256KeyWrap,
+                XmlKeyManagementAlgorithm::RsaOaepSha384Mgf1Sha384,
+                XmlKeyManagementAlgorithm::RsaOaepSha512Mgf1Sha512,
+                XmlKeyManagementAlgorithm::EcdhEsHkdfSha384Aes256KeyWrap,
+                XmlKeyManagementAlgorithm::EcdhEsHkdfSha512Aes256KeyWrap,
+            ],
+            allowed_ec_curves: vec![EcCurve::P384, EcCurve::P521],
+            minimum_rsa_key_size_bits: 3072,
+            allow_element_replacement: true,
+            allow_content_replacement: true,
+            allow_detached_cipher_reference: false,
+        }
+    }
+
+    /// Wraps this profile with a per-profile [`crate::XmlCryptoProviderSet`] and optional inbound
+    /// allowlists / outbound default URIs (zero global state).
+    #[must_use]
+    pub fn with_crypto_providers(
+        self,
+        providers: crate::providers::XmlCryptoProviderSet,
+        allowed_content_encryption_algorithm_uris: Vec<String>,
+        allowed_key_management_algorithm_uris: Vec<String>,
+        outbound_content_encryption_algorithm_uri: Option<String>,
+        outbound_key_management_algorithm_uri: Option<String>,
+    ) -> crate::providers::XmlExtendedEncryptionProfile {
+        crate::providers::XmlExtendedEncryptionProfile::new(
+            self,
+            providers,
+            allowed_content_encryption_algorithm_uris,
+            allowed_key_management_algorithm_uris,
+            outbound_content_encryption_algorithm_uri,
+            outbound_key_management_algorithm_uri,
+        )
+    }
+
+    /// Returns the rolling deprecation lifecycle classification for this encryption profile.
+    #[must_use]
+    pub fn lifecycle(&self) -> crate::lifecycle::XmlAlgorithmLifecycleMetadata {
+        use crate::lifecycle::{XmlAlgorithmLifecycleMetadata, XmlCryptoLifecycleStage};
+
+        let all_pq = !self.allowed_key_management_algorithms.is_empty()
+            && self
+                .allowed_key_management_algorithms
+                .iter()
+                .all(|a| a.is_key_encapsulation())
+            && !self
+                .allowed_content_algorithms
+                .contains(&XmlContentEncryptionAlgorithm::Aes128Gcm);
+        if all_pq {
+            return XmlAlgorithmLifecycleMetadata {
+                stage: XmlCryptoLifecycleStage::Preview,
+                security_tier: XmlAlgorithmSecurityTier::PostQuantum,
+                replacement: None,
+                legacy_mirror: None,
+                target_eviction_version: None,
+                reason: "Post-quantum ML-KEM + AES-256-GCM encryption profile (Stage 0 preview).",
+            };
+        }
+
+        let has_stage2 = self.minimum_rsa_key_size_bits < 3072
+            || self.allowed_ec_curves.contains(&EcCurve::P256)
+            || self
+                .allowed_content_algorithms
+                .contains(&XmlContentEncryptionAlgorithm::Aes128Gcm)
+            || self
+                .allowed_key_management_algorithms
+                .iter()
+                .any(|a| a.security_tier() == XmlAlgorithmSecurityTier::LegacyCompat);
+        if has_stage2 {
+            XmlAlgorithmLifecycleMetadata {
+                stage: XmlCryptoLifecycleStage::Deprecated,
+                security_tier: XmlAlgorithmSecurityTier::LegacyCompat,
+                replacement: Some("XmlEncryptionProfile::classical_strong_v1"),
+                legacy_mirror: Some("XmlLegacyProfiles::stage2_classical_mirror_encryption"),
+                target_eviction_version: Some("2.0"),
+                reason: "Permits Stage-2 RSA-2048, P-256, SHA-256 OAEP/HKDF, or AES-128-GCM; migrate to classical_strong_v1 or transition_pq_strict_classical_v1.",
+            }
+        } else {
+            XmlAlgorithmLifecycleMetadata {
+                stage: XmlCryptoLifecycleStage::Active,
+                security_tier: XmlAlgorithmSecurityTier::ClassicalStrong,
+                replacement: Some("XmlEncryptionProfile::transition_pq_strict_classical_v1"),
+                legacy_mirror: None,
+                target_eviction_version: Some("3.0"),
+                reason: "Active strict classical / PQ-transition encryption profile (AES-256-GCM, RSA >= 3072, P-384+).",
+            }
         }
     }
 

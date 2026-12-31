@@ -22,12 +22,21 @@ const HMAC_SHA1_URI: &str = "http://www.w3.org/2000/09/xmldsig#hmac-sha1";
 // corexml-lint: allow(CXML9009) -- SMPTE ST 430-2 fail-closed SHA-1 rejection denylist constant
 const SHA1_URI: &str = "http://www.w3.org/2000/09/xmldsig#sha1";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ImfSignatureMode {
+    ClassicalRsa,
+    PostQuantumOnly,
+    TransitionPqStrictClassical,
+}
+
 /// SMPTE ST 430-2 trust policy restricting XMLDSig signers strictly to RSA keys (`>= 2048` bits,
-/// or `>= 3072` bits under [`Self::strict_classical`]) and SHA-256+ digests.
+/// or `>= 3072` bits under [`Self::strict_classical`]) and SHA-256+ digests, or opt-in
+/// post-quantum / PQ-transition profiles.
 #[derive(Debug, Clone)]
 pub struct SmpteSt4302TrustPolicy {
     inner: Arc<dyn XmlTrustPolicy>,
     minimum_rsa_key_size_bits: usize,
+    mode: ImfSignatureMode,
 }
 
 impl SmpteSt4302TrustPolicy {
@@ -45,6 +54,7 @@ impl SmpteSt4302TrustPolicy {
         Ok(Self {
             inner,
             minimum_rsa_key_size_bits,
+            mode: ImfSignatureMode::ClassicalRsa,
         })
     }
 
@@ -82,6 +92,28 @@ impl SmpteSt4302TrustPolicy {
             ));
         }
         Self::new(inner, minimum_rsa_key_size_bits)
+    }
+
+    /// Creates a post-quantum IMF trust policy permitting `ML-DSA-65`/`ML-DSA-87` with
+    /// `SHA-384`/`SHA-512` (zero downgrade to classical keys).
+    #[must_use]
+    pub fn post_quantum(inner: Arc<dyn XmlTrustPolicy>) -> Self {
+        Self {
+            inner,
+            minimum_rsa_key_size_bits: 3072,
+            mode: ImfSignatureMode::PostQuantumOnly,
+        }
+    }
+
+    /// Creates a directional transition IMF trust policy permitting `ML-DSA-65`/`ML-DSA-87` and
+    /// strict classical RSA `>= 3072` with `SHA-384`/`SHA-512`.
+    #[must_use]
+    pub fn transition_pq_strict_classical(inner: Arc<dyn XmlTrustPolicy>) -> Self {
+        Self {
+            inner,
+            minimum_rsa_key_size_bits: 3072,
+            mode: ImfSignatureMode::TransitionPqStrictClassical,
+        }
     }
 
     /// Minimum RSA modulus size enforced by this policy.
@@ -144,22 +176,51 @@ impl SmpteSt4302TrustPolicy {
         })
     }
 
+    /// Returns the effective [`XmlSignatureProfile`] enforced by this policy.
+    #[must_use]
+    pub fn effective_signature_profile(&self) -> XmlSignatureProfile {
+        self.signature_profile()
+    }
+
     fn signature_profile(&self) -> XmlSignatureProfile {
-        let mut profile = XmlSignatureProfile::strict_classical_enveloped();
-        profile.name = "cxml-imf-smpte-st430-2/v1";
-        profile.allowed_signature_algorithms = vec![
-            XmlSignatureAlgorithm::RsaSha256,
-            XmlSignatureAlgorithm::RsaSha384,
-            XmlSignatureAlgorithm::RsaSha512,
-            XmlSignatureAlgorithm::RsaPssSha256,
-            XmlSignatureAlgorithm::RsaPssSha384,
-            XmlSignatureAlgorithm::RsaPssSha512,
-        ];
-        profile.allowed_digest_algorithms = vec![
-            XmlDigestAlgorithm::Sha256,
-            XmlDigestAlgorithm::Sha384,
-            XmlDigestAlgorithm::Sha512,
-        ];
+        let mut profile = match self.mode {
+            ImfSignatureMode::PostQuantumOnly => {
+                let mut p = XmlSignatureProfile::post_quantum_enveloped();
+                p.name = "cxml-imf-post-quantum/v1";
+                p
+            }
+            ImfSignatureMode::TransitionPqStrictClassical => {
+                let mut p = XmlSignatureProfile::transition_pq_strict_classical_enveloped();
+                p.name = "cxml-imf-transition-pq-strict-classical/v1";
+                p.allowed_signature_algorithms = vec![
+                    XmlSignatureAlgorithm::MlDsa65,
+                    XmlSignatureAlgorithm::MlDsa87,
+                    XmlSignatureAlgorithm::RsaPssSha384,
+                    XmlSignatureAlgorithm::RsaPssSha512,
+                    XmlSignatureAlgorithm::RsaSha384,
+                    XmlSignatureAlgorithm::RsaSha512,
+                ];
+                p
+            }
+            ImfSignatureMode::ClassicalRsa => {
+                let mut p = XmlSignatureProfile::strict_classical_enveloped();
+                p.name = "cxml-imf-smpte-st430-2/v1";
+                p.allowed_signature_algorithms = vec![
+                    XmlSignatureAlgorithm::RsaSha256,
+                    XmlSignatureAlgorithm::RsaSha384,
+                    XmlSignatureAlgorithm::RsaSha512,
+                    XmlSignatureAlgorithm::RsaPssSha256,
+                    XmlSignatureAlgorithm::RsaPssSha384,
+                    XmlSignatureAlgorithm::RsaPssSha512,
+                ];
+                p.allowed_digest_algorithms = vec![
+                    XmlDigestAlgorithm::Sha256,
+                    XmlDigestAlgorithm::Sha384,
+                    XmlDigestAlgorithm::Sha512,
+                ];
+                p
+            }
+        };
         profile.minimum_rsa_key_size_bits = self.minimum_rsa_key_size_bits;
         // corexml-lint: allow(CXML6003) -- SMPTE ST 430-2 mandates enveloped whole-document PKL/CPL signatures
         profile.allow_whole_document_reference = true;
@@ -178,12 +239,22 @@ impl XmlTrustPolicy for SmpteSt4302TrustPolicy {
         let candidates = self.inner.resolve_verification_keys(key_info)?;
         let filtered: Vec<XmlPublicKey> = candidates
             .into_iter()
-            .filter(|k| {
-                matches!(
+            .filter(|k| match self.mode {
+                ImfSignatureMode::ClassicalRsa => matches!(
                     k,
                     XmlPublicKey::Rsa { modulus_bits, .. }
                         if *modulus_bits >= self.minimum_rsa_key_size_bits
-                )
+                ),
+                ImfSignatureMode::PostQuantumOnly => matches!(k, XmlPublicKey::MlDsa { .. }),
+                ImfSignatureMode::TransitionPqStrictClassical => {
+                    matches!(k, XmlPublicKey::MlDsa { .. } | XmlPublicKey::Rsa { .. })
+                        && match k {
+                            XmlPublicKey::Rsa { modulus_bits, .. } => {
+                                *modulus_bits >= self.minimum_rsa_key_size_bits
+                            }
+                            _ => true,
+                        }
+                }
             })
             .collect();
         if filtered.is_empty() {
