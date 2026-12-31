@@ -401,3 +401,69 @@ fn soap12_post_quantum_mldsa_and_mlkem_roundtrip() {
             .contains("quantum-soap")
     );
 }
+
+#[tokio::test]
+async fn tower_ws_security_layer_rejects_replays_by_default_without_manual_cache() {
+    let signer = AwsLcEcdsaSigner::generate(XmlSignatureAlgorithm::EcdsaP384Sha384, None).unwrap();
+    let trust: Arc<dyn corexml_crypto::XmlTrustPolicy> =
+        Arc::new(StaticPublicKeyTrustPolicy::new(vec![signer.public_key()]));
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_svc = Arc::clone(&hits);
+
+    // Notice: NO `.with_replay_cache(...)` call — default layer must still block replays.
+    let layer =
+        WsSecurityLayer::new(WsSecuritySoapProfile::soap12_signed_v1(), trust).with_clock(|| NOW);
+    let inner = tower::service_fn(move |_req: Request<Full<Bytes>>| {
+        let h = Arc::clone(&hits_svc);
+        async move {
+            h.fetch_add(1, Ordering::SeqCst);
+            Ok::<_, std::convert::Infallible>(
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .body(Full::new(Bytes::from_static(b"<ok/>")))
+                    .unwrap(),
+            )
+        }
+    });
+    let svc = ServiceBuilder::new().layer(layer).service(inner);
+
+    let env = protect_soap_envelope(
+        "<Ping/>",
+        &SoapProtectOptions {
+            version: SoapVersion::Soap12,
+            addressing: &sample_wsa("urn:uuid:default-replay-1"),
+            created_unix: NOW - 5,
+            expires_unix: NOW + 120,
+            embedded_saml_assertion_xml: None,
+            signer: &signer,
+            digest_algorithm: XmlDigestAlgorithm::Sha384,
+            encrypt_recipient: None,
+            encrypt_options: None,
+            limits: SoapEnvelopeLimits::default(),
+        },
+    )
+    .unwrap();
+
+    let req1 = Request::builder()
+        .method("POST")
+        .uri("/soap")
+        .header(CONTENT_TYPE, "application/soap+xml; charset=utf-8")
+        .body(Full::new(Bytes::copy_from_slice(env.as_slice())))
+        .unwrap();
+    assert_eq!(
+        svc.clone().oneshot(req1).await.unwrap().status(),
+        StatusCode::OK
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+    // Replayed identical SOAP message MUST fail closed with a SOAP Fault.
+    let req2 = Request::builder()
+        .method("POST")
+        .uri("/soap")
+        .header(CONTENT_TYPE, "application/soap+xml; charset=utf-8")
+        .body(Full::new(Bytes::copy_from_slice(env.as_slice())))
+        .unwrap();
+    let resp2 = svc.oneshot(req2).await.unwrap();
+    assert_ne!(resp2.status(), StatusCode::OK);
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+}

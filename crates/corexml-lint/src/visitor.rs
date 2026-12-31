@@ -921,10 +921,10 @@ impl<'ast> Visit<'ast> for AuditVisitor<'_> {
                 if node.rest.is_some() && !has_replay {
                     self.emit(
                         "CXML8102",
-                        LintSeverity::Warning,
+                        LintSeverity::Info,
                         node.path.span(),
-                        "`Saml2VerificationOptions` omits `replay_cache` (defaults to `None`).",
-                        "Provide a bounded or distributed replay cache (`replay_cache: Some(...)`) on SAML 2.0 validators.",
+                        "`Saml2VerificationOptions` uses process-local `InMemorySaml2ReplayCache` by default.",
+                        "Provide a shared distributed replay cache (`replay_cache: Some(...)`) in multi-node SAML 2.0 deployments.",
                         None,
                     );
                 }
@@ -1077,10 +1077,10 @@ impl<'ast> Visit<'ast> for AuditVisitor<'_> {
                 if ty == "Saml2VerificationOptions" {
                     self.emit(
                         "CXML8102",
-                        LintSeverity::Warning,
+                        LintSeverity::Info,
                         seg.ident.span(),
-                        "`Saml2VerificationOptions::default()` omits replay protection (`replay_cache: None`).",
-                        "Provide a bounded or distributed replay cache on SAML 2.0 validators.",
+                        "`Saml2VerificationOptions::default()` uses process-local `InMemorySaml2ReplayCache`.",
+                        "Provide a shared distributed replay cache on multi-node SAML 2.0 validators.",
                         None,
                     );
                 }
@@ -1096,6 +1096,16 @@ impl<'ast> Visit<'ast> for AuditVisitor<'_> {
 
     fn visit_expr_method_call(&mut self, node: &'ast ExprMethodCall) {
         let method_name = node.method.to_string();
+        if method_name == "without_replay_cache" {
+            self.emit(
+                "CXML5013",
+                LintSeverity::Warning,
+                node.method.span(),
+                "Replay protection explicitly disabled via `.without_replay_cache()`.",
+                "Retain the default bounded replay cache or supply a shared distributed replay cache in production.",
+                None,
+            );
+        }
         if !self.in_core_crate && method_name == "write_raw_xml" {
             let is_const_lit = node.args.first().is_some_and(|arg| {
                 matches!(

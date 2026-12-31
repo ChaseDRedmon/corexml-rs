@@ -65,7 +65,39 @@ fn default_stage2() {
 "#;
     let diags = audit_source("src/app.rs", bad, LintOptions::default()).unwrap();
     assert!(diags.iter().filter(|d| d.id == "CXML9001").count() >= 3);
-    assert!(diags.iter().filter(|d| d.id == "CXML8102").count() >= 2);
+    let cxml8102_default: Vec<_> = diags.iter().filter(|d| d.id == "CXML8102").collect();
+    assert!(cxml8102_default.len() >= 2);
+    assert!(
+        cxml8102_default
+            .iter()
+            .all(|d| d.severity == corexml_lint::LintSeverity::Info),
+        "default process-local replay cache should emit Info multi-node advisory: {cxml8102_default:?}"
+    );
+
+    // Explicit `replay_cache: None` and `.without_replay_cache()` remain Warnings!
+    let disabled = r#"
+fn disabled_replay(layer: WsSecurityLayer) {
+    let _none = Saml2VerificationOptions {
+        signature_profile: Saml2SignatureProfiles::strict_classical_v1(),
+        replay_cache: None,
+        ..Saml2VerificationOptions::default()
+    };
+    let _opt_out = layer.without_replay_cache();
+}
+"#;
+    let disabled_diags = audit_source("src/app.rs", disabled, LintOptions::default()).unwrap();
+    assert!(
+        disabled_diags
+            .iter()
+            .any(|d| d.id == "CXML8102" && d.severity == corexml_lint::LintSeverity::Warning),
+        "explicit replay_cache: None must remain a Warning: {disabled_diags:?}"
+    );
+    assert!(
+        disabled_diags
+            .iter()
+            .any(|d| d.id == "CXML5013" && d.severity == corexml_lint::LintSeverity::Warning),
+        "explicit .without_replay_cache() must emit CXML5013 Warning: {disabled_diags:?}"
+    );
 
     // Explicit signature_profile + replay_cache using struct update syntax is clean!
     let good = r#"

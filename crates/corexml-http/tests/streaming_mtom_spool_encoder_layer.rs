@@ -516,3 +516,78 @@ fn sweep_expired_staging_blobs_removes_only_expired_regular_enc_files() {
         corexml_http::streaming_mtom::StagingSweepReport::default()
     );
 }
+
+#[tokio::test]
+async fn mtom_body_multi_part_streaming_and_uncommitted_in_memory_sink_drop() {
+    use http_body_util::BodyExt as _;
+    use tokio::io::AsyncWriteExt as _;
+
+    // 1. Long PHI attachment followed by short attachment streamed through small chunk_buf
+    //    (verifies per-chunk scrub + `with_chunk_size` + transition between parts).
+    let long_phi = b"PATIENT_A_SSN_999-00-1234_LONG_ATTACHMENT_PAYLOAD_".repeat(8);
+    let short_b = b"short-b".to_vec();
+
+    let body = MtomBody::new(
+        "m33-boundary",
+        "<root@m33.test>",
+        Bytes::from_static(b"<s:Envelope/>"),
+        vec![
+            OutboundPart {
+                content_id: "<att-a@m33.test>".to_owned(),
+                content_type: "application/octet-stream".to_owned(),
+                source: OutboundPartSource::Direct(Box::new(std::io::Cursor::new(
+                    long_phi.clone(),
+                ))),
+            },
+            OutboundPart {
+                content_id: "<att-b@m33.test>".to_owned(),
+                content_type: "application/octet-stream".to_owned(),
+                source: OutboundPartSource::Direct(Box::new(std::io::Cursor::new(short_b.clone()))),
+            },
+        ],
+    )
+    .expect("mtom body")
+    .with_chunk_size(64);
+
+    let ct = body
+        .content_type_header(None)
+        .expect("ct")
+        .to_str()
+        .expect("utf8")
+        .to_owned();
+    let collected = body.collect().await.expect("collect").to_bytes();
+
+    let verify_store = InMemoryAttachmentStore::new();
+    let parsed = parse_mtom_body(
+        &ct,
+        Full::new(collected),
+        &verify_store,
+        &MtomQuotas::default(),
+    )
+    .await
+    .expect("re-parse");
+    assert_eq!(parsed.attachments.len(), 2);
+    assert_eq!(
+        verify_store
+            .get_bytes(&parsed.attachments[0].storage_key)
+            .expect("att-a"),
+        long_phi
+    );
+    assert_eq!(
+        verify_store
+            .get_bytes(&parsed.attachments[1].storage_key)
+            .expect("att-b"),
+        short_b
+    );
+
+    // 2. Uncommitted `InMemorySink` drop does not publish partial PHI into the store.
+    let (_key, mut sink) = verify_store
+        .create_sink("aborted@m33.test", "application/octet-stream")
+        .await
+        .expect("sink");
+    sink.write_all(b"ABORTED_PARTIAL_PHI_999001234")
+        .await
+        .expect("write");
+    drop(sink);
+    assert_eq!(verify_store.len(), 2);
+}

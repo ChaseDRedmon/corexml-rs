@@ -509,4 +509,16 @@ fn xpath2_xdm_types_strict_casts_promotion_treat_as_xpath31_and_dos_guards() {
         eval_err(&doc, "matches('aaaa', '((a{50}){50}){50}')", &ctx).kind,
         XmlXPath2FailureKind::LimitExceeded
     );
+
+    // Explicit compiled NFA/DFA size budget rejects pathological Unicode character-class explosion.
+    let huge_class = "(\\p{L}|\\p{N}|[a-zA-Z0-9_]){1,500}".repeat(4);
+    let expr = format!("matches('abc', '{huge_class}')");
+    let err = eval_err(&doc, &expr, &ctx);
+    assert!(
+        matches!(
+            err.kind,
+            XmlXPath2FailureKind::LimitExceeded | XmlXPath2FailureKind::InvalidRegex
+        ),
+        "expected bounded regex rejection, got {err:?}"
+    );
 }

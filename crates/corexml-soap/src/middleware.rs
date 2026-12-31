@@ -26,7 +26,8 @@ use crate::envelope::SoapVersion;
 use crate::error::{SoapSecurityFailureKind, build_soap_fault_xml};
 use crate::protector::strip_security_header_from_envelope;
 use crate::ws_security::{
-    SoapReplayCache, SoapValidationOptions, WsSecuritySoapProfile, validate_soap_envelope,
+    InMemorySoapReplayCache, SoapReplayCache, SoapValidationOptions, WsSecuritySoapProfile,
+    validate_soap_envelope,
 };
 
 type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
@@ -53,14 +54,17 @@ impl fmt::Debug for WsSecurityLayer {
 }
 
 impl WsSecurityLayer {
-    /// Creates a new [`WsSecurityLayer`] with the given profile and signer trust policy.
+    /// Creates a new [`WsSecurityLayer`] with the given profile, signer trust policy, and a
+    /// bounded process-local [`InMemorySoapReplayCache`] active by default.
+    ///
+    /// Multi-node deployments should override this with a shared distributed cache via
+    /// [`Self::with_replay_cache`].
     pub fn new(profile: WsSecuritySoapProfile, trust_policy: Arc<dyn XmlTrustPolicy>) -> Self {
         Self {
             profile,
             trust_policy,
             decryption_resolver: None,
-            // corexml-lint: allow(CXML5013) -- builder constructor initializes optional replay cache before `.with_replay_cache(...)`
-            replay_cache: None,
+            replay_cache: Some(Arc::new(InMemorySoapReplayCache::default())),
             audit_sink: None,
             strip_verified_security_header: false,
             clock: Arc::new(|| {
@@ -79,10 +83,19 @@ impl WsSecurityLayer {
         self
     }
 
-    /// Configures an optional SHA-256 replay cache.
+    /// Configures an explicit SHA-256 replay cache (e.g., a shared distributed cache in
+    /// multi-node deployments), replacing the default process-local cache.
     #[must_use]
     pub fn with_replay_cache(mut self, cache: Arc<dyn SoapReplayCache>) -> Self {
         self.replay_cache = Some(cache);
+        self
+    }
+
+    /// Explicitly disables replay protection (intended strictly for stateless tests).
+    #[must_use]
+    pub fn without_replay_cache(mut self) -> Self {
+        // corexml-lint: allow(CXML5013) -- explicit stateless/test-only opt-out method
+        self.replay_cache = None;
         self
     }
 

@@ -429,6 +429,24 @@ impl fmt::Debug for Saml2VerificationOptions {
     }
 }
 
+impl Saml2VerificationOptions {
+    /// Configures an explicit replay cache (e.g., a shared distributed cache in multi-node
+    /// deployments), replacing the default process-local [`InMemorySaml2ReplayCache`].
+    #[must_use]
+    pub fn with_replay_cache(mut self, cache: Box<dyn Saml2ReplayCache>) -> Self {
+        self.replay_cache = Some(cache);
+        self
+    }
+
+    /// Explicitly disables replay protection (intended strictly for stateless tests or fuzzing).
+    #[must_use]
+    pub fn without_replay_cache(mut self) -> Self {
+        // corexml-lint: allow(CXML5013) -- explicit stateless/test-only opt-out method
+        self.replay_cache = None;
+        self
+    }
+}
+
 impl Default for Saml2VerificationOptions {
     fn default() -> Self {
         Self {
@@ -441,7 +459,7 @@ impl Default for Saml2VerificationOptions {
             expected_recipient: None,
             expected_in_response_to: None,
             require_success_status: true,
-            replay_cache: None,
+            replay_cache: Some(Box::new(InMemorySaml2ReplayCache::default())),
             limits: Saml2Limits::default(),
             audit_sink: None,
         }

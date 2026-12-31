@@ -9,6 +9,7 @@ use bytes::Bytes;
 use http::HeaderValue;
 use http_body::{Body, Frame};
 use tokio::io::ReadBuf;
+use zeroize::{Zeroize as _, Zeroizing};
 
 use super::content_type::{
     SOAP_XML_ESSENCE, XOP_XML_ESSENCE, build_mtom_content_type, format_content_id_header,
@@ -75,7 +76,7 @@ pub struct MtomBody {
     root_cid_header: String,
     root_xml: Option<Bytes>,
     parts: VecDeque<OutboundPart>,
-    chunk_buf: Vec<u8>,
+    chunk_buf: Zeroizing<Vec<u8>>,
     state: EncodeState,
 }
 
@@ -139,7 +140,7 @@ impl MtomBody {
             root_cid_header,
             root_xml: Some(root_xml),
             parts: validated_parts,
-            chunk_buf: vec![0u8; DEFAULT_STREAM_CHUNK_SIZE],
+            chunk_buf: Zeroizing::new(vec![0u8; DEFAULT_STREAM_CHUNK_SIZE]),
             state: EncodeState::Part1Header,
         })
     }
@@ -170,7 +171,7 @@ impl MtomBody {
     #[must_use]
     pub fn with_chunk_size(mut self, chunk_size: usize) -> Self {
         let size = chunk_size.max(1);
-        self.chunk_buf = vec![0u8; size];
+        self.chunk_buf = Zeroizing::new(vec![0u8; size]);
         self
     }
 
@@ -259,15 +260,19 @@ impl Body for MtomBody {
                     match Pin::new(src.as_mut()).poll_read(cx, &mut read_buf) {
                         Poll::Ready(Ok(())) => {
                             let filled = read_buf.filled();
-                            if filled.is_empty() {
+                            let filled_len = filled.len();
+                            if filled_len == 0 {
                                 this.state = EncodeState::NextAttachment;
                                 continue;
                             }
-                            return Poll::Ready(Some(Ok(Frame::data(Bytes::copy_from_slice(
-                                filled,
-                            )))));
+                            let frame = Bytes::copy_from_slice(filled);
+                            if let Some(written) = this.chunk_buf.get_mut(..filled_len) {
+                                written.zeroize();
+                            }
+                            return Poll::Ready(Some(Ok(Frame::data(frame))));
                         }
                         Poll::Ready(Err(err)) => {
+                            this.chunk_buf.zeroize();
                             this.state = EncodeState::Done;
                             return Poll::Ready(Some(Err(MtomError::Io(err))));
                         }

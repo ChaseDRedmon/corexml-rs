@@ -38,12 +38,11 @@ pub fn compress_zstd_xml(
     if let Some(hdr) = dictionary.and_then(ZstdXmlDictionary::rfc9842_header) {
         out.extend_from_slice(hdr);
     }
-    let mut writer = ZstdXmlStreamWriter::new(Vec::new(), dictionary, limits)?;
+    let mut writer = ZstdXmlStreamWriter::new(&mut out, dictionary, limits)?;
     writer.write_all(plaintext).map_err(|_| {
         CompressionError::new(CompressionFailureKind::CorruptStream, "CXML_ZSTD_WRITE")
     })?;
-    let frame = writer.finish()?;
-    out.extend_from_slice(&frame);
+    let _ = writer.finish()?;
     Ok(out)
 }
 
@@ -163,11 +162,59 @@ impl<W: Write> Write for ZstdXmlStreamWriter<W> {
     }
 }
 
+struct CountingReader<R> {
+    inner: R,
+    bytes_read: u64,
+    max_bytes: u64,
+    limit_exceeded: bool,
+}
+
+impl<R> CountingReader<R> {
+    const fn new(inner: R, max_bytes: u64) -> Self {
+        Self {
+            inner,
+            bytes_read: 0,
+            max_bytes,
+            limit_exceeded: false,
+        }
+    }
+
+    const fn bytes_read(&self) -> u64 {
+        self.bytes_read
+    }
+
+    const fn limit_exceeded(&self) -> bool {
+        self.limit_exceeded
+    }
+}
+
+impl<R: Read> Read for CountingReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        if n > 0 {
+            let next = self
+                .bytes_read
+                .checked_add(u64::try_from(n).unwrap_or(u64::MAX));
+            if next.is_none_or(|total| total > self.max_bytes) {
+                self.limit_exceeded = true;
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "compressed stream exceeded max_compressed_bytes",
+                ));
+            }
+            if let Some(total) = next {
+                self.bytes_read = total;
+            }
+        }
+        Ok(n)
+    }
+}
+
 /// Bounded streaming Zstandard XML decoder reading through 16 KiB zeroized scratch buffers.
 pub struct ZstdXmlStreamReader<R: Read> {
-    inner: zstd::stream::read::Decoder<'static, std::io::BufReader<R>>,
+    inner: zstd::stream::read::Decoder<'static, std::io::BufReader<CountingReader<R>>>,
     limits: ZstdXmlLimits,
-    compressed_hint: u64,
+    compressed_hint: Option<u64>,
     total_out: u64,
 }
 
@@ -175,12 +222,18 @@ impl<R: Read> std::fmt::Debug for ZstdXmlStreamReader<R> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ZstdXmlStreamReader")
             .field("total_out", &self.total_out)
+            .field(
+                "compressed_read",
+                &self.inner.get_ref().get_ref().bytes_read(),
+            )
             .finish()
     }
 }
 
 impl<R: Read> ZstdXmlStreamReader<R> {
-    /// Creates a bounded streaming decoder honoring `limits.max_window_log2`.
+    /// Creates a bounded streaming decoder honoring `limits.max_window_log2`,
+    /// `limits.max_compressed_bytes`, and live compression-ratio caps based on actual compressed
+    /// bytes read from `reader`.
     pub fn new(
         reader: R,
         dictionary: Option<&ZstdXmlDictionary>,
@@ -188,13 +241,14 @@ impl<R: Read> ZstdXmlStreamReader<R> {
         limits: ZstdXmlLimits,
     ) -> Result<Self, CompressionError> {
         limits.validate()?;
+        let counting = CountingReader::new(reader, limits.max_compressed_bytes);
         let mut inner = if let Some(dict) = dictionary {
             zstd::stream::read::Decoder::with_dictionary(
-                std::io::BufReader::new(reader),
+                std::io::BufReader::new(counting),
                 dict.as_bytes(),
             )
         } else {
-            zstd::stream::read::Decoder::new(reader)
+            zstd::stream::read::Decoder::new(counting)
         }
         .map_err(|_| {
             CompressionError::new(CompressionFailureKind::InvalidInput, "CXML_ZSTD_DEC_INIT")
@@ -205,22 +259,35 @@ impl<R: Read> ZstdXmlStreamReader<R> {
         Ok(Self {
             inner,
             limits,
-            compressed_hint: compressed_hint.max(1),
+            compressed_hint: (compressed_hint > 0).then_some(compressed_hint),
             total_out: 0,
         })
     }
 
     /// Reads the entire stream (including concatenated frames) into a [`ScrubbedBuf`],
-    /// aborting immediately if byte or live compression ratio limits are exceeded.
+    /// aborting immediately if compressed-byte, decompressed-byte, or live compression ratio
+    /// limits are exceeded.
     pub fn read_to_scrubbed_buf(&mut self) -> Result<ScrubbedBuf, CompressionError> {
         let mut out = ScrubbedBuf::with_capacity(
             usize::try_from(self.limits.max_decompressed_bytes.min(16 * 1024)).unwrap_or(4096),
         );
         let mut scratch = Zeroizing::new([0u8; SCRATCH_LEN]);
         loop {
-            let n = self.inner.read(&mut scratch[..]).map_err(|_| {
-                CompressionError::new(CompressionFailureKind::CorruptStream, "CXML_ZSTD_DECODE")
-            })?;
+            let n = match self.inner.read(&mut scratch[..]) {
+                Ok(n) => n,
+                Err(_) => {
+                    if self.inner.get_ref().get_ref().limit_exceeded() {
+                        return Err(CompressionError::new(
+                            CompressionFailureKind::LimitExceeded,
+                            "CXML_ZSTD_LIMIT_COMPRESSED",
+                        ));
+                    }
+                    return Err(CompressionError::new(
+                        CompressionFailureKind::CorruptStream,
+                        "CXML_ZSTD_DECODE",
+                    ));
+                }
+            };
             if n == 0 {
                 break;
             }
@@ -237,9 +304,14 @@ impl<R: Read> ZstdXmlStreamReader<R> {
                     "CXML_ZSTD_BOMB_SIZE",
                 ));
             }
+            let actual_compressed = self.inner.get_ref().get_ref().bytes_read().max(1);
+            let ratio_denom = match self.compressed_hint {
+                Some(hint) => actual_compressed.min(hint).max(1),
+                None => actual_compressed,
+            };
             if self.total_out > RATIO_MIN_BYTES
                 && (self.total_out as f64)
-                    > (self.compressed_hint as f64) * self.limits.max_compression_ratio
+                    > (ratio_denom as f64) * self.limits.max_compression_ratio
             {
                 return Err(CompressionError::new(
                     CompressionFailureKind::DecompressionBomb,

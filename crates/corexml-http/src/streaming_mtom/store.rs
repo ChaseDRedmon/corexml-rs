@@ -928,9 +928,12 @@ fn parse_enc_header(header: &[u8; ENC_HEADER_LEN]) -> io::Result<(bool, u64, usi
 // ============================================================================
 
 /// In-memory [`AttachmentStore`] suitable for unit tests and small fixtures.
+///
+/// Stored payloads and in-flight sink buffers are wrapped in [`Zeroizing`] so bytes are
+/// volatile-zeroized on delete, uncommitted sink abort, and drop.
 #[derive(Debug, Default, Clone)]
 pub struct InMemoryAttachmentStore {
-    entries: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+    entries: Arc<Mutex<HashMap<String, Zeroizing<Vec<u8>>>>>,
 }
 
 impl InMemoryAttachmentStore {
@@ -946,7 +949,7 @@ impl InMemoryAttachmentStore {
         self.entries
             .lock()
             .ok()
-            .and_then(|map| map.get(storage_key).cloned())
+            .and_then(|map| map.get(storage_key).map(|v| (**v).clone()))
     }
 
     /// Returns the number of finalized objects currently held in memory.
@@ -974,7 +977,7 @@ impl AttachmentStore for InMemoryAttachmentStore {
             let sink = InMemorySink {
                 entries,
                 storage_key: storage_key.clone(),
-                buf: Vec::new(),
+                buf: Zeroizing::new(Vec::new()),
                 committed: false,
             };
             Ok((storage_key, Box::new(sink) as Box<dyn AttachmentSink>))
@@ -1083,6 +1086,7 @@ pub fn sweep_expired_staging_blobs(
         }
 
         let len = meta.len();
+        best_effort_zero_overwrite_regular_file(&path);
         match std::fs::remove_file(&path) {
             Ok(()) => {
                 report.removed = report.removed.saturating_add(1);
@@ -1099,9 +1103,9 @@ pub fn sweep_expired_staging_blobs(
 }
 
 struct InMemorySink {
-    entries: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+    entries: Arc<Mutex<HashMap<String, Zeroizing<Vec<u8>>>>>,
     storage_key: String,
-    buf: Vec<u8>,
+    buf: Zeroizing<Vec<u8>>,
     committed: bool,
 }
 

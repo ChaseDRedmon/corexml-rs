@@ -1340,12 +1340,14 @@ pub(crate) fn compile_bounded_regex(
         }
     }
 
+    const MAX_REGEX_COMPILED_BYTES: usize = 2 * 1024 * 1024;
     RegexBuilder::new(pattern)
         .case_insensitive(case_insensitive)
         .multi_line(multi_line)
         .dot_matches_new_line(dot_all)
         .ignore_whitespace(ignore_ws)
-        .size_limit(2 * 1024 * 1024)
+        .size_limit(MAX_REGEX_COMPILED_BYTES)
+        .dfa_size_limit(MAX_REGEX_COMPILED_BYTES)
         .build()
         .map_err(|_| {
             XmlXPath2Error::new(

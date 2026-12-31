@@ -8,7 +8,7 @@ use corexml_serde::{XmlDeserialize, XmlSerialize, from_xml_bytes, to_xml_bytes};
 use http::header::{ACCEPT, CONTENT_TYPE};
 use reqwest::{Client, Response};
 
-use crate::body::HttpXmlOptions;
+use crate::body::{HttpXmlOptions, ScrubbedBody};
 use crate::error::{HttpXmlError, HttpXmlFailureKind};
 use crate::media_type::{
     decode_http_xml_bytes, encode_http_xml_bytes, is_xml_parsed, parse_media_type,
@@ -29,7 +29,9 @@ pub trait ReqwestXmlClientExt {
         options: &HttpXmlOptions,
     ) -> impl Future<Output = Result<T, HttpXmlError>> + Send;
 
-    /// Sends an HTTP `POST` with an XML body and returns the raw [`reqwest::Response`].
+    /// Sends an HTTP `POST` with an XML body streamed via zero-on-drop [`ScrubbedBody`]
+    /// (exact `Content-Length`, non-replayable across HTTP 307/308 redirects) and returns the raw
+    /// [`reqwest::Response`].
     fn post_xml<T: XmlSerialize + Sync>(
         &self,
         url: &str,
@@ -37,7 +39,9 @@ pub trait ReqwestXmlClientExt {
         options: &HttpXmlOptions,
     ) -> impl Future<Output = Result<Response, HttpXmlError>> + Send;
 
-    /// Sends an HTTP `PUT` with an XML body and returns the raw [`reqwest::Response`].
+    /// Sends an HTTP `PUT` with an XML body streamed via zero-on-drop [`ScrubbedBody`]
+    /// (exact `Content-Length`, non-replayable across HTTP 307/308 redirects) and returns the raw
+    /// [`reqwest::Response`].
     fn put_xml<T: XmlSerialize + Sync>(
         &self,
         url: &str,
@@ -45,7 +49,9 @@ pub trait ReqwestXmlClientExt {
         options: &HttpXmlOptions,
     ) -> impl Future<Output = Result<Response, HttpXmlError>> + Send;
 
-    /// Sends an HTTP `POST` with an MTOM/XOP `multipart/related` package.
+    /// Sends an HTTP `POST` with an MTOM/XOP `multipart/related` package streamed via
+    /// zero-on-drop [`ScrubbedBody`] (exact `Content-Length`, non-replayable across HTTP 307/308
+    /// redirects).
     fn post_mtom(
         &self,
         url: &str,
@@ -93,8 +99,7 @@ impl ReqwestXmlClientExt for Client {
         let encoded = encode_http_xml_bytes(utf8.as_slice(), options.output_charset)?;
         self.post(url)
             .header(CONTENT_TYPE, options.content_type_header())
-            // corexml-lint: allow(CXML1015) -- reqwest::Body requires an owned buffer without the reqwest stream feature
-            .body(encoded.as_slice().to_vec())
+            .body(reqwest::Body::wrap(ScrubbedBody::new(encoded)))
             .send()
             .await
             .map_err(|_| HttpXmlError::new(HttpXmlFailureKind::TransportFailed, "CXML_HTTP_SEND"))
@@ -110,8 +115,7 @@ impl ReqwestXmlClientExt for Client {
         let encoded = encode_http_xml_bytes(utf8.as_slice(), options.output_charset)?;
         self.put(url)
             .header(CONTENT_TYPE, options.content_type_header())
-            // corexml-lint: allow(CXML1015) -- reqwest::Body requires an owned buffer without the reqwest stream feature
-            .body(encoded.as_slice().to_vec())
+            .body(reqwest::Body::wrap(ScrubbedBody::new(encoded)))
             .send()
             .await
             .map_err(|_| HttpXmlError::new(HttpXmlFailureKind::TransportFailed, "CXML_HTTP_SEND"))
@@ -126,8 +130,7 @@ impl ReqwestXmlClientExt for Client {
         let (ct, body) = write_mtom_package(package, limits)?;
         self.post(url)
             .header(CONTENT_TYPE, ct)
-            // corexml-lint: allow(CXML1015) -- reqwest::Body requires an owned buffer without the reqwest stream feature
-            .body(body.as_slice().to_vec())
+            .body(reqwest::Body::wrap(ScrubbedBody::new(body)))
             .send()
             .await
             .map_err(|_| HttpXmlError::new(HttpXmlFailureKind::TransportFailed, "CXML_HTTP_SEND"))
@@ -202,7 +205,8 @@ async fn read_bounded_reqwest_body(
     mut resp: Response,
     max_bytes: usize,
 ) -> Result<ScrubbedBuf, HttpXmlError> {
-    if let Some(cl) = resp.content_length()
+    let declared_cl = resp.content_length();
+    if let Some(cl) = declared_cl
         && cl > max_bytes as u64
     {
         return Err(HttpXmlError::new(
@@ -221,6 +225,14 @@ async fn read_bounded_reqwest_body(
             ));
         }
         out.extend_from_slice(&chunk);
+    }
+    if let Some(cl) = declared_cl
+        && (out.len() as u64) != cl
+    {
+        return Err(HttpXmlError::new(
+            HttpXmlFailureKind::TransportFailed,
+            "CXML_HTTP_TRUNCATED_BODY",
+        ));
     }
     Ok(out)
 }

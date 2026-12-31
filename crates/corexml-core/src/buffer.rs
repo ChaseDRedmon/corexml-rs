@@ -259,6 +259,25 @@ impl<A: Allocator + Clone> ScrubbedBuf<A> {
     }
 }
 
+impl<A: Allocator + Clone> std::io::Write for ScrubbedBuf<A> {
+    #[inline]
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    #[inline]
+    fn write_all(&mut self, buf: &[u8]) -> std::io::Result<()> {
+        self.extend_from_slice(buf);
+        Ok(())
+    }
+
+    #[inline]
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 impl<A: Allocator> Drop for ScrubbedBuf<A> {
     fn drop(&mut self) {
         self.inner.as_mut_slice().zeroize();

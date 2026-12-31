@@ -273,3 +273,26 @@ fn bytes_mut_scrub_advance_and_split_zeroes_reclaimed_prefix() {
         );
     }
 }
+
+#[test]
+fn scrubbed_buf_io_write_scrubs_growth_slabs_and_drop() {
+    use std::io::Write as _;
+
+    let spy = SpyAllocator::new();
+    let mut scratch = ScrubbedBuf::with_capacity_in(16, spy.clone());
+    scratch.write_all(b"SSN_999001234_AA").unwrap();
+    // Second write forces `grow_scrubbed()` via `std::io::Write::write_all`.
+    scratch.write_all(PHI_CANARY).unwrap();
+    scratch.flush().unwrap();
+
+    let (deallocs, non_zero, canary_hits) = spy.dealloc_stats();
+    assert!(deallocs >= 1, "expected pre-growth slab deallocation");
+    assert_eq!(non_zero, 0, "abandoned growth slab leaked non-zero bytes");
+    assert_eq!(canary_hits, 0, "abandoned growth slab leaked PHI canary");
+
+    drop(scratch);
+    let (deallocs_final, non_zero_final, canary_hits_final) = spy.dealloc_stats();
+    assert!(deallocs_final >= 2);
+    assert_eq!(non_zero_final, 0);
+    assert_eq!(canary_hits_final, 0);
+}

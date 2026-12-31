@@ -460,6 +460,12 @@ fn encrypted_assertion_rsa_oaep_ecdh_and_cbc_rejection() {
         &limits,
     )
     .unwrap();
+    let vopts_ec = Saml2VerificationOptions {
+        signature_profile: Saml2SignatureProfiles::strict_classical_v1(),
+        evaluation_time_unix: NOW,
+        expected_audience: Some("https://sp.example.org".to_owned()),
+        ..Saml2VerificationOptions::default()
+    };
     assert_eq!(
         decrypt_and_verify_assertion(
             wrapped_ec.as_slice(),
@@ -469,7 +475,7 @@ fn encrypted_assertion_rsa_oaep_ecdh_and_cbc_rejection() {
                 profile: Saml2EncryptionProfiles::strict_classical_v1(),
                 ..XmlDecryptionOptions::default()
             },
-            &vopts,
+            &vopts_ec,
         )
         .unwrap()
         .assertion

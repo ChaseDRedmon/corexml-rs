@@ -2,7 +2,7 @@
 
 use corexml_compression::{
     CompressionFailureKind, ZstdXmlDictionary, ZstdXmlDirectoryBuilder, ZstdXmlLimits,
-    compress_zstd_xml, decompress_zstd_xml,
+    ZstdXmlStreamReader, compress_zstd_xml, decompress_zstd_xml,
 };
 
 #[test]
@@ -73,5 +73,64 @@ fn directory_store_rejects_missing_entry_and_malformed_accept_encoding() {
     } else {
         let s2 = b2.build(2);
         assert!(s2.write_decompressed(&[1]).is_err());
+    }
+}
+
+#[test]
+fn stream_reader_enforces_live_bomb_ratio_and_compressed_cap_ignoring_inflated_hint() {
+    use std::io::Cursor;
+
+    // 1. Compress a highly repetitive 64 KiB XML payload into a tiny Zstd frame (~few dozen bytes).
+    let repetitive = format!("<Root>{}</Root>", "A".repeat(64 * 1024));
+    let comp_limits = ZstdXmlLimits {
+        max_decompressed_bytes: 256 * 1024,
+        max_compression_ratio: 100_000.0,
+        ..ZstdXmlLimits::default()
+    };
+    let Ok(compressed) = compress_zstd_xml(repetitive.as_bytes(), None, &comp_limits) else {
+        return;
+    };
+    assert!(compressed.len() < 256, "expected tiny compressed frame");
+
+    // Pass a massively inflated `compressed_hint` (16 MiB) with a strict 10x ratio limit;
+    // CountingReader must still use actual compressed bytes read and reject as DecompressionBomb.
+    let strict_ratio = ZstdXmlLimits {
+        max_decompressed_bytes: 256 * 1024,
+        max_compressed_bytes: 16 * 1024 * 1024,
+        max_compression_ratio: 10.0,
+        ..ZstdXmlLimits::default()
+    };
+    let Ok(mut reader) = ZstdXmlStreamReader::new(
+        Cursor::new(compressed.as_slice()),
+        None,
+        16 * 1024 * 1024,
+        strict_ratio,
+    ) else {
+        return;
+    };
+    let err = reader.read_to_scrubbed_buf();
+    assert!(err.is_err());
+    if let Err(e) = err {
+        assert_eq!(e.kind, CompressionFailureKind::DecompressionBomb);
+        assert_eq!(e.code, "CXML_ZSTD_BOMB_RATIO");
+    }
+
+    // 2. Streaming input exceeding `max_compressed_bytes` fails closed with LimitExceeded.
+    let tight_comp = ZstdXmlLimits {
+        max_compressed_bytes: 8,
+        max_decompressed_bytes: 256 * 1024,
+        max_compression_ratio: 100_000.0,
+        ..ZstdXmlLimits::default()
+    };
+    let Ok(mut reader2) =
+        ZstdXmlStreamReader::new(Cursor::new(compressed.as_slice()), None, 0, tight_comp)
+    else {
+        return;
+    };
+    let err2 = reader2.read_to_scrubbed_buf();
+    assert!(err2.is_err());
+    if let Err(e) = err2 {
+        assert_eq!(e.kind, CompressionFailureKind::LimitExceeded);
+        assert_eq!(e.code, "CXML_ZSTD_LIMIT_COMPRESSED");
     }
 }

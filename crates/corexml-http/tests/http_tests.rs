@@ -265,3 +265,33 @@ async fn loopback_reqwest_xml_and_mtom_roundtrip() {
     );
     handle.abort();
 }
+
+#[tokio::test]
+async fn reqwest_ext_rejects_truncated_declared_content_length_response() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        if let Ok((mut stream, _)) = listener.accept().await {
+            let mut req_buf = [0u8; 1024];
+            let _ = stream.read(&mut req_buf).await;
+            // Declare 4096 bytes (within quota) but send only 5 bytes and close the socket.
+            let raw = b"HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Length: 4096\r\nConnection: close\r\n\r\n<ok/>";
+            let _ = stream.write_all(raw).await;
+            let _ = stream.shutdown().await;
+        }
+    });
+
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let opts = HttpXmlOptions {
+        max_body_bytes: 16 * 1024,
+        ..HttpXmlOptions::default()
+    };
+    let err = client
+        .get_xml::<String>(&format!("http://{addr}/truncated"), &opts)
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, HttpXmlFailureKind::TransportFailed);
+    let _ = server.await;
+}

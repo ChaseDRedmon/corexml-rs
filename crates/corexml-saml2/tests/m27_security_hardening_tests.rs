@@ -350,3 +350,41 @@ fn saml2_lifetime_limits_replay_detected_and_async_verify() {
         Saml2FailureKind::ReplayDetected
     );
 }
+
+#[test]
+fn default_saml2_verification_options_reject_replays_fail_closed_unless_opted_out() {
+    let signer = AwsLcEcdsaSigner::generate(XmlSignatureAlgorithm::EcdsaP384Sha384, None).unwrap();
+    let trust = StaticPublicKeyTrustPolicy::new(vec![signer.public_key()]);
+    let assertion = make_assertion("_default_replay_1", Some(NOW - 60), Some(NOW + 300));
+    let signed = sign_assertion(
+        &assertion,
+        &signer,
+        XmlDigestAlgorithm::Sha384,
+        &Saml2Limits::default(),
+    )
+    .unwrap();
+
+    // Default options include a bounded process-local replay cache automatically.
+    let default_opts = Saml2VerificationOptions {
+        evaluation_time_unix: NOW,
+        ..Saml2VerificationOptions::default()
+    };
+    assert!(default_opts.replay_cache.is_some());
+    assert!(verify_signed_assertion(signed.as_slice(), &trust, &default_opts).is_ok());
+    assert_eq!(
+        verify_signed_assertion(signed.as_slice(), &trust, &default_opts)
+            .unwrap_err()
+            .kind,
+        Saml2FailureKind::ReplayDetected
+    );
+
+    // Explicit `.without_replay_cache()` opt-out permits stateless repeat verification in tests.
+    let stateless = Saml2VerificationOptions {
+        evaluation_time_unix: NOW,
+        ..Saml2VerificationOptions::default()
+    }
+    .without_replay_cache();
+    assert!(stateless.replay_cache.is_none());
+    assert!(verify_signed_assertion(signed.as_slice(), &trust, &stateless).is_ok());
+    assert!(verify_signed_assertion(signed.as_slice(), &trust, &stateless).is_ok());
+}
