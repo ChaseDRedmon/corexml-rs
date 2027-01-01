@@ -43,11 +43,15 @@ pub use detached::{
     XmlDetachedDigestResult, XmlDetachedResource,
 };
 pub use dsig::{
-    DetachedVerificationOptions, VerifiedReference, VerifiedXmlSelection, XPathFilter2SignClause,
-    sign_detached_resources, sign_detached_xml, sign_enveloped_xml, sign_enveloped_xml_async,
-    sign_enveloping_xml, sign_multi_reference_enveloped_xml, sign_xpath_filter2_xml,
-    verify_document_signature, verify_xml_signature, verify_xml_signature_with_audit,
-    verify_xml_signature_with_resources, verify_xml_signature_with_resources_and_audit,
+    DetachedVerificationOptions, EnvelopedSignaturePlacement, VerifiedReference,
+    VerifiedXmlSelection, XPathFilter2SignClause, find_direct_child_signature,
+    find_signature_nodes, sign_detached_resources, sign_detached_xml, sign_enveloped_xml,
+    sign_enveloped_xml_async, sign_enveloped_xml_with_placement,
+    sign_enveloped_xml_with_placement_async, sign_enveloping_xml,
+    sign_multi_reference_enveloped_xml, sign_multi_reference_enveloped_xml_async,
+    sign_xpath_filter2_xml, verify_document_signature, verify_element_signature,
+    verify_xml_signature, verify_xml_signature_with_audit, verify_xml_signature_with_resources,
+    verify_xml_signature_with_resources_and_audit,
 };
 pub use error::{XmlSecurityError, XmlSecurityFailureKind};
 pub use key_info::{XmlKeyInfoMatchMode, XmlKeyInfoMatcher, XmlParsedKeyInfo};
@@ -80,8 +84,8 @@ pub use replay::{
     sha256_hex_upper,
 };
 pub use x509_trust::{
-    ValidatedX509Chain, X509ChainTrustPolicy, X509ChainTrustPolicyOptions, X509RevocationPolicy,
-    X509RevocationScope,
+    ValidatedX509Chain, X509AsyncRevocationChecker, X509ChainTrustPolicy,
+    X509ChainTrustPolicyOptions, X509RevocationPolicy, X509RevocationScope, X509RevocationStatus,
 };
 pub use xmlenc::{
     decrypt_detached_binary, decrypt_xml_document, encrypt_detached_binary,

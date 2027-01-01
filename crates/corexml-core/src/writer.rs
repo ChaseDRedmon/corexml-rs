@@ -799,6 +799,13 @@ impl Utf8XmlWriter {
         Ok(())
     }
 
+    /// Returns the number of UTF-8 bytes currently buffered in this writer.
+    #[must_use]
+    #[inline]
+    pub fn written_len(&self) -> usize {
+        self.buf.len()
+    }
+
     /// Finalizes the document and returns the written UTF-8 bytes in a [`ScrubbedBuf`].
     pub fn finish(mut self) -> Result<ScrubbedBuf, XmlProcessingError> {
         if !self.saw_root || !self.stack.is_empty() {

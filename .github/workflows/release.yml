@@ -121,10 +121,10 @@ jobs:
             "corexml-core corexml-derive corexml-lint"
             "corexml-broadcast corexml-dom corexml-gpx corexml-json corexml-serialization corexml-timedtext corexml-trivia"
             "corexml-buildtools corexml-c14n corexml-catalogs corexml-compression corexml-http corexml-legaldocml corexml-linking corexml-localization corexml-rm corexml-svg-sanitizer corexml-xpath corexml-zip"
-            "corexml-axum corexml-crypto corexml-dash corexml-dtd-infoset corexml-gml corexml-kml corexml-manufacturing corexml-schema corexml-schematron corexml-taxfiling"
+            "corexml-crypto corexml-dash corexml-dtd-infoset corexml-gml corexml-kml corexml-manufacturing corexml-schema corexml-schematron corexml-taxfiling"
             "corexml-as4 corexml-crypto-legacy corexml-epub corexml-imf corexml-iso20022 corexml-niem corexml-relaxng corexml-saml2 corexml-wsdl corexml-xades corexml-xpath2"
             "corexml-asic corexml-codelists corexml-fpml corexml-geo-metadata corexml-publishing corexml-s1000d corexml-soap corexml-xbrl"
-            "corexml-einvoicing"
+            "corexml-axum corexml-einvoicing"
           )
 
           if [ "$EVENT_NAME" != "push" ] && [ "$DRY_RUN" = "true" ]; then

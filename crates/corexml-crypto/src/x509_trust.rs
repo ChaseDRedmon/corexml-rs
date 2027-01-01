@@ -19,7 +19,7 @@ use crate::crl::{
 };
 use crate::error::{XmlSecurityError, XmlSecurityFailureKind};
 use crate::key_info::{XmlKeyInfoMatchMode, XmlKeyInfoMatcher, sha256_hex_upper};
-use crate::keys::{XmlKeyInfo, XmlPublicKey, XmlTrustPolicy};
+use crate::keys::{CryptoBoxFuture, XmlKeyInfo, XmlPublicKey, XmlTrustPolicy};
 
 const MAX_CLOCK_SKEW_SECS: i64 = 86_400;
 const RECOGNIZED_CRITICAL_EXT_OIDS: &[&str] = &[
@@ -40,6 +40,30 @@ pub enum X509RevocationPolicy {
     OfflineCrls,
     /// Explicitly disables revocation checks (caller opt-out).
     NoCheck,
+}
+
+/// Asynchronous revocation status returned by [`X509AsyncRevocationChecker`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum X509RevocationStatus {
+    /// Certificate is confirmed not revoked at the evaluation time.
+    Good,
+    /// Certificate is revoked.
+    Revoked,
+    /// Revocation status could not be determined (treated fail-closed as untrusted).
+    Unknown,
+}
+
+/// Pluggable asynchronous certificate revocation checker (for example, an OCSP responder
+/// client or a cached DER OCSP verifier).
+pub trait X509AsyncRevocationChecker: std::fmt::Debug + Send + Sync {
+    /// Checks revocation status of `subject_cert_der` issued by `issuer_cert_der` at
+    /// `evaluation_time_unix`.
+    fn check_revocation_async<'a>(
+        &'a self,
+        subject_cert_der: &'a [u8],
+        issuer_cert_der: &'a [u8],
+        evaluation_time_unix: i64,
+    ) -> CryptoBoxFuture<'a, Result<X509RevocationStatus, XmlSecurityError>>;
 }
 
 /// Controls which elements of a validated certificate chain are checked for revocation.
@@ -79,6 +103,12 @@ pub struct X509ChainTrustPolicyOptions {
     pub revocation_scope: X509RevocationScope,
     /// Extended Key Usage (EKU) OIDs that MUST all be present on the leaf signer certificate.
     pub required_eku_oids: Vec<String>,
+    /// Extended Key Usage (EKU) OIDs of which at least ONE must be present on the leaf signer
+    /// certificate when non-empty (e.g., `clientAuth` OR `serverAuth`).
+    pub any_of_eku_oids: Vec<String>,
+    /// When `true` and `any_of_eku_oids` is non-empty, permits leaf certificates that omit the
+    /// EKU extension altogether (default: `false`, fail-closed).
+    pub allow_absent_eku_for_any_of: bool,
     /// Requires the `KeyUsage` extension with `digitalSignature` (bit 0) on the leaf signer
     /// certificate (default: `true`).
     pub require_digital_signature_key_usage: bool,
@@ -121,6 +151,8 @@ impl Default for X509ChainTrustPolicyOptions {
             revocation_policy: X509RevocationPolicy::OfflineCrls,
             revocation_scope: X509RevocationScope::ExcludeRoot,
             required_eku_oids: Vec::new(),
+            any_of_eku_oids: Vec::new(),
+            allow_absent_eku_for_any_of: false,
             require_digital_signature_key_usage: true,
             allowed_subject_names: Vec::new(),
             allowed_dns_names: Vec::new(),
@@ -328,6 +360,8 @@ pub struct X509ChainTrustPolicy {
     revocation_policy: X509RevocationPolicy,
     revocation_scope: X509RevocationScope,
     required_eku_oids: Vec<String>,
+    any_of_eku_oids: Vec<String>,
+    allow_absent_eku_for_any_of: bool,
     require_digital_signature_key_usage: bool,
     allowed_subject_names: Vec<String>,
     allowed_dns_names: Vec<String>,
@@ -355,6 +389,8 @@ impl Clone for X509ChainTrustPolicy {
             revocation_policy: self.revocation_policy,
             revocation_scope: self.revocation_scope,
             required_eku_oids: self.required_eku_oids.clone(),
+            any_of_eku_oids: self.any_of_eku_oids.clone(),
+            allow_absent_eku_for_any_of: self.allow_absent_eku_for_any_of,
             require_digital_signature_key_usage: self.require_digital_signature_key_usage,
             allowed_subject_names: self.allowed_subject_names.clone(),
             allowed_dns_names: self.allowed_dns_names.clone(),
@@ -494,6 +530,8 @@ impl X509ChainTrustPolicy {
             revocation_policy: options.revocation_policy,
             revocation_scope: options.revocation_scope,
             required_eku_oids: options.required_eku_oids,
+            any_of_eku_oids: options.any_of_eku_oids,
+            allow_absent_eku_for_any_of: options.allow_absent_eku_for_any_of,
             require_digital_signature_key_usage: options.require_digital_signature_key_usage,
             allowed_subject_names: options.allowed_subject_names,
             allowed_dns_names: options.allowed_dns_names,
@@ -530,6 +568,87 @@ impl X509ChainTrustPolicy {
             extra_untrusted_certs_der,
             self.effective_eval_time_unix(),
         )
+    }
+
+    /// Evaluates [`Self::validate_certificate_der`] and additionally invokes an optional
+    /// asynchronous [`X509AsyncRevocationChecker`] (e.g. OCSP) across
+    /// [`X509ChainTrustPolicyOptions::revocation_scope`], failing closed on
+    /// [`X509RevocationStatus::Revoked`] or [`X509RevocationStatus::Unknown`].
+    pub async fn validate_certificate_der_async(
+        &self,
+        leaf_der: &[u8],
+        extra_untrusted_certs_der: &[Vec<u8>],
+        revocation_checker: Option<&dyn X509AsyncRevocationChecker>,
+    ) -> Result<ValidatedX509Chain, XmlSecurityError> {
+        self.validate_certificate_der_at_async(
+            leaf_der,
+            extra_untrusted_certs_der,
+            self.effective_eval_time_unix(),
+            revocation_checker,
+        )
+        .await
+    }
+
+    /// Evaluates [`Self::validate_certificate_der_at`] at `evaluation_time_unix` and invokes an
+    /// optional [`X509AsyncRevocationChecker`] across
+    /// [`X509ChainTrustPolicyOptions::revocation_scope`].
+    pub async fn validate_certificate_der_at_async(
+        &self,
+        leaf_der: &[u8],
+        extra_untrusted_certs_der: &[Vec<u8>],
+        evaluation_time_unix: i64,
+        revocation_checker: Option<&dyn X509AsyncRevocationChecker>,
+    ) -> Result<ValidatedX509Chain, XmlSecurityError> {
+        let validated = self.validate_certificate_der_at(
+            leaf_der,
+            extra_untrusted_certs_der,
+            evaluation_time_unix,
+        )?;
+        if let Some(checker) = revocation_checker {
+            let chain = &validated.chain_certificates_der;
+            let count = chain.len();
+            let rev_count = match self.revocation_scope {
+                X509RevocationScope::EndCertificateOnly => 1.min(count),
+                X509RevocationScope::ExcludeRoot => {
+                    if count > 1 {
+                        count.saturating_sub(1)
+                    } else if chain
+                        .first()
+                        .is_some_and(|c| self.roots.iter().any(|r| ct_eq(&r.der, c)))
+                    {
+                        0
+                    } else {
+                        count
+                    }
+                }
+                X509RevocationScope::EntireChain => count,
+            };
+            for i in 0..rev_count {
+                let Some(subject_der) = chain.get(i) else {
+                    break;
+                };
+                let issuer_der = chain.get(i.saturating_add(1)).unwrap_or(subject_der);
+                match checker
+                    .check_revocation_async(subject_der, issuer_der, evaluation_time_unix)
+                    .await?
+                {
+                    X509RevocationStatus::Good => {}
+                    X509RevocationStatus::Revoked => {
+                        return Err(XmlSecurityError::new(
+                            XmlSecurityFailureKind::UntrustedSigner,
+                            "CXML_TRUST_CERT_REVOKED",
+                        ));
+                    }
+                    X509RevocationStatus::Unknown => {
+                        return Err(XmlSecurityError::new(
+                            XmlSecurityFailureKind::UntrustedSigner,
+                            "CXML_TRUST_REVOCATION_UNKNOWN",
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(validated)
     }
 
     /// Evaluates [`Self::validate_certificate_der`] at an explicit UTC Unix timestamp
@@ -787,11 +906,27 @@ impl X509ChainTrustPolicy {
     }
 
     fn check_leaf_ekus(&self, leaf: &ParsedCertEntry) -> Result<(), XmlSecurityError> {
-        if self.required_eku_oids.is_empty() {
-            return Ok(());
-        }
         for req in &self.required_eku_oids {
             if !leaf.eku_oids.iter().any(|p| p == req) {
+                return Err(XmlSecurityError::new(
+                    XmlSecurityFailureKind::UntrustedSigner,
+                    "CXML_TRUST_EKU_MISMATCH",
+                ));
+            }
+        }
+        if !self.any_of_eku_oids.is_empty() {
+            if leaf.eku_oids.is_empty() {
+                if !self.allow_absent_eku_for_any_of {
+                    return Err(XmlSecurityError::new(
+                        XmlSecurityFailureKind::UntrustedSigner,
+                        "CXML_TRUST_EKU_MISMATCH",
+                    ));
+                }
+            } else if !leaf
+                .eku_oids
+                .iter()
+                .any(|p| self.any_of_eku_oids.iter().any(|a| a == p))
+            {
                 return Err(XmlSecurityError::new(
                     XmlSecurityFailureKind::UntrustedSigner,
                     "CXML_TRUST_EKU_MISMATCH",
@@ -1050,7 +1185,8 @@ impl XmlTrustPolicy for X509ChainTrustPolicy {
             let has_hint = key_info.x509_ski.is_some()
                 || key_info.x509_issuer_serial.is_some()
                 || key_info.x509_subject_name.is_some()
-                || key_info.key_value_spki_der.is_some();
+                || key_info.key_value_spki_der.is_some()
+                || key_info.x509_thumbprint_sha1.is_some();
             let mut keys = Vec::new();
             let mut last_err: Option<XmlSecurityError> = None;
             for known in &self.known_signers {

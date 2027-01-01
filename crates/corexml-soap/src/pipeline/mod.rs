@@ -20,9 +20,9 @@ mod wsa;
 
 pub use envelope::{
     HeaderBlock, ParsedEnvelope, SoapEnvelopeConfig, build_soap_envelope,
-    build_soap_envelope_with_headers, parse_soap_envelope,
+    build_soap_envelope_with_headers, parse_soap_envelope, strip_xml_decl, strip_xml_decl_str,
 };
-pub use fault::{FaultCode, SoapFault, Subcode};
+pub use fault::{FaultCode, SoapFault, Subcode, parse_soap_fault, parse_soap_fault_from_body};
 pub use layer::{
     AuthVerification, AuthenticatedSoapRequest, AuthenticatedSoapRequestParts, BoxFuture,
     ParsedSoapRequest, ParsedSoapRequestParts, SecurityEnforcementLayer,

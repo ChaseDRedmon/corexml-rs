@@ -1,5 +1,9 @@
-//! Bounded `multipart/related; type="application/xop+xml"` MTOM/XOP writer and parser using
-//! SIMD `memchr::memmem` boundary scanning and zero-on-drop `ScrubbedBuf` storage.
+//! Bounded in-memory `multipart/related; type="application/xop+xml"` MTOM/XOP writer and parser
+//! using SIMD `memchr::memmem` boundary scanning and zero-on-drop `ScrubbedBuf` storage.
+//!
+//! For production services or large binary attachments, prefer [`crate::streaming_mtom`] which
+//! streams attachment payloads directly to an [`AttachmentStore`](crate::streaming_mtom::AttachmentStore)
+//! without buffering the full multipart package in memory.
 
 use std::collections::HashSet;
 

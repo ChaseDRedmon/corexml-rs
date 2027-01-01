@@ -12,7 +12,7 @@
 //!   covering `Bearer`, `Holder-of-Key` (mTLS DER / SHA-256 & SOAP signature), and
 //!   `Sender-Vouches` (`#STR-Transform` attestation + separate attesting trust policy).
 
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, deprecated)]
 
 use std::sync::Arc;
 
@@ -942,15 +942,11 @@ fn ws_security_soap_protector_multiref_str_transform_dispatch_and_guards() {
     let validated: ValidatedSoapEnvelope = WsSecuritySoapProtector::validate(
         protected_enc.as_slice(),
         &WsSecurityValidateRequest {
-            profile: &prof_enc,
-            signer_trust_policy: &trust,
             decryption_resolver: Some(&resolver),
-            replay_cache: None,
             audit_sink: Some(&sink),
-            require_wsa_action_signed: true,
             require_wsa_to_signed: true,
             require_wsa_message_id_signed: true,
-            now_unix: NOW,
+            ..WsSecurityValidateRequest::new(&prof_enc, &trust, NOW)
         },
     )
     .unwrap();
@@ -1004,15 +1000,8 @@ fn ws_security_soap_protector_multiref_str_transform_dispatch_and_guards() {
     let err_bst = WsSecuritySoapProtector::validate(
         tampered_bst.as_bytes(),
         &WsSecurityValidateRequest {
-            profile: &prof_sig,
-            signer_trust_policy: &trust,
-            decryption_resolver: None,
-            replay_cache: None,
             audit_sink: Some(&sink),
-            require_wsa_action_signed: true,
-            require_wsa_to_signed: false,
-            require_wsa_message_id_signed: false,
-            now_unix: NOW,
+            ..WsSecurityValidateRequest::new(&prof_sig, &trust, NOW)
         },
     )
     .unwrap_err();
@@ -1029,15 +1018,8 @@ fn ws_security_soap_protector_multiref_str_transform_dispatch_and_guards() {
     let err_no_body = WsSecuritySoapProtector::validate(
         &partial_ts_only,
         &WsSecurityValidateRequest {
-            profile: &prof_sig,
-            signer_trust_policy: &trust,
-            decryption_resolver: None,
-            replay_cache: None,
-            audit_sink: None,
             require_wsa_action_signed: false,
-            require_wsa_to_signed: false,
-            require_wsa_message_id_signed: false,
-            now_unix: NOW,
+            ..WsSecurityValidateRequest::new(&prof_sig, &trust, NOW)
         },
     )
     .unwrap_err();
@@ -1048,15 +1030,8 @@ fn ws_security_soap_protector_multiref_str_transform_dispatch_and_guards() {
     let err_no_ts = WsSecuritySoapProtector::validate(
         &partial_body_only,
         &WsSecurityValidateRequest {
-            profile: &prof_sig,
-            signer_trust_policy: &trust,
-            decryption_resolver: None,
-            replay_cache: None,
-            audit_sink: None,
             require_wsa_action_signed: false,
-            require_wsa_to_signed: false,
-            require_wsa_message_id_signed: false,
-            now_unix: NOW,
+            ..WsSecurityValidateRequest::new(&prof_sig, &trust, NOW)
         },
     )
     .unwrap_err();
@@ -1077,15 +1052,8 @@ fn ws_security_soap_protector_multiref_str_transform_dispatch_and_guards() {
     let err_order = WsSecuritySoapProtector::validate(
         &bsp_order_env,
         &WsSecurityValidateRequest {
-            profile: &prof_bsp,
-            signer_trust_policy: &trust,
-            decryption_resolver: None,
-            replay_cache: None,
-            audit_sink: None,
             require_wsa_action_signed: false,
-            require_wsa_to_signed: false,
-            require_wsa_message_id_signed: false,
-            now_unix: NOW,
+            ..WsSecurityValidateRequest::new(&prof_bsp, &trust, NOW)
         },
     )
     .unwrap_err();
@@ -1101,15 +1069,8 @@ fn ws_security_soap_protector_multiref_str_transform_dispatch_and_guards() {
     let err_non_utc = WsSecuritySoapProtector::validate(
         &bsp_non_utc,
         &WsSecurityValidateRequest {
-            profile: &prof_bsp,
-            signer_trust_policy: &trust,
-            decryption_resolver: None,
-            replay_cache: None,
-            audit_sink: None,
             require_wsa_action_signed: false,
-            require_wsa_to_signed: false,
-            require_wsa_message_id_signed: false,
-            now_unix: NOW,
+            ..WsSecurityValidateRequest::new(&prof_bsp, &trust, NOW)
         },
     )
     .unwrap_err();
@@ -1127,15 +1088,8 @@ fn ws_security_soap_protector_multiref_str_transform_dispatch_and_guards() {
     let err_bst_attr = WsSecuritySoapProtector::validate(
         &bsp_bst_missing,
         &WsSecurityValidateRequest {
-            profile: &prof_bsp,
-            signer_trust_policy: &trust,
-            decryption_resolver: None,
-            replay_cache: None,
-            audit_sink: None,
             require_wsa_action_signed: false,
-            require_wsa_to_signed: false,
-            require_wsa_message_id_signed: false,
-            now_unix: NOW,
+            ..WsSecurityValidateRequest::new(&prof_bsp, &trust, NOW)
         },
     )
     .unwrap_err();
@@ -1299,14 +1253,10 @@ async fn audit_telemetry_and_security_header_stripping_across_layers() {
                 )
             }));
 
-    let pipe_wsa = corexml_soap::pipeline::WsAddressingHeaders {
-        action: "urn:ihe:iti:2007:CrossGatewayQuery".to_owned(),
-        message_id: "urn:uuid:550e8400-e29b-41d4-a716-446655440000".to_owned(),
-        to: None,
-        reply_to: None,
-        relates_to: Vec::new(),
-        fault_to: None,
-    };
+    let pipe_wsa = corexml_soap::pipeline::WsAddressingHeaders::new(
+        "urn:ihe:iti:2007:CrossGatewayQuery",
+        "urn:uuid:550e8400-e29b-41d4-a716-446655440000",
+    );
     let soap_bytes = build_soap_envelope(&pipe_wsa, br#"<Query xmlns="urn:ihe"/>"#);
     let framed = corexml_http::streaming_mtom::FramedSoapMessage {
         root_xml: soap_bytes,
@@ -1598,15 +1548,9 @@ fn xua_saml_validator_bearer_hok_and_sender_vouches() {
     let val_outer = WsSecuritySoapProtector::validate(
         outer_soap.as_slice(),
         &WsSecurityValidateRequest {
-            profile: &soap_prof,
-            signer_trust_policy: &client_trust,
-            decryption_resolver: None,
-            replay_cache: None,
-            audit_sink: None,
-            require_wsa_action_signed: true,
             require_wsa_to_signed: true,
             require_wsa_message_id_signed: true,
-            now_unix: NOW,
+            ..WsSecurityValidateRequest::new(&soap_prof, &client_trust, NOW)
         },
     )
     .unwrap();

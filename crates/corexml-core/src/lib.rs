@@ -39,7 +39,10 @@ pub use options::{
     DEFAULT_MAX_NAME_LENGTH, DEFAULT_MAX_NAMESPACE_DECLARATIONS, Utf8XmlReaderOptions,
     Utf8XmlWriterOptions, Xml10Edition, XmlVersion,
 };
-pub use reader::{Utf8XmlReader, XmlAttribute, XmlDecl, XmlEvent, XmlNamespaceDecl};
+pub use reader::{
+    BufReadXmlReader, Utf8XmlReader, XmlAttribute, XmlDecl, XmlEvent, XmlNamespaceDecl,
+    read_xml_prefix_until,
+};
 pub use retry::{MIN_BACKOFF_BYTES, XmlIncompleteWaitKind, XmlStreamingRetryState};
 pub use scalar::{
     XsdDateTime, XsdDuration, decode_xsd_base64, encode_xsd_base64, parse_xsd_bool,

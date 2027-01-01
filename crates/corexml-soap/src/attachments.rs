@@ -697,8 +697,8 @@ impl SoapAttachmentProcessor {
                         failure_kind: None,
                         failure_code: None,
                         endpoint_path: None,
-                        algorithm_uri: Some(val.envelope.signature_algorithm.uri()),
-                        security_tier: Some(val.envelope.signature_algorithm.security_tier()),
+                        algorithm_uri: val.envelope.signature_algorithm.map(|a| a.uri()),
+                        security_tier: val.envelope.signature_algorithm.map(|a| a.security_tier()),
                         signer_thumbprint_sha256: val.envelope.signer_thumbprint_sha256.clone(),
                         replay_key_hash_sha256: replay_hash,
                         trace_id: None,
@@ -973,6 +973,12 @@ impl SoapAttachmentProcessor {
             require_wsa_action_signed: true,
             require_wsa_to_signed: false,
             require_wsa_message_id_signed: false,
+            target_security_role: None,
+            require_message_signature: true,
+            require_timestamp: true,
+            xua_trust_policy: None,
+            xua_proof: None,
+            xua_options: None,
             now_unix: opts.now_unix,
         };
         let cid_exp = CidVerifyExpectation {

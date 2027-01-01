@@ -166,6 +166,19 @@ impl<'a> XmlReadSession<'a> {
         Ok(Self::from_reader(reader, options))
     }
 
+    /// Creates a streaming read session wrapping an existing [`Utf8TokenReader`] so callers can
+    /// deserialize sub-elements directly without re-parsing the enclosing XML buffer.
+    #[must_use]
+    pub fn from_token_reader(reader: Utf8TokenReader<'a>, options: XmlSerializerOptions) -> Self {
+        Self::from_reader(reader, options)
+    }
+
+    /// Consumes this read session and returns the underlying [`Utf8TokenReader`].
+    #[must_use]
+    pub fn into_token_reader(self) -> Utf8TokenReader<'a> {
+        self.reader
+    }
+
     fn from_reader(reader: Utf8TokenReader<'a>, options: XmlSerializerOptions) -> Self {
         Self {
             reader,
@@ -1216,6 +1229,7 @@ pub struct XmlWriteSession {
     options: XmlSerializerOptions,
     ref_ids: HashMap<usize, String>,
     next_ref_id: usize,
+    prefix_map: HashMap<String, String>,
 }
 
 impl XmlWriteSession {
@@ -1225,12 +1239,68 @@ impl XmlWriteSession {
         if options.emit_xml_declaration {
             writer.write_xml_declaration(Some("UTF-8"), None)?;
         }
-        Ok(Self {
+        Ok(Self::from_writer(writer, options))
+    }
+
+    /// Creates a write session borrowing an existing [`Utf8XmlWriter`] (preserving its active
+    /// element and namespace stack) so callers can serialize typed sub-elements directly into an
+    /// outer document without double-parsing.
+    #[must_use]
+    pub fn from_writer(writer: Utf8XmlWriter, options: XmlSerializerOptions) -> Self {
+        let mut prefix_map = HashMap::with_capacity(options.namespace_prefixes.len());
+        for (uri, prefix) in &options.namespace_prefixes {
+            let _ = prefix_map.insert(uri.clone(), prefix.clone());
+        }
+        Self {
             writer,
             options,
             ref_ids: HashMap::new(),
             next_ref_id: 0,
-        })
+            prefix_map,
+        }
+    }
+
+    /// Consumes this write session and returns the underlying [`Utf8XmlWriter`].
+    #[must_use]
+    pub fn into_writer(self) -> Utf8XmlWriter {
+        self.writer
+    }
+
+    /// Returns a mutable reference to the underlying [`Utf8XmlWriter`].
+    #[must_use]
+    pub fn writer_mut(&mut self) -> &mut Utf8XmlWriter {
+        &mut self.writer
+    }
+
+    /// Registers a preferred namespace prefix mapping for `namespace_uri` (builder form).
+    #[must_use]
+    pub fn with_namespace_prefix(
+        mut self,
+        namespace_uri: impl Into<String>,
+        prefix: impl Into<String>,
+    ) -> Self {
+        self.bind_namespace_prefix(namespace_uri, prefix);
+        self
+    }
+
+    /// Registers a preferred namespace prefix mapping for `namespace_uri`.
+    pub fn bind_namespace_prefix(
+        &mut self,
+        namespace_uri: impl Into<String>,
+        prefix: impl Into<String>,
+    ) {
+        let _ = self.prefix_map.insert(namespace_uri.into(), prefix.into());
+    }
+
+    fn effective_prefix<'a>(
+        prefix_map: &'a HashMap<String, String>,
+        explicit_prefix: Option<&'a str>,
+        namespace_uri: Option<&str>,
+    ) -> Option<&'a str> {
+        if explicit_prefix.is_some() {
+            return explicit_prefix;
+        }
+        namespace_uri.and_then(|ns| prefix_map.get(ns).map(String::as_str))
     }
 
     /// Registers `ptr_key` on first visit or returns its previously assigned `z:Id` string.
@@ -1277,8 +1347,9 @@ impl XmlWriteSession {
         local_name: &str,
         namespace_uri: Option<&str>,
     ) -> Result<(), XmlSerializerError> {
+        let eff_prefix = Self::effective_prefix(&self.prefix_map, prefix, namespace_uri);
         self.writer
-            .write_start_element_ns(prefix, local_name, namespace_uri)?;
+            .write_start_element_ns(eff_prefix, local_name, namespace_uri)?;
         Ok(())
     }
 
@@ -1296,8 +1367,9 @@ impl XmlWriteSession {
         namespace_uri: Option<&str>,
         value: &str,
     ) -> Result<(), XmlSerializerError> {
+        let eff_prefix = Self::effective_prefix(&self.prefix_map, prefix, namespace_uri);
         self.writer
-            .write_attribute_ns(prefix, local_name, namespace_uri, value)?;
+            .write_attribute_ns(eff_prefix, local_name, namespace_uri, value)?;
         Ok(())
     }
 
@@ -1308,8 +1380,9 @@ impl XmlWriteSession {
         local_name: &str,
         namespace_uri: Option<&str>,
     ) -> Result<(), XmlSerializerError> {
+        let eff_prefix = Self::effective_prefix(&self.prefix_map, prefix, namespace_uri);
         self.writer
-            .write_start_element_ns(prefix, local_name, namespace_uri)?;
+            .write_start_element_ns(eff_prefix, local_name, namespace_uri)?;
         self.writer
             .write_attribute_ns(Some("xsi"), "nil", Some(XSI_NS_URI), "true")?;
         self.writer.write_end_element()?;

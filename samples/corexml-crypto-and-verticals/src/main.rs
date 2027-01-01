@@ -106,6 +106,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                     recipient: Some("https://sp.example.org/acs".to_owned()),
                     in_response_to: None,
                     address: None,
+                    ..Saml2SubjectConfirmationData::default()
                 }),
             }],
         }),
@@ -115,8 +116,11 @@ fn main() -> Result<(), Box<dyn Error>> {
             audience_restrictions: vec![Saml2AudienceRestriction {
                 audiences: vec!["https://sp.example.org".to_owned()],
             }],
+            ..Saml2Conditions::default()
         }),
+        advice_xml: None,
         authn_statements: Vec::new(),
+        authz_decision_statements: Vec::new(),
         attribute_statements: Vec::new(),
     };
     let saml_limits = Saml2Limits::default();

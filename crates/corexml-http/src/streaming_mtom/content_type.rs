@@ -259,7 +259,7 @@ pub fn validate_boundary(boundary: &str) -> Result<(), MtomError> {
 /// Generates a unique, RFC 2046–compliant MIME boundary string.
 #[must_use]
 pub fn generate_boundary() -> String {
-    format!("tefca-mtom-{}", Uuid::new_v4().simple())
+    format!("corexml-mtom-{}", Uuid::new_v4().simple())
 }
 
 /// Normalizes a MIME `Content-ID` or `start` parameter value.

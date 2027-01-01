@@ -452,6 +452,9 @@ pub struct XmlKeyInfo {
     /// Optional ASN.1 DER `SubjectPublicKeyInfo` decoded from `<ds:KeyValue>` (`RSAKeyValue`,
     /// `dsig11:ECKeyValue`, or `dsig11:DEREncodedKeyValue`).
     pub key_value_spki_der: Option<Vec<u8>>,
+    /// Optional 20-byte SHA-1 certificate thumbprint decoded from WS-Security
+    /// `<wsse:KeyIdentifier ValueType="...#ThumbprintSHA1">`.
+    pub x509_thumbprint_sha1: Option<Vec<u8>>,
 }
 
 impl XmlKeyInfo {
@@ -547,6 +550,7 @@ impl XmlTrustPolicy for PinnedCertificateTrustPolicy {
             || key_info.x509_issuer_serial.is_some()
             || key_info.x509_subject_name.is_some()
             || key_info.key_value_spki_der.is_some()
+            || key_info.x509_thumbprint_sha1.is_some()
         {
             for pinned in &self.trusted_certs_der {
                 if crate::key_info::XmlKeyInfoMatcher::matches_key_info_against_cert_der(
@@ -595,6 +599,12 @@ pub trait XmlDigestSigner: fmt::Debug + Send + Sync {
         None
     }
 
+    /// Returns an optional leaf-first DER-encoded X.509 certificate chain to embed inside
+    /// `<ds:KeyInfo><ds:X509Data>`. When empty, callers fall back to [`Self::x509_certificate_der`].
+    fn x509_certificate_chain_der(&self) -> &[Vec<u8>] {
+        &[]
+    }
+
     /// Signs `input.canonical_signed_info` (or `input.digest`) and returns raw signature bytes.
     fn sign_signed_info(&self, input: XmlSigningInput<'_>) -> Result<Vec<u8>, XmlSecurityError>;
 }
@@ -611,6 +621,12 @@ pub trait AsyncXmlDigestSigner: fmt::Debug + Send + Sync {
         None
     }
 
+    /// Returns an optional leaf-first DER-encoded X.509 certificate chain to embed inside
+    /// `<ds:KeyInfo><ds:X509Data>`. When empty, callers fall back to [`Self::x509_certificate_der`].
+    fn x509_certificate_chain_der(&self) -> &[Vec<u8>] {
+        &[]
+    }
+
     /// Asynchronously signs `<ds:SignedInfo>` and returns raw signature bytes.
     fn sign_signed_info_async<'a>(
         &'a self,
@@ -623,6 +639,7 @@ pub struct AwsLcRsaSigner {
     key_pair: RsaKeyPair,
     algorithm: XmlSignatureAlgorithm,
     x509_cert_der: Option<Vec<u8>>,
+    x509_cert_chain_der: Vec<Vec<u8>>,
 }
 
 impl fmt::Debug for AwsLcRsaSigner {
@@ -647,11 +664,21 @@ impl AwsLcRsaSigner {
                 "CXML_SEC_KEY_ALG_MISMATCH",
             ));
         }
+        let x509_cert_chain_der = x509_cert_der.iter().cloned().collect();
         Ok(Self {
             key_pair,
             algorithm,
             x509_cert_der,
+            x509_cert_chain_der,
         })
+    }
+
+    /// Attaches a leaf-first DER-encoded X.509 certificate chain for `<ds:KeyInfo><ds:X509Data>`.
+    #[must_use]
+    pub fn with_x509_certificate_chain_der(mut self, chain: Vec<Vec<u8>>) -> Self {
+        self.x509_cert_der = chain.first().cloned();
+        self.x509_cert_chain_der = chain;
+        self
     }
 
     /// Loads an RSA signer from PKCS#8 DER bytes (copied into a `Zeroizing` buffer).
@@ -683,6 +710,10 @@ impl XmlDigestSigner for AwsLcRsaSigner {
 
     fn x509_certificate_der(&self) -> Option<&[u8]> {
         self.x509_cert_der.as_deref()
+    }
+
+    fn x509_certificate_chain_der(&self) -> &[Vec<u8>] {
+        &self.x509_cert_chain_der
     }
 
     fn sign_signed_info(&self, input: XmlSigningInput<'_>) -> Result<Vec<u8>, XmlSecurityError> {
@@ -723,6 +754,10 @@ impl AsyncXmlDigestSigner for AwsLcRsaSigner {
         self.x509_cert_der.as_deref()
     }
 
+    fn x509_certificate_chain_der(&self) -> &[Vec<u8>] {
+        &self.x509_cert_chain_der
+    }
+
     fn sign_signed_info_async<'a>(
         &'a self,
         input: XmlSigningInput<'a>,
@@ -738,6 +773,7 @@ pub struct AwsLcEcdsaSigner {
     algorithm: XmlSignatureAlgorithm,
     curve: EcCurve,
     x509_cert_der: Option<Vec<u8>>,
+    x509_cert_chain_der: Vec<Vec<u8>>,
 }
 
 impl fmt::Debug for AwsLcEcdsaSigner {
@@ -786,11 +822,13 @@ impl AwsLcEcdsaSigner {
                 "CXML_SEC_INVALID_ECDSA_PKCS8",
             )
         })?;
+        let x509_cert_chain_der = x509_cert_der.iter().cloned().collect();
         Ok(Self {
             key_pair: pair,
             algorithm,
             curve,
             x509_cert_der,
+            x509_cert_chain_der,
         })
     }
 
@@ -824,12 +862,22 @@ impl AwsLcEcdsaSigner {
                 "CXML_SEC_INVALID_ECDSA_PKCS8",
             )
         })?;
+        let x509_cert_chain_der = x509_cert_der.iter().cloned().collect();
         Ok(Self {
             key_pair: pair,
             algorithm,
             curve,
             x509_cert_der,
+            x509_cert_chain_der,
         })
+    }
+
+    /// Attaches a leaf-first DER-encoded X.509 certificate chain for `<ds:KeyInfo><ds:X509Data>`.
+    #[must_use]
+    pub fn with_x509_certificate_chain_der(mut self, chain: Vec<Vec<u8>>) -> Self {
+        self.x509_cert_der = chain.first().cloned();
+        self.x509_cert_chain_der = chain;
+        self
     }
 
     /// Returns the corresponding [`XmlPublicKey`].
@@ -846,6 +894,10 @@ impl XmlDigestSigner for AwsLcEcdsaSigner {
 
     fn x509_certificate_der(&self) -> Option<&[u8]> {
         self.x509_cert_der.as_deref()
+    }
+
+    fn x509_certificate_chain_der(&self) -> &[Vec<u8>] {
+        &self.x509_cert_chain_der
     }
 
     fn sign_signed_info(&self, input: XmlSigningInput<'_>) -> Result<Vec<u8>, XmlSecurityError> {
@@ -876,6 +928,10 @@ impl AsyncXmlDigestSigner for AwsLcEcdsaSigner {
 
     fn x509_certificate_der(&self) -> Option<&[u8]> {
         self.x509_cert_der.as_deref()
+    }
+
+    fn x509_certificate_chain_der(&self) -> &[Vec<u8>] {
+        &self.x509_cert_chain_der
     }
 
     fn sign_signed_info_async<'a>(

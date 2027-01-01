@@ -43,6 +43,8 @@ pub use session::{
     XmlReadSession, XmlWriteSession, is_only_xml_whitespace, scrubbed_string,
 };
 pub use traits::{
-    XmlDeserialize, XmlScalarDeserialize, XmlScalarSerialize, XmlSerialize, from_xml_bytes,
-    from_xml_str, to_xml_bytes, to_xml_string,
+    XmlDeserialize, XmlScalarDeserialize, XmlScalarSerialize, XmlSerialize,
+    deserialize_element_from_session, deserialize_from_token_reader, from_xml_bytes, from_xml_str,
+    serialize_into_session, to_xml_bytes, to_xml_string, write_element_into_writer,
+    write_xml_into_writer,
 };

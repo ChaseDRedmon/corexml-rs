@@ -4,11 +4,15 @@ use std::borrow::Cow;
 use std::fmt;
 
 use bytes::Bytes;
-use corexml_core::{Utf8XmlWriter, Utf8XmlWriterOptions, is_valid_xml_10_char};
+use corexml_core::{
+    Utf8XmlReaderOptions, Utf8XmlWriter, Utf8XmlWriterOptions, is_valid_xml_10_char,
+};
+use corexml_dom::{XmlDocument, XmlDocumentOptions, XmlDomNodeKind, XmlElementView};
 use http::header::CONTENT_TYPE;
 use http::{Response, StatusCode};
 
 use super::qname::{QName, SOAP_1_2_CONTENT_TYPE, SOAP_1_2_ENV_NS, WSA_NS, is_valid_xml_ncname};
+use super::quotas::SoapQuotas;
 
 /// Top-level SOAP 1.2 fault code per W3C SOAP 1.2 Part 1 §5.4.6.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -467,6 +471,275 @@ impl SoapFault {
     #[must_use]
     pub fn into_http_response<B: From<Bytes>>(self) -> Response<B> {
         self.to_http_response()
+    }
+}
+
+#[cfg(feature = "axum")]
+impl axum::response::IntoResponse for SoapFault {
+    fn into_response(self) -> axum::response::Response {
+        let status = self.http_status();
+        let body = self.to_xml();
+        axum::http::Response::builder()
+            .status(status)
+            .header(CONTENT_TYPE, SOAP_1_2_CONTENT_TYPE)
+            .body(axum::body::Body::from(body))
+            .unwrap_or_else(|_| status.into_response())
+    }
+}
+
+/// Parses a full SOAP 1.2 Fault envelope (`<s:Envelope>...<s:Body><s:Fault>...`) into a
+/// structured [`SoapFault`], enforcing `quotas` and resolving all QName prefixes against
+/// in-scope namespace bindings.
+pub fn parse_soap_fault(envelope_xml: &[u8], quotas: &SoapQuotas) -> Result<SoapFault, SoapFault> {
+    let doc = parse_fault_dom(envelope_xml, quotas)?;
+    let root = doc.root();
+    if root.namespace_uri() != SOAP_1_2_ENV_NS {
+        return Err(SoapFault::version_mismatch(
+            "unsupported SOAP envelope namespace while parsing Fault",
+        ));
+    }
+    if root.local_name() != "Envelope" {
+        return Err(SoapFault::sender(
+            None,
+            "expected SOAP Envelope root element when parsing Fault",
+        ));
+    }
+
+    let mut not_understood = Vec::new();
+    if let Some(header) = root.first_child_element("Header", SOAP_1_2_ENV_NS) {
+        for nu in header.child_elements() {
+            if nu.namespace_uri() == SOAP_1_2_ENV_NS
+                && nu.local_name() == "NotUnderstood"
+                && let Some(raw_qname) = nu.attribute("qname", "")
+            {
+                let qn = resolve_qname_on_element(nu, raw_qname)?;
+                not_understood.push(qn);
+            }
+        }
+    }
+
+    let body = root
+        .first_child_element("Body", SOAP_1_2_ENV_NS)
+        .ok_or_else(|| SoapFault::sender(None, "SOAP Fault envelope missing Body"))?;
+    let fault_el = body
+        .first_child_element("Fault", SOAP_1_2_ENV_NS)
+        .ok_or_else(|| SoapFault::sender(None, "SOAP Body does not contain a SOAP 1.2 Fault"))?;
+    parse_fault_element(fault_el, not_understood)
+}
+
+/// Parses a SOAP 1.2 `<s:Fault>` element (or `<s:Body><s:Fault>...</s:Fault></s:Body>`) from
+/// raw body XML bytes into a structured [`SoapFault`], enforcing `quotas`.
+pub fn parse_soap_fault_from_body(
+    body_xml: &[u8],
+    quotas: &SoapQuotas,
+) -> Result<SoapFault, SoapFault> {
+    let doc = parse_fault_dom(body_xml, quotas)?;
+    let root = doc.root();
+    let fault_el = if root.namespace_uri() == SOAP_1_2_ENV_NS && root.local_name() == "Fault" {
+        root
+    } else if root.namespace_uri() == SOAP_1_2_ENV_NS && root.local_name() == "Body" {
+        root.first_child_element("Fault", SOAP_1_2_ENV_NS)
+            .ok_or_else(|| SoapFault::sender(None, "SOAP Body does not contain a SOAP 1.2 Fault"))?
+    } else {
+        return Err(SoapFault::sender(
+            None,
+            "expected SOAP 1.2 Fault element in body",
+        ));
+    };
+    parse_fault_element(fault_el, Vec::new())
+}
+
+fn parse_fault_dom(xml: &[u8], quotas: &SoapQuotas) -> Result<XmlDocument, SoapFault> {
+    if xml.len() > quotas.max_envelope_bytes {
+        return Err(SoapFault::sender(
+            None,
+            "SOAP Fault exceeds maximum envelope byte quota",
+        ));
+    }
+    let max_ns_bindings = quotas
+        .max_xml_depth
+        .saturating_mul(quotas.max_attributes_per_element)
+        .max(quotas.max_attributes_per_element);
+    let reader_options = Utf8XmlReaderOptions {
+        max_depth: quotas.max_xml_depth,
+        max_document_bytes: quotas.max_envelope_bytes,
+        max_attributes_per_element: quotas.max_attributes_per_element,
+        max_namespace_declarations: max_ns_bindings,
+        max_char_ref_length: Some(10),
+        allow_dtd: false,
+        ..Utf8XmlReaderOptions::default()
+    };
+    XmlDocument::parse(
+        xml,
+        XmlDocumentOptions {
+            reader_options,
+            max_document_bytes: quotas.max_envelope_bytes,
+            max_rows: 65_536,
+            ..XmlDocumentOptions::default()
+        },
+    )
+    .map_err(|err| SoapFault::sender(None, format!("malformed SOAP Fault XML: {err}")))
+}
+
+fn parse_fault_element(
+    fault_el: XmlElementView<'_>,
+    not_understood: Vec<QName>,
+) -> Result<SoapFault, SoapFault> {
+    let code_el = fault_el
+        .first_child_element("Code", SOAP_1_2_ENV_NS)
+        .ok_or_else(|| SoapFault::sender(None, "SOAP 1.2 Fault missing Code element"))?;
+    let val_el = code_el
+        .first_child_element("Value", SOAP_1_2_ENV_NS)
+        .ok_or_else(|| SoapFault::sender(None, "SOAP 1.2 Fault Code missing Value element"))?;
+    let code_qname = resolve_qname_on_element(val_el, val_el.inner_text().trim())?;
+    if code_qname.namespace != SOAP_1_2_ENV_NS {
+        return Err(SoapFault::sender(
+            None,
+            "SOAP 1.2 Fault Code Value must be in the SOAP 1.2 envelope namespace",
+        ));
+    }
+    let code = match code_qname.local_name.as_str() {
+        "VersionMismatch" => FaultCode::VersionMismatch,
+        "MustUnderstand" => FaultCode::MustUnderstand,
+        "DataEncodingUnknown" => FaultCode::DataEncodingUnknown,
+        "Sender" => FaultCode::Sender,
+        "Receiver" => FaultCode::Receiver,
+        _ => {
+            return Err(SoapFault::sender(
+                None,
+                "unrecognized SOAP 1.2 Fault Code Value",
+            ));
+        }
+    };
+
+    let subcode = if let Some(sub_el) = code_el.first_child_element("Subcode", SOAP_1_2_ENV_NS) {
+        let sub_val_el = sub_el
+            .first_child_element("Value", SOAP_1_2_ENV_NS)
+            .ok_or_else(|| {
+                SoapFault::sender(None, "SOAP 1.2 Fault Subcode missing Value element")
+            })?;
+        let sub_qn = resolve_qname_on_element(sub_val_el, sub_val_el.inner_text().trim())?;
+        Some(Subcode::from(sub_qn))
+    } else {
+        None
+    };
+
+    let reason_el = fault_el
+        .first_child_element("Reason", SOAP_1_2_ENV_NS)
+        .ok_or_else(|| SoapFault::sender(None, "SOAP 1.2 Fault missing Reason element"))?;
+    let mut chosen_reason: Option<(String, Option<String>)> = None;
+    for text_el in reason_el.child_elements() {
+        if text_el.namespace_uri() == SOAP_1_2_ENV_NS && text_el.local_name() == "Text" {
+            let lang = text_el
+                .attribute("lang", RESERVED_XML_NS_URI)
+                .map(str::to_owned);
+            let txt = text_el.inner_text().as_str().to_owned();
+            let is_en = lang.as_deref().is_some_and(|l| {
+                l.eq_ignore_ascii_case("en")
+                    || l.get(..3).is_some_and(|p| p.eq_ignore_ascii_case("en-"))
+            });
+            if chosen_reason.is_none() || is_en {
+                chosen_reason = Some((txt, lang));
+                if is_en {
+                    break;
+                }
+            }
+        }
+    }
+    let (reason, reason_lang) = chosen_reason
+        .ok_or_else(|| SoapFault::sender(None, "SOAP 1.2 Fault Reason missing Text element"))?;
+
+    let mut fault = SoapFault::new(code, reason);
+    fault.subcode = subcode;
+    fault.not_understood = not_understood;
+    if let Some(lang) = reason_lang
+        && !lang.is_empty()
+    {
+        fault = fault.with_reason_lang(lang);
+    }
+
+    if let Some(node_el) = fault_el.first_child_element("Node", SOAP_1_2_ENV_NS) {
+        let txt = node_el.inner_text();
+        let trimmed = txt.trim();
+        if !trimmed.is_empty() {
+            fault = fault.with_node(trimmed.to_owned());
+        }
+    }
+    if let Some(role_el) = fault_el.first_child_element("Role", SOAP_1_2_ENV_NS) {
+        let txt = role_el.inner_text();
+        let trimmed = txt.trim();
+        if !trimmed.is_empty() {
+            fault = fault.with_role(trimmed.to_owned());
+        }
+    }
+
+    if let Some(detail_el) = fault_el.first_child_element("Detail", SOAP_1_2_ENV_NS) {
+        let mut direct_text = String::new();
+        let mut extra_children = String::new();
+        for node in detail_el.child_nodes() {
+            match node.kind() {
+                XmlDomNodeKind::Text | XmlDomNodeKind::CData => {
+                    direct_text.push_str(node.text());
+                }
+                XmlDomNodeKind::Element => {
+                    if let Some(child) = node.as_element() {
+                        if child.namespace_uri() == WSA_NS
+                            && child.local_name() == "ProblemHeaderQName"
+                        {
+                            let qn = resolve_qname_on_element(child, child.inner_text().trim())?;
+                            fault.metadata_mut().problem_header_qname = Some(qn);
+                        } else if child.namespace_uri() == WSA_NS
+                            && child.local_name() == "ProblemAction"
+                        {
+                            if let Some(act_el) = child.first_child_element("Action", WSA_NS) {
+                                let act = act_el.inner_text().trim().to_owned();
+                                if !act.is_empty() {
+                                    fault.metadata_mut().problem_action = Some(act);
+                                }
+                            }
+                        } else if let Ok(raw) = std::str::from_utf8(child.raw_utf8_slice()) {
+                            extra_children.push_str(raw);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !direct_text.trim().is_empty() {
+            fault = fault.with_detail(direct_text);
+        } else if !extra_children.is_empty() {
+            fault = fault.with_detail(extra_children);
+        }
+    }
+
+    Ok(fault)
+}
+
+fn resolve_qname_on_element(el: XmlElementView<'_>, raw: &str) -> Result<QName, SoapFault> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(SoapFault::sender(None, "empty QName in SOAP 1.2 Fault"));
+    }
+    let in_scope = el.in_scope_namespaces();
+    if let Some((prefix, local)) = trimmed.split_once(':') {
+        if prefix.is_empty() || local.is_empty() || local.contains(':') {
+            return Err(SoapFault::sender(None, "malformed QName in SOAP 1.2 Fault"));
+        }
+        let ns = in_scope
+            .iter()
+            .find(|(p, _)| *p == prefix)
+            .map(|(_, uri)| *uri)
+            .ok_or_else(|| {
+                SoapFault::sender(None, "unbound namespace prefix in SOAP 1.2 Fault QName")
+            })?;
+        Ok(QName::new(ns, local))
+    } else {
+        let ns = in_scope
+            .iter()
+            .find(|(p, _)| p.is_empty())
+            .map(|(_, uri)| *uri)
+            .unwrap_or("");
+        Ok(QName::new(ns, trimmed))
     }
 }
 

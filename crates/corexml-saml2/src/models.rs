@@ -3,6 +3,8 @@
 use std::fmt;
 use std::sync::Arc;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use corexml_crypto::{
     XmlAlgorithmSecurityTier, XmlSecurityAuditSink, XmlSignatureAlgorithm, XmlSignatureProfile,
 };
@@ -46,6 +48,24 @@ pub struct Saml2SubjectConfirmationData {
     pub in_response_to: Option<String>,
     /// Optional `Address`.
     pub address: Option<String>,
+    /// Optional `xsi:type` attribute (e.g., `"saml:KeyInfoConfirmationDataType"` for Holder-of-Key).
+    pub xsi_type: Option<String>,
+    /// Optional `<ds:KeyInfo>...</ds:KeyInfo>` child XML for Holder-of-Key confirmation.
+    pub key_info_xml: Option<String>,
+}
+
+impl Saml2SubjectConfirmationData {
+    /// Configures this confirmation data as `saml:KeyInfoConfirmationDataType` carrying the
+    /// supplied DER-encoded X.509 certificate inside `<ds:KeyInfo><ds:X509Data>`.
+    #[must_use]
+    pub fn with_holder_of_key_x509_cert_der(mut self, cert_der: &[u8]) -> Self {
+        let b64 = BASE64_STD.encode(cert_der);
+        self.xsi_type = Some("saml:KeyInfoConfirmationDataType".to_owned());
+        self.key_info_xml = Some(format!(
+            r#"<ds:KeyInfo xmlns:ds="http://www.w3.org/2000/09/xmldsig#"><ds:X509Data><ds:X509Certificate>{b64}</ds:X509Certificate></ds:X509Data></ds:KeyInfo>"#
+        ));
+        self
+    }
 }
 
 /// `<saml:SubjectConfirmation>` element.
@@ -73,6 +93,15 @@ pub struct Saml2AudienceRestriction {
     pub audiences: Vec<String>,
 }
 
+/// `<saml:ProxyRestriction>` element inside `<saml:Conditions>`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Saml2ProxyRestriction {
+    /// Optional `Count` attribute bounding downstream proxying hops.
+    pub count: Option<u32>,
+    /// Permitted proxy `<saml:Audience>` URIs.
+    pub audiences: Vec<String>,
+}
+
 /// `<saml:Conditions>` element.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Saml2Conditions {
@@ -82,6 +111,19 @@ pub struct Saml2Conditions {
     pub not_on_or_after_unix: Option<i64>,
     /// Optional `AudienceRestriction` entries.
     pub audience_restrictions: Vec<Saml2AudienceRestriction>,
+    /// Whether `<saml:OneTimeUse/>` is present.
+    pub one_time_use: bool,
+    /// Optional `<saml:ProxyRestriction>` constraint.
+    pub proxy_restriction: Option<Saml2ProxyRestriction>,
+}
+
+/// `<saml:SubjectLocality>` element inside `<saml:AuthnStatement>`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Saml2SubjectLocality {
+    /// Optional `Address` (IPv4/IPv6).
+    pub address: Option<String>,
+    /// Optional `DNSName`.
+    pub dns_name: Option<String>,
 }
 
 /// `<saml:AuthnContext>` element.
@@ -91,6 +133,8 @@ pub struct Saml2AuthnContext {
     pub authn_context_class_ref: Option<String>,
     /// Optional `AuthnContextDeclRef`.
     pub authn_context_decl_ref: Option<String>,
+    /// Zero or more `<saml:AuthenticatingAuthority>` URIs.
+    pub authenticating_authorities: Vec<String>,
 }
 
 /// `<saml:AuthnStatement>` element.
@@ -104,19 +148,98 @@ pub struct Saml2AuthnStatement {
     pub session_index: Option<String>,
     /// Optional `SessionNotOnOrAfter` UTC Unix seconds.
     pub session_not_on_or_after_unix: Option<i64>,
+    /// Optional `<saml:SubjectLocality>` element.
+    pub subject_locality: Option<Saml2SubjectLocality>,
+}
+
+/// `<saml:Action>` element inside `<saml:AuthzDecisionStatement>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Saml2Action {
+    /// Action text value.
+    pub value: String,
+    /// Required `Namespace` URI attribute.
+    pub namespace: String,
+}
+
+/// `<saml:AuthzDecisionStatement>` element.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Saml2AuthzDecisionStatement {
+    /// Required `Resource` URI attribute.
+    pub resource: String,
+    /// Required `Decision` value (`"Permit"`, `"Deny"`, or `"Indeterminate"`).
+    pub decision: String,
+    /// One or more `<saml:Action>` elements.
+    pub actions: Vec<Saml2Action>,
+    /// Optional raw `<saml:Evidence>` inner XML fragment.
+    pub evidence_xml: Option<String>,
+}
+
+/// Single `<saml:AttributeValue>` payload, supporting both plain text and structured XML child
+/// elements (for example, coded XML vocabularies such as `<PurposeOfUse .../>`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Saml2AttributeValue {
+    /// Plain escaped character text.
+    Text(String),
+    /// Well-formed child XML fragment validated on serialization and preserved verbatim on parse.
+    XmlFragment(String),
 }
 
 /// `<saml:Attribute>` element.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Saml2Attribute {
     /// `Name` attribute.
     pub name: String,
-    /// `AttributeValue` string values.
+    /// Plain-text `AttributeValue` string values (retained for backwards compatibility).
     pub values: Vec<String>,
+    /// Structured `AttributeValue` entries (plain text or validated child XML fragments).
+    /// When non-empty during serialization, `structured_values` takes precedence over `values`.
+    pub structured_values: Vec<Saml2AttributeValue>,
     /// Optional `NameFormat`.
     pub name_format: Option<String>,
     /// Optional `FriendlyName`.
     pub friendly_name: Option<String>,
+}
+
+impl Saml2Attribute {
+    /// Constructs a plain-text [`Saml2Attribute`].
+    #[must_use]
+    pub fn new_text(name: impl Into<String>, values: Vec<String>) -> Self {
+        let structured_values = values
+            .iter()
+            .cloned()
+            .map(Saml2AttributeValue::Text)
+            .collect();
+        Self {
+            name: name.into(),
+            values,
+            structured_values,
+            name_format: None,
+            friendly_name: None,
+        }
+    }
+
+    /// Constructs a [`Saml2Attribute`] carrying structured XML or mixed [`Saml2AttributeValue`]
+    /// entries.
+    #[must_use]
+    pub fn new_structured(
+        name: impl Into<String>,
+        structured_values: Vec<Saml2AttributeValue>,
+    ) -> Self {
+        let values = structured_values
+            .iter()
+            .filter_map(|v| match v {
+                Saml2AttributeValue::Text(t) => Some(t.clone()),
+                Saml2AttributeValue::XmlFragment(_) => None,
+            })
+            .collect();
+        Self {
+            name: name.into(),
+            values,
+            structured_values,
+            name_format: None,
+            friendly_name: None,
+        }
+    }
 }
 
 /// `<saml:AttributeStatement>` element.
@@ -157,8 +280,12 @@ pub struct Saml2Assertion {
     pub subject: Option<Saml2Subject>,
     /// Optional validity/audience conditions.
     pub conditions: Option<Saml2Conditions>,
+    /// Optional raw `<saml:Advice>` inner XML fragment.
+    pub advice_xml: Option<String>,
     /// `AuthnStatement` elements.
     pub authn_statements: Vec<Saml2AuthnStatement>,
+    /// `AuthzDecisionStatement` elements.
+    pub authz_decision_statements: Vec<Saml2AuthzDecisionStatement>,
     /// `AttributeStatement` elements.
     pub attribute_statements: Vec<Saml2AttributeStatement>,
     /// Protocol version (always `"2.0"`).

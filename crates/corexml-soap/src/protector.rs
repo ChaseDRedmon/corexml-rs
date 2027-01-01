@@ -20,9 +20,10 @@ use corexml_core::{
     XmlProcessingFailureKind, decode_xsd_base64, parse_xsd_datetime,
 };
 use corexml_crypto::{
-    XmlDecryptionKeyResolver, XmlDecryptionOptions, XmlDigestAlgorithm, XmlDigestSigner,
-    XmlEncryptionMode, XmlEncryptionOptions, XmlEncryptionRecipient, XmlKeyInfoMatcher,
-    XmlSignatureAlgorithm, XmlSigningInput, XmlTrustPolicy, c14n_algorithm_from_uri,
+    AsyncXmlDigestSigner, XmlAsyncReplayCache, XmlDecryptionKeyResolver, XmlDecryptionOptions,
+    XmlDigestAlgorithm, XmlDigestSigner, XmlEncryptionMode, XmlEncryptionOptions,
+    XmlEncryptionRecipient, XmlKeyInfoMatcher, XmlReplayCheckOutcome, XmlSignatureAlgorithm,
+    XmlSigningInput, XmlTrustPolicy, c14n_algorithm_from_uri, compute_replay_key_sha256,
     decrypt_xml_document, encrypt_xml_element_by_id,
 };
 use corexml_dom::{NodeId, XmlDocument, XmlDocumentOptions, XmlElementView, XmlIdAttributeRule};
@@ -34,18 +35,28 @@ use crate::constants::{
 };
 use crate::envelope::{SoapEnvelopeLimits, SoapVersion, WsAddressingHeaders, parse_soap_envelope};
 use crate::error::{SoapSecurityError, SoapSecurityFailureKind, map_dom_err};
+use crate::pipeline::{
+    SOAP_1_2_ROLE_NEXT, SOAP_1_2_ROLE_NONE, SOAP_1_2_ROLE_ULTIMATE_RECEIVER, strip_xml_decl_str,
+};
 use crate::ws_security::{
     AuthenticatedWsSecurityContext, SoapReplayCache, WsSecuritySoapProfile, format_rfc3339_utc,
 };
+use crate::xua::{
+    ValidatedXuaAssertion, XuaProofOfPossession, XuaSamlAssertionValidator,
+    XuaSamlValidationOptions,
+};
 
 const PLACEHOLDER_SIG: &str = "COREXML_SOAP_SIG_PLACEHOLDER";
+const SOAP_1_1_ACTOR_NEXT: &str = "http://schemas.xmlsoap.org/soap/actor/next";
 
-/// Owned, zero-on-drop result of [`WsSecuritySoapProtector::validate`].
+/// Owned, zero-on-drop result of [`WsSecuritySoapProtector::validate`] or
+/// [`WsSecuritySoapProtector::validate_async`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidatedSoapEnvelope {
     /// Authenticated WS-Security context (SOAP version, addressing, timestamps, verified envelope).
     pub context: AuthenticatedWsSecurityContext,
-    /// Exact canonical verified `<s:Body>` UTF-8 bytes from the verified XMLDSig selection.
+    /// Exact canonical verified `<s:Body>` UTF-8 bytes from the verified XMLDSig selection
+    /// (or canonicalized `<s:Body>` in XUA-only mode).
     pub verified_body_xml: ScrubbedBuf,
     /// Exact canonical verified WS-Addressing header element UTF-8 bytes.
     pub verified_header_elements_xml: Vec<ScrubbedBuf>,
@@ -53,12 +64,15 @@ pub struct ValidatedSoapEnvelope {
     pub verified_reference_uris: Vec<String>,
     /// SAML 2.0 assertion IDs directly bound via verified `#STR-Transform` or `#ID` references.
     pub signed_saml_assertion_ids: Vec<String>,
-    /// Verified XMLDSig signature algorithm.
-    pub signature_algorithm: XmlSignatureAlgorithm,
+    /// Verified outer SOAP XMLDSig signature algorithm (`None` in XUA-only mode without an outer
+    /// message signature).
+    pub signature_algorithm: Option<XmlSignatureAlgorithm>,
     /// Uppercase hexadecimal SHA-256 thumbprint of the verified signer X.509 certificate, if any.
     pub signer_thumbprint_sha256: Option<String>,
     /// Verified signer leaf DER certificate bytes, if embedded in `<ds:KeyInfo>` or BST.
     pub signer_certificate_der: Option<Vec<u8>>,
+    /// Verified embedded XUA SAML 2.0 assertion, when XUA validation was configured.
+    pub validated_xua: Option<ValidatedXuaAssertion>,
     /// Canonical verified `<wsse:Security>` element bytes (used when retaining security header).
     canonical_security_header_xml: Option<ScrubbedBuf>,
 }
@@ -160,7 +174,53 @@ impl fmt::Debug for WsSecurityProtectRequest<'_> {
     }
 }
 
-/// Inbound validation options for [`WsSecuritySoapProtector::validate`].
+/// Async outbound configuration for [`WsSecuritySoapProtector::protect_async`].
+pub struct WsSecurityAsyncProtectRequest<'a> {
+    /// Target SOAP version.
+    pub version: SoapVersion,
+    /// Outbound WS-Addressing 1.0 headers.
+    pub addressing: &'a WsAddressingHeaders,
+    /// `<wsu:Created>` timestamp (UTC Unix seconds).
+    pub created_unix: i64,
+    /// `<wsu:Expires>` timestamp (UTC Unix seconds).
+    pub expires_unix: i64,
+    /// When `true` (recommended), signs present `a:Action`, `a:To`, `a:MessageID`, and
+    /// `a:RelatesTo` headers individually alongside `<wsu:Timestamp>` and `<s:Body>`.
+    pub sign_wsa_headers: bool,
+    /// When `true`, emits a `<wsse:BinarySecurityToken>` (X.509v3) + `<wsse:SecurityTokenReference>`
+    /// and covers the STR with an OASIS `#STR-Transform` reference inside `<ds:Signature>`.
+    pub sign_str_token_reference: bool,
+    /// Optional pre-signed `<saml:Assertion>` XML embedded inside `<wsse:Security>`.
+    pub embedded_saml_assertion_xml: Option<&'a str>,
+    /// Optional SAML 2.0 assertion `ID` to bind via `<wsse:SecurityTokenReference>` +
+    /// `#STR-Transform` (`#SAMLID` `KeyIdentifier`) for Sender-Vouches attestation.
+    pub sign_embedded_saml_assertion_id: Option<&'a str>,
+    /// Outbound async XMLDSig signer (e.g., KMS/HSM signer).
+    pub signer: &'a dyn AsyncXmlDigestSigner,
+    /// Digest algorithm for XMLDSig references.
+    pub digest_algorithm: XmlDigestAlgorithm,
+    /// Optional recipient for `Sign-then-Encrypt` over `<s:Body>` content.
+    pub encrypt_recipient: Option<&'a XmlEncryptionRecipient>,
+    /// Optional XML Encryption 1.1 options.
+    pub encrypt_options: Option<&'a XmlEncryptionOptions>,
+    /// Envelope resource limits.
+    pub limits: SoapEnvelopeLimits,
+}
+
+impl fmt::Debug for WsSecurityAsyncProtectRequest<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WsSecurityAsyncProtectRequest")
+            .field("version", &self.version)
+            .field("sign_wsa_headers", &self.sign_wsa_headers)
+            .field("sign_str_token_reference", &self.sign_str_token_reference)
+            .field("has_saml", &self.embedded_saml_assertion_xml.is_some())
+            .field("has_encrypt", &self.encrypt_recipient.is_some())
+            .finish()
+    }
+}
+
+/// Inbound validation options for [`WsSecuritySoapProtector::validate`] and
+/// [`WsSecuritySoapProtector::validate_async`].
 pub struct WsSecurityValidateRequest<'a> {
     /// Security profile controlling SOAP version, BSP 1.1, encryption, and crypto minimums.
     pub profile: &'a WsSecuritySoapProfile,
@@ -178,8 +238,59 @@ pub struct WsSecurityValidateRequest<'a> {
     pub require_wsa_to_signed: bool,
     /// Require `<a:MessageID>` header to be covered by the verified signature when present.
     pub require_wsa_message_id_signed: bool,
+    /// Optional SOAP 1.2 `s:role` (or SOAP 1.1 `s:actor`) URI selecting which `<wsse:Security>`
+    /// header block this node processes. When `None` (default), matches the ultimate receiver
+    /// (no role attribute, `.../role/ultimateReceiver`, or `.../role/next`), allowing sibling
+    /// `<wsse:Security>` headers targeted at distinct roles.
+    pub target_security_role: Option<String>,
+    /// Require an outer SOAP message `<ds:Signature>` direct child of `<wsse:Security>`
+    /// (default `true`). Set `false` for transport-secured XUA-only profiles (e.g., mTLS +
+    /// signed `<saml:Assertion>`); note that any outer `<ds:Signature>` that IS present is
+    /// still cryptographically verified, and XUA validation MUST be configured when `false`.
+    pub require_message_signature: bool,
+    /// Require a `<wsu:Timestamp>` child in `<wsse:Security>` (default `true`). When `false`
+    /// (typically paired with `require_message_signature: false`), a present timestamp is still
+    /// validated against clock skew.
+    pub require_timestamp: bool,
+    /// Optional trust policy verifying an embedded `<saml:Assertion>` inside `<wsse:Security>`.
+    pub xua_trust_policy: Option<&'a dyn XmlTrustPolicy>,
+    /// Optional proof-of-possession evidence (e.g., mTLS client cert) merged with outer SOAP
+    /// signature evidence when validating an embedded XUA SAML 2.0 assertion.
+    pub xua_proof: Option<&'a XuaProofOfPossession<'a>>,
+    /// Optional XUA SAML 2.0 validation options (required whenever `xua_trust_policy` is set).
+    pub xua_options: Option<&'a XuaSamlValidationOptions<'a>>,
     /// Current UTC Unix timestamp in seconds.
     pub now_unix: i64,
+}
+
+impl<'a> WsSecurityValidateRequest<'a> {
+    /// Creates a [`WsSecurityValidateRequest`] with strict default settings (outer message
+    /// signature, timestamp, and `wsa:Action` signing required; ultimate-receiver role).
+    #[must_use]
+    pub fn new(
+        profile: &'a WsSecuritySoapProfile,
+        signer_trust_policy: &'a dyn XmlTrustPolicy,
+        now_unix: i64,
+    ) -> Self {
+        Self {
+            profile,
+            signer_trust_policy,
+            decryption_resolver: None,
+            // corexml-lint: allow(CXML5013) -- callers supply a sync `replay_cache` or pass an `XmlAsyncReplayCache` to `validate_async`
+            replay_cache: None,
+            audit_sink: None,
+            require_wsa_action_signed: true,
+            require_wsa_to_signed: false,
+            require_wsa_message_id_signed: false,
+            target_security_role: None,
+            require_message_signature: true,
+            require_timestamp: true,
+            xua_trust_policy: None,
+            xua_proof: None,
+            xua_options: None,
+            now_unix,
+        }
+    }
 }
 
 impl fmt::Debug for WsSecurityValidateRequest<'_> {
@@ -188,6 +299,10 @@ impl fmt::Debug for WsSecurityValidateRequest<'_> {
             .field("allow_soap11", &self.profile.allow_soap11)
             .field("bsp11", &self.profile.bsp11_compliance)
             .field("require_wsa_action_signed", &self.require_wsa_action_signed)
+            .field("require_message_signature", &self.require_message_signature)
+            .field("require_timestamp", &self.require_timestamp)
+            .field("target_security_role", &self.target_security_role)
+            .field("has_xua", &self.xua_trust_policy.is_some())
             .field("now_unix", &self.now_unix)
             .finish()
     }
@@ -221,271 +336,169 @@ impl WsSecuritySoapProtector {
         Self::protect_with_extra_cids(body_inner_xml, req, &[])
     }
 
+    /// Asynchronously protects an outbound SOAP envelope using multi-reference XMLDSig with an
+    /// [`AsyncXmlDigestSigner`] (e.g., HSM/KMS) and optional `Sign-then-Encrypt` over `<s:Body>`.
+    pub async fn protect_async(
+        body_inner_xml: &str,
+        req: &WsSecurityAsyncProtectRequest<'_>,
+    ) -> Result<ScrubbedBuf, SoapSecurityError> {
+        let cert_chain = effective_x509_chain(
+            req.signer.x509_certificate_chain_der(),
+            req.signer.x509_certificate_der(),
+        );
+        let prepared = prepare_multiref_protect(
+            body_inner_xml,
+            req.version,
+            req.addressing,
+            req.created_unix,
+            req.expires_unix,
+            req.sign_wsa_headers,
+            req.sign_str_token_reference,
+            req.embedded_saml_assertion_xml,
+            req.sign_embedded_saml_assertion_id,
+            req.signer.algorithm(),
+            &cert_chain,
+            req.digest_algorithm,
+            &req.limits,
+            &[],
+        )?;
+        let si_digest = prepared
+            .sig_alg
+            .digest_algorithm()
+            .digest_bytes(prepared.canonical_si.as_slice());
+        let sig_bytes = req
+            .signer
+            .sign_signed_info_async(XmlSigningInput {
+                algorithm: prepared.sig_alg,
+                canonical_signed_info: prepared.canonical_si.as_slice(),
+                digest: si_digest.as_slice(),
+            })
+            .await?;
+        let signed = finalize_placeholder(&prepared.spliced, sig_bytes.as_slice())?;
+        maybe_encrypt_body(signed, req.encrypt_recipient, req.encrypt_options)
+    }
+
     pub(crate) fn protect_with_extra_cids(
         body_inner_xml: &str,
         req: &WsSecurityProtectRequest<'_>,
         extra_cids: &[ExtraCidReference<'_>],
     ) -> Result<ScrubbedBuf, SoapSecurityError> {
-        req.limits.validate()?;
-        if req.expires_unix < req.created_unix {
-            return Err(SoapSecurityError::new(
-                SoapSecurityFailureKind::TimestampInvalid,
-                "CXML_WSSEC_TIMESTAMP_INVALID",
-            ));
-        }
-
-        let soap_ns = match req.version {
-            SoapVersion::Soap11 => SOAP11_NS,
-            SoapVersion::Soap12 => SOAP12_NS,
-        };
-        let mut w = Utf8XmlWriter::new(Utf8XmlWriterOptions {
-            max_depth: req.limits.max_depth,
-            zero_buffers_on_drop: true,
-            validate_names: true,
-            prevent_breakouts: true,
-            ..Utf8XmlWriterOptions::default()
-        });
-        let map_w = |_| {
-            SoapSecurityError::new(
-                SoapSecurityFailureKind::InvalidMessage,
-                "CXML_SOAP_WRITE_ERROR",
-            )
-        };
-
-        w.write_start_element("s:Envelope").map_err(map_w)?;
-        w.write_attribute("xmlns:s", soap_ns).map_err(map_w)?;
-        w.write_attribute("xmlns:a", WSA_NS).map_err(map_w)?;
-        w.write_attribute("xmlns:wsse", WSSE_NS).map_err(map_w)?;
-        w.write_attribute("xmlns:wsu", WSU_NS).map_err(map_w)?;
-        w.write_start_element("s:Header").map_err(map_w)?;
-
-        let mut signed_ids: Vec<&str> = Vec::new();
-        if let Some(ref action) = req.addressing.action {
-            w.write_start_element("a:Action").map_err(map_w)?;
-            w.write_attribute(
-                "s:mustUnderstand",
-                match req.version {
-                    SoapVersion::Soap11 => "1",
-                    SoapVersion::Soap12 => "true",
-                },
-            )
-            .map_err(map_w)?;
-            w.write_attribute("wsu:Id", "_wsa-action-1")
-                .map_err(map_w)?;
-            w.write_text(action).map_err(map_w)?;
-            w.write_end_element().map_err(map_w)?;
-            if req.sign_wsa_headers {
-                signed_ids.push("_wsa-action-1");
-            }
-        }
-        if let Some(ref to) = req.addressing.to {
-            w.write_start_element("a:To").map_err(map_w)?;
-            w.write_attribute("wsu:Id", "_wsa-to-1").map_err(map_w)?;
-            w.write_text(to).map_err(map_w)?;
-            w.write_end_element().map_err(map_w)?;
-            if req.sign_wsa_headers {
-                signed_ids.push("_wsa-to-1");
-            }
-        }
-        if let Some(ref mid) = req.addressing.message_id {
-            w.write_start_element("a:MessageID").map_err(map_w)?;
-            w.write_attribute("wsu:Id", "_wsa-mid-1").map_err(map_w)?;
-            w.write_text(mid).map_err(map_w)?;
-            w.write_end_element().map_err(map_w)?;
-            if req.sign_wsa_headers {
-                signed_ids.push("_wsa-mid-1");
-            }
-        }
-        if let Some(ref rel) = req.addressing.relates_to {
-            w.write_start_element("a:RelatesTo").map_err(map_w)?;
-            w.write_attribute("wsu:Id", "_wsa-relates-1")
-                .map_err(map_w)?;
-            w.write_text(rel).map_err(map_w)?;
-            w.write_end_element().map_err(map_w)?;
-            if req.sign_wsa_headers {
-                signed_ids.push("_wsa-relates-1");
-            }
-        }
-
-        // <wsse:Security>
-        w.write_start_element("wsse:Security").map_err(map_w)?;
-        w.write_attribute("s:mustUnderstand", "1").map_err(map_w)?;
-        w.write_start_element("wsu:Timestamp").map_err(map_w)?;
-        w.write_attribute("wsu:Id", "_ts-1").map_err(map_w)?;
-        w.write_start_element("wsu:Created").map_err(map_w)?;
-        w.write_text(&format_rfc3339_utc(req.created_unix))
-            .map_err(map_w)?;
-        w.write_end_element().map_err(map_w)?;
-        w.write_start_element("wsu:Expires").map_err(map_w)?;
-        w.write_text(&format_rfc3339_utc(req.expires_unix))
-            .map_err(map_w)?;
-        w.write_end_element().map_err(map_w)?;
-        w.write_end_element().map_err(map_w)?; // wsu:Timestamp
-        signed_ids.push("_ts-1");
-
-        let mut str_ref_ids: Vec<&str> = Vec::new();
-        if req.sign_str_token_reference {
-            let cert_der = req.signer.x509_certificate_der().ok_or_else(|| {
-                SoapSecurityError::new(
-                    SoapSecurityFailureKind::InvalidMessage,
-                    "CXML_WSSEC_BST_REQUIRES_CERT",
-                )
-            })?;
-            w.write_start_element("wsse:BinarySecurityToken")
-                .map_err(map_w)?;
-            w.write_attribute("wsu:Id", "_bst-1").map_err(map_w)?;
-            w.write_attribute("ValueType", X509_V3_TOKEN_TYPE)
-                .map_err(map_w)?;
-            w.write_attribute("EncodingType", BASE64_ENCODING_TYPE)
-                .map_err(map_w)?;
-            w.write_text(&BASE64_STD.encode(cert_der)).map_err(map_w)?;
-            w.write_end_element().map_err(map_w)?;
-
-            w.write_start_element("wsse:SecurityTokenReference")
-                .map_err(map_w)?;
-            w.write_attribute("wsu:Id", "_str-bst-1").map_err(map_w)?;
-            w.write_start_element("wsse:Reference").map_err(map_w)?;
-            w.write_attribute("URI", "#_bst-1").map_err(map_w)?;
-            w.write_attribute("ValueType", X509_V3_TOKEN_TYPE)
-                .map_err(map_w)?;
-            w.write_end_element().map_err(map_w)?;
-            w.write_end_element().map_err(map_w)?;
-            str_ref_ids.push("_str-bst-1");
-        }
-
-        if let Some(saml_xml) = req.embedded_saml_assertion_xml {
-            // corexml-lint: allow(CXML8020) -- embeds pre-signed `<saml:Assertion>` XML verbatim inside `<wsse:Security>`
-            w.write_raw_xml(saml_xml).map_err(map_w)?;
-        }
-
-        if let Some(saml_id) = req.sign_embedded_saml_assertion_id {
-            w.write_start_element("wsse:SecurityTokenReference")
-                .map_err(map_w)?;
-            w.write_attribute("wsu:Id", "_str-saml-1").map_err(map_w)?;
-            w.write_start_element("wsse:KeyIdentifier").map_err(map_w)?;
-            w.write_attribute("ValueType", SAML2_ID_VALUE_TYPE)
-                .map_err(map_w)?;
-            w.write_text(saml_id).map_err(map_w)?;
-            w.write_end_element().map_err(map_w)?;
-            w.write_end_element().map_err(map_w)?;
-            str_ref_ids.push("_str-saml-1");
-        }
-
-        w.write_end_element().map_err(map_w)?; // wsse:Security
-        w.write_end_element().map_err(map_w)?; // s:Header
-
-        w.write_start_element("s:Body").map_err(map_w)?;
-        w.write_attribute("wsu:Id", "_body-1").map_err(map_w)?;
-        // corexml-lint: allow(CXML8020) -- splices caller-supplied SOAP body XML fragment into `<s:Body>`
-        w.write_raw_xml(body_inner_xml).map_err(map_w)?;
-        w.write_end_element().map_err(map_w)?;
-        w.write_end_element().map_err(map_w)?; // s:Envelope
-        signed_ids.push("_body-1");
-
-        let unsigned_env = w.finish().map_err(map_w)?;
-        let doc = parse_dom_bounded(unsigned_env.as_slice(), &req.limits)?;
-        let id_map = doc
-            .validate_unique_ids(XmlIdAttributeRule::ALL_SECURITY_ID_RULES, 256)
-            .map_err(|e| map_dom_err(e.kind))?;
-
-        let c14n_alg = XmlCanonicalizationAlgorithm::ExclusiveC14n10WithoutComments;
-        let c14n_opts = XmlCanonicalizationOptions::new(c14n_alg);
-
-        // Compute digests for all #ID targets.
-        let mut std_refs: Vec<(String, String)> = Vec::with_capacity(signed_ids.len());
-        for id in &signed_ids {
-            let node_id = id_map.get(*id).copied().ok_or_else(|| {
-                SoapSecurityError::new(
-                    SoapSecurityFailureKind::InvalidMessage,
-                    "CXML_WSSEC_SIGN_TARGET_MISSING",
-                )
-            })?;
-            let elem = doc.element(node_id).ok_or_else(|| {
-                SoapSecurityError::new(
-                    SoapSecurityFailureKind::InvalidMessage,
-                    "CXML_WSSEC_SIGN_TARGET_MISSING",
-                )
-            })?;
-            let canon = canonicalize_element(elem, &c14n_opts).map_err(|e| map_dom_err(e.kind))?;
-            let digest_b64 = BASE64_STD.encode(req.digest_algorithm.digest_bytes(canon.as_slice()));
-            std_refs.push((format!("#{id}"), digest_b64));
-        }
-
-        // Compute digests for #STR-Transform targets by dereferencing each STR to its token.
-        let mut str_refs: Vec<(String, String)> = Vec::with_capacity(str_ref_ids.len());
-        for str_id in &str_ref_ids {
-            let str_node_id = id_map.get(*str_id).copied().ok_or_else(|| {
-                SoapSecurityError::new(
-                    SoapSecurityFailureKind::InvalidMessage,
-                    "CXML_WSSEC_STR_TRANSFORM_INVALID",
-                )
-            })?;
-            let str_elem = doc.element(str_node_id).ok_or_else(|| {
-                SoapSecurityError::new(
-                    SoapSecurityFailureKind::InvalidMessage,
-                    "CXML_WSSEC_STR_TRANSFORM_INVALID",
-                )
-            })?;
-            let token_elem = resolve_str_target(&doc, str_elem, &id_map)?;
-            let canon =
-                canonicalize_element(token_elem, &c14n_opts).map_err(|e| map_dom_err(e.kind))?;
-            let digest_b64 = BASE64_STD.encode(req.digest_algorithm.digest_bytes(canon.as_slice()));
-            str_refs.push((format!("#{str_id}"), digest_b64));
-        }
-
-        let sig_alg = req.signer.algorithm();
-        let sig_xml = build_multiref_signature_xml(
-            sig_alg,
-            c14n_alg,
-            req.digest_algorithm,
-            &std_refs,
-            &str_refs,
-            extra_cids,
+        let cert_chain = effective_x509_chain(
+            req.signer.x509_certificate_chain_der(),
             req.signer.x509_certificate_der(),
+        );
+        let prepared = prepare_multiref_protect(
+            body_inner_xml,
+            req.version,
+            req.addressing,
+            req.created_unix,
+            req.expires_unix,
+            req.sign_wsa_headers,
+            req.sign_str_token_reference,
+            req.embedded_saml_assertion_xml,
+            req.sign_embedded_saml_assertion_id,
+            req.signer.algorithm(),
+            &cert_chain,
+            req.digest_algorithm,
+            &req.limits,
+            extra_cids,
         )?;
-
-        // Splice <ds:Signature> into </wsse:Security>.
-        let sec_elem = find_security_header(&doc, soap_ns)?;
-        let spliced = splice_before_end_tag(unsigned_env.as_slice(), sec_elem, sig_xml.as_slice())?;
-
-        // Reparse to canonicalize <ds:SignedInfo> with exact in-scope namespaces.
-        let reparsed = parse_dom_bounded(spliced.as_slice(), &req.limits)?;
-        let si_elem = find_placeholder_signed_info(&reparsed, soap_ns)?;
-        let canonical_si =
-            canonicalize_element(si_elem, &c14n_opts).map_err(|e| map_dom_err(e.kind))?;
-        let si_digest = sig_alg
+        let si_digest = prepared
+            .sig_alg
             .digest_algorithm()
-            .digest_bytes(canonical_si.as_slice());
+            .digest_bytes(prepared.canonical_si.as_slice());
         let sig_bytes = req.signer.sign_signed_info(XmlSigningInput {
-            algorithm: sig_alg,
-            canonical_signed_info: canonical_si.as_slice(),
+            algorithm: prepared.sig_alg,
+            canonical_signed_info: prepared.canonical_si.as_slice(),
             digest: si_digest.as_slice(),
         })?;
-        let signed = finalize_placeholder(&spliced, sig_bytes.as_slice())?;
-
-        if let Some(recipient) = req.encrypt_recipient {
-            let enc_opts = req.encrypt_options.cloned().unwrap_or_default();
-            let encrypted = encrypt_xml_element_by_id(
-                signed.as_slice(),
-                "_body-1",
-                XmlEncryptionMode::Content,
-                recipient,
-                &enc_opts,
-            )?;
-            Ok(encrypted)
-        } else {
-            Ok(signed)
-        }
+        let signed = finalize_placeholder(&prepared.spliced, sig_bytes.as_slice())?;
+        maybe_encrypt_body(signed, req.encrypt_recipient, req.encrypt_options)
     }
 
     /// Validates an inbound multi-reference SOAP envelope (`Decrypt-then-Verify`, BSP 1.1 checks,
-    /// `#STR-Transform` resolution, strict Body/Timestamp/WSA part coverage, replay protection,
-    /// and privacy-safe audit telemetry).
+    /// `#STR-Transform` resolution, strict Body/Timestamp/WSA part coverage, role-scoped
+    /// `<wsse:Security>` filtering, optional XUA-only mode, replay protection, and privacy-safe
+    /// audit telemetry).
     pub fn validate(
         utf8_xml: &[u8],
         req: &WsSecurityValidateRequest<'_>,
     ) -> Result<ValidatedSoapEnvelope, SoapSecurityError> {
         Self::validate_with_cids(utf8_xml, req, None)
+    }
+
+    /// Asynchronously validates an inbound SOAP envelope using an optional distributed
+    /// [`XmlAsyncReplayCache`] for both SOAP `MessageID` and embedded XUA SAML 2.0 assertion
+    /// replay protection.
+    pub async fn validate_async(
+        utf8_xml: &[u8],
+        req: &WsSecurityValidateRequest<'_>,
+        async_replay_cache: Option<&dyn XmlAsyncReplayCache>,
+    ) -> Result<ValidatedSoapEnvelope, SoapSecurityError> {
+        let started = Instant::now();
+        let res = async {
+            let mut state = Self::validate_core(utf8_xml, req, None)?;
+            let skew = req.profile.max_clock_skew_seconds;
+
+            if let Some(ref mid) = state.envelope.context.message_id {
+                let replay_expiry = if state.envelope.context.expires_unix > 0 {
+                    state.envelope.context.expires_unix.saturating_add(skew)
+                } else {
+                    req.now_unix.saturating_add(300).saturating_add(skew)
+                };
+                if let Some(cache) = async_replay_cache {
+                    let key = compute_replay_key_sha256("soap", &[mid]);
+                    let outcome = cache
+                        .check_and_record_async(key, replay_expiry, req.now_unix)
+                        .await?;
+                    if outcome == XmlReplayCheckOutcome::Replayed {
+                        return Err(SoapSecurityError::new(
+                            SoapSecurityFailureKind::ReplayDetected,
+                            "CXML_SOAP_REPLAY_DETECTED",
+                        ));
+                    }
+                } else if let Some(sync_cache) = req.replay_cache {
+                    sync_cache.check_and_record(mid, replay_expiry, req.now_unix)?;
+                }
+            }
+
+            if let (Some(xua_trust), Some(xua_opts)) = (req.xua_trust_policy, req.xua_options) {
+                let Some(ref saml_bytes) = state.embedded_saml_xml else {
+                    return Err(SoapSecurityError::new(
+                        SoapSecurityFailureKind::SecurityViolation,
+                        "CXML_WSSEC_MISSING_XUA_ASSERTION",
+                    ));
+                };
+                let proof = merge_xua_proof(req.xua_proof, &state.envelope);
+                let xua = if async_replay_cache.is_some() {
+                    XuaSamlAssertionValidator::validate_async(
+                        saml_bytes.as_slice(),
+                        xua_trust,
+                        &proof,
+                        async_replay_cache,
+                        req.audit_sink,
+                        xua_opts,
+                    )
+                    .await?
+                } else {
+                    XuaSamlAssertionValidator::validate(
+                        saml_bytes.as_slice(),
+                        xua_trust,
+                        &proof,
+                        req.replay_cache,
+                        req.audit_sink,
+                        xua_opts,
+                    )?
+                };
+                state.envelope.context.verified_xua_assertion_id = Some(xua.assertion.id.clone());
+                state.envelope.validated_xua = Some(xua);
+            }
+
+            Ok(state.envelope)
+        }
+        .await;
+        Self::emit_validate_audit(req, started, &res);
+        res
     }
 
     pub(crate) fn validate_with_cids(
@@ -495,7 +508,16 @@ impl WsSecuritySoapProtector {
     ) -> Result<ValidatedSoapEnvelope, SoapSecurityError> {
         let started = Instant::now();
         let res = Self::validate_inner(utf8_xml, req, cid_expectation);
-        match &res {
+        Self::emit_validate_audit(req, started, &res);
+        res
+    }
+
+    fn emit_validate_audit(
+        req: &WsSecurityValidateRequest<'_>,
+        started: Instant,
+        res: &Result<ValidatedSoapEnvelope, SoapSecurityError>,
+    ) {
+        match res {
             Ok(val) => {
                 let replay_hash = val
                     .context
@@ -512,8 +534,8 @@ impl WsSecuritySoapProtector {
                         failure_kind: None,
                         failure_code: None,
                         endpoint_path: None,
-                        algorithm_uri: Some(val.signature_algorithm.uri()),
-                        security_tier: Some(val.signature_algorithm.security_tier()),
+                        algorithm_uri: val.signature_algorithm.map(|a| a.uri()),
+                        security_tier: val.signature_algorithm.map(|a| a.security_tier()),
                         signer_thumbprint_sha256: val.signer_thumbprint_sha256.clone(),
                         replay_key_hash_sha256: replay_hash,
                         trace_id: None,
@@ -550,7 +572,6 @@ impl WsSecuritySoapProtector {
                 );
             }
         }
-        res
     }
 
     fn validate_inner(
@@ -558,6 +579,50 @@ impl WsSecuritySoapProtector {
         req: &WsSecurityValidateRequest<'_>,
         cid_expectation: Option<&CidVerifyExpectation<'_>>,
     ) -> Result<ValidatedSoapEnvelope, SoapSecurityError> {
+        let mut state = Self::validate_core(utf8_xml, req, cid_expectation)?;
+        let skew = req.profile.max_clock_skew_seconds;
+
+        // Replay protection over verified MessageID.
+        if let Some(cache) = req.replay_cache
+            && let Some(ref mid) = state.envelope.context.message_id
+        {
+            let replay_expiry = if state.envelope.context.expires_unix > 0 {
+                state.envelope.context.expires_unix.saturating_add(skew)
+            } else {
+                req.now_unix.saturating_add(300).saturating_add(skew)
+            };
+            cache.check_and_record(mid, replay_expiry, req.now_unix)?;
+        }
+
+        // Embedded XUA SAML 2.0 assertion validation when configured (or required in XUA-only mode).
+        if let (Some(xua_trust), Some(xua_opts)) = (req.xua_trust_policy, req.xua_options) {
+            let Some(ref saml_bytes) = state.embedded_saml_xml else {
+                return Err(SoapSecurityError::new(
+                    SoapSecurityFailureKind::SecurityViolation,
+                    "CXML_WSSEC_MISSING_XUA_ASSERTION",
+                ));
+            };
+            let proof = merge_xua_proof(req.xua_proof, &state.envelope);
+            let xua = XuaSamlAssertionValidator::validate(
+                saml_bytes.as_slice(),
+                xua_trust,
+                &proof,
+                req.replay_cache,
+                req.audit_sink,
+                xua_opts,
+            )?;
+            state.envelope.context.verified_xua_assertion_id = Some(xua.assertion.id.clone());
+            state.envelope.validated_xua = Some(xua);
+        }
+
+        Ok(state.envelope)
+    }
+
+    fn validate_core(
+        utf8_xml: &[u8],
+        req: &WsSecurityValidateRequest<'_>,
+        cid_expectation: Option<&CidVerifyExpectation<'_>>,
+    ) -> Result<CoreValidateResult, SoapSecurityError> {
         req.profile.limits.validate()?;
         if utf8_xml.len() > req.profile.limits.max_envelope_bytes {
             return Err(SoapSecurityError::new(
@@ -624,8 +689,40 @@ impl WsSecuritySoapProtector {
             SoapVersion::Soap11 => SOAP11_NS,
             SoapVersion::Soap12 => SOAP12_NS,
         };
-        let sec_elem = find_security_header(&doc, soap_ns_str)?;
+        let sec_elem =
+            find_security_header_for_role(&doc, soap_ns_str, req.target_security_role.as_deref())?;
         let body_elem = find_single_body(&doc, soap_ns_str)?;
+
+        // Extract optional unique embedded `<saml:Assertion>` from `<wsse:Security>` when XUA
+        // validation is configured (rejecting duplicate assertions fail-closed).
+        let embedded_saml_xml = if req.xua_trust_policy.is_some() || req.xua_options.is_some() {
+            if req.xua_trust_policy.is_none() || req.xua_options.is_none() {
+                return Err(SoapSecurityError::new(
+                    SoapSecurityFailureKind::InvalidMessage,
+                    "CXML_WSSEC_INCOMPLETE_XUA_CONFIG",
+                ));
+            }
+            let saml_nodes: Vec<XmlElementView<'_>> = sec_elem
+                .child_elements()
+                .filter(|e| {
+                    e.namespace_uri() == SAML2_ASSERTION_NS && e.local_name() == "Assertion"
+                })
+                .collect();
+            if saml_nodes.len() > 1 {
+                return Err(SoapSecurityError::new(
+                    SoapSecurityFailureKind::SecurityViolation,
+                    "CXML_WSSEC_MULTIPLE_XUA_ASSERTIONS",
+                ));
+            }
+            saml_nodes.first().map(|el| {
+                let raw = el.raw_utf8_slice();
+                let mut b = ScrubbedBuf::with_capacity(raw.len());
+                b.extend_from_slice(raw);
+                b
+            })
+        } else {
+            None
+        };
 
         // Enforce WS-I BSP 1.1 rules on BinarySecurityToken and Timestamp ordering.
         if req.profile.bsp11_compliance {
@@ -647,17 +744,101 @@ impl WsSecuritySoapProtector {
                 )
             })?;
 
-        // Locate unique <ds:Signature> direct child of <wsse:Security>.
+        // Locate direct-child `<ds:Signature>` inside `<wsse:Security>`.
         let sig_nodes: Vec<XmlElementView<'_>> = sec_elem
             .child_elements()
             .filter(|e| e.namespace_uri() == XMLDSIG_NS && e.local_name() == "Signature")
             .collect();
-        if sig_nodes.len() != 1 {
+        if sig_nodes.len() > 1 {
             return Err(SoapSecurityError::new(
                 SoapSecurityFailureKind::SecurityViolation,
                 "CXML_WSSEC_SIGNATURE_MISSING_OR_AMBIGUOUS",
             ));
         }
+
+        // XUA-only / transport-secured path: permitted ONLY when `require_message_signature == false`
+        // AND no outer `<ds:Signature>` is present AND XUA validation is explicitly configured.
+        if sig_nodes.is_empty() {
+            if req.require_message_signature {
+                return Err(SoapSecurityError::new(
+                    SoapSecurityFailureKind::SecurityViolation,
+                    "CXML_WSSEC_SIGNATURE_MISSING_OR_AMBIGUOUS",
+                ));
+            }
+            if req.xua_trust_policy.is_none() || req.xua_options.is_none() {
+                return Err(SoapSecurityError::new(
+                    SoapSecurityFailureKind::SecurityViolation,
+                    "CXML_WSSEC_XUA_REQUIRED_WHEN_UNSIGNED",
+                ));
+            }
+            let ts_nodes: Vec<XmlElementView<'_>> = sec_elem
+                .child_elements()
+                .filter(|e| e.namespace_uri() == WSU_NS && e.local_name() == "Timestamp")
+                .collect();
+            if ts_nodes.len() > 1 && req.profile.bsp11_compliance {
+                return Err(SoapSecurityError::new(
+                    SoapSecurityFailureKind::Bsp11Violation,
+                    "CXML_BSP11_MULTIPLE_TIMESTAMPS",
+                ));
+            }
+            let (created_unix, expires_unix) = if let Some(&ts_el) = ts_nodes.first() {
+                parse_and_validate_timestamp(ts_el, req.profile, req.now_unix)?
+            } else if req.require_timestamp {
+                return Err(SoapSecurityError::new(
+                    SoapSecurityFailureKind::TimestampInvalid,
+                    "CXML_WSSEC_MISSING_TIMESTAMP",
+                ));
+            } else {
+                (0, 0)
+            };
+
+            let verified_body_xml = canonicalize_element(
+                body_elem,
+                &XmlCanonicalizationOptions::new(
+                    XmlCanonicalizationAlgorithm::ExclusiveC14n10WithoutComments,
+                )
+                .with_max_expanded_canonical_bytes(limits.max_expanded_canonical_bytes),
+            )
+            .map_err(|e| map_dom_err(e.kind))?;
+
+            let canonical_security = canonicalize_element(
+                sec_elem,
+                &XmlCanonicalizationOptions::new(
+                    XmlCanonicalizationAlgorithm::ExclusiveC14n10WithoutComments,
+                )
+                .with_max_expanded_canonical_bytes(limits.max_expanded_canonical_bytes),
+            )
+            .ok();
+
+            let mut env_buf = ScrubbedBuf::with_capacity(candidate.len());
+            env_buf.extend_from_slice(candidate);
+
+            return Ok(CoreValidateResult {
+                envelope: ValidatedSoapEnvelope {
+                    context: AuthenticatedWsSecurityContext {
+                        soap_version: parsed.version,
+                        message_id: parsed.addressing.message_id.clone(),
+                        addressing: parsed.addressing,
+                        created_unix,
+                        expires_unix,
+                        verified_envelope_xml: env_buf,
+                        soap_body_is_protected: false,
+                        verified_xua_assertion_id: None,
+                    },
+                    verified_body_xml,
+                    verified_header_elements_xml: Vec::new(),
+                    verified_reference_uris: Vec::new(),
+                    signed_saml_assertion_ids: Vec::new(),
+                    signature_algorithm: None,
+                    signer_thumbprint_sha256: None,
+                    signer_certificate_der: None,
+                    validated_xua: None,
+                    canonical_security_header_xml: canonical_security,
+                },
+                embedded_saml_xml,
+            });
+        }
+
         let Some(&sig_elem) = sig_nodes.first() else {
             return Err(SoapSecurityError::new(
                 SoapSecurityFailureKind::SecurityViolation,
@@ -728,9 +909,11 @@ impl WsSecuritySoapProtector {
 
         let mut b64_budget = limits.max_decoded_base64_bytes;
 
-        // Parse KeyInfo (rejecting ds:RetrievalMethod and key conflicts).
+        // Parse KeyInfo (resolving <wsse:SecurityTokenReference> against `doc` while permanently
+        // rejecting ds:RetrievalMethod and key conflicts).
         let key_info = if let Some(ki_el) = sig_elem.first_child_element("KeyInfo", XMLDSIG_NS) {
-            let parsed_ki = XmlKeyInfoMatcher::parse_key_info_element(
+            let parsed_ki = XmlKeyInfoMatcher::parse_key_info_element_in_document(
+                Some(&doc),
                 ki_el,
                 limits,
                 req.profile.signature_profile.minimum_rsa_key_size_bits,
@@ -1079,14 +1262,6 @@ impl WsSecuritySoapProtector {
             ));
         }
 
-        // Replay protection over verified MessageID.
-        let skew = req.profile.max_clock_skew_seconds;
-        if let Some(cache) = req.replay_cache
-            && let Some(ref mid) = parsed.addressing.message_id
-        {
-            cache.check_and_record(mid, expires_unix.saturating_add(skew), req.now_unix)?;
-        }
-
         let canonical_security = canonicalize_element(
             sec_elem,
             &XmlCanonicalizationOptions::new(
@@ -1102,27 +1277,340 @@ impl WsSecuritySoapProtector {
         let mut env_buf = ScrubbedBuf::with_capacity(candidate.len());
         env_buf.extend_from_slice(candidate);
 
-        Ok(ValidatedSoapEnvelope {
-            context: AuthenticatedWsSecurityContext {
-                soap_version: parsed.version,
-                message_id: parsed.addressing.message_id.clone(),
-                addressing: parsed.addressing,
-                created_unix,
-                expires_unix,
-                verified_envelope_xml: env_buf,
-                soap_body_is_protected: true,
-                verified_xua_assertion_id: None,
+        Ok(CoreValidateResult {
+            envelope: ValidatedSoapEnvelope {
+                context: AuthenticatedWsSecurityContext {
+                    soap_version: parsed.version,
+                    message_id: parsed.addressing.message_id.clone(),
+                    addressing: parsed.addressing,
+                    created_unix,
+                    expires_unix,
+                    verified_envelope_xml: env_buf,
+                    soap_body_is_protected: true,
+                    verified_xua_assertion_id: None,
+                },
+                verified_body_xml,
+                verified_header_elements_xml,
+                verified_reference_uris,
+                signed_saml_assertion_ids,
+                signature_algorithm: Some(sig_alg),
+                signer_thumbprint_sha256,
+                signer_certificate_der: signer_cert_der,
+                validated_xua: None,
+                canonical_security_header_xml: canonical_security,
             },
-            verified_body_xml,
-            verified_header_elements_xml,
-            verified_reference_uris,
-            signed_saml_assertion_ids,
-            signature_algorithm: sig_alg,
-            signer_thumbprint_sha256,
-            signer_certificate_der: signer_cert_der,
-            canonical_security_header_xml: canonical_security,
+            embedded_saml_xml,
         })
     }
+}
+
+struct PreparedMultirefProtect {
+    spliced: ScrubbedBuf,
+    sig_alg: XmlSignatureAlgorithm,
+    canonical_si: ScrubbedBuf,
+}
+
+struct CoreValidateResult {
+    envelope: ValidatedSoapEnvelope,
+    embedded_saml_xml: Option<ScrubbedBuf>,
+}
+
+fn effective_x509_chain<'a>(chain: &'a [Vec<u8>], single: Option<&'a [u8]>) -> Vec<&'a [u8]> {
+    if !chain.is_empty() {
+        chain.iter().map(Vec::as_slice).collect()
+    } else {
+        single.into_iter().collect()
+    }
+}
+
+fn merge_xua_proof<'a>(
+    base: Option<&'a XuaProofOfPossession<'a>>,
+    env: &'a ValidatedSoapEnvelope,
+) -> XuaProofOfPossession<'a> {
+    let mut merged = base.cloned().unwrap_or_default();
+    if merged.soap_message_signer_cert_der.is_none() {
+        merged.soap_message_signer_cert_der = env.signer_certificate_der.as_deref();
+    }
+    for id in &env.signed_saml_assertion_ids {
+        if !merged.signed_assertion_ids.iter().any(|e| e == id) {
+            merged.signed_assertion_ids.push(id.clone());
+        }
+    }
+    merged
+}
+
+fn maybe_encrypt_body(
+    signed: ScrubbedBuf,
+    encrypt_recipient: Option<&XmlEncryptionRecipient>,
+    encrypt_options: Option<&XmlEncryptionOptions>,
+) -> Result<ScrubbedBuf, SoapSecurityError> {
+    if let Some(recipient) = encrypt_recipient {
+        let enc_opts = encrypt_options.cloned().unwrap_or_default();
+        let encrypted = encrypt_xml_element_by_id(
+            signed.as_slice(),
+            "_body-1",
+            XmlEncryptionMode::Content,
+            recipient,
+            &enc_opts,
+        )?;
+        Ok(encrypted)
+    } else {
+        Ok(signed)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prepare_multiref_protect(
+    body_inner_xml: &str,
+    version: SoapVersion,
+    addressing: &WsAddressingHeaders,
+    created_unix: i64,
+    expires_unix: i64,
+    sign_wsa_headers: bool,
+    sign_str_token_reference: bool,
+    embedded_saml_assertion_xml: Option<&str>,
+    sign_embedded_saml_assertion_id: Option<&str>,
+    sig_alg: XmlSignatureAlgorithm,
+    x509_cert_chain_der: &[&[u8]],
+    digest_algorithm: XmlDigestAlgorithm,
+    limits: &SoapEnvelopeLimits,
+    extra_cids: &[ExtraCidReference<'_>],
+) -> Result<PreparedMultirefProtect, SoapSecurityError> {
+    limits.validate()?;
+    if expires_unix < created_unix {
+        return Err(SoapSecurityError::new(
+            SoapSecurityFailureKind::TimestampInvalid,
+            "CXML_WSSEC_TIMESTAMP_INVALID",
+        ));
+    }
+
+    let soap_ns = match version {
+        SoapVersion::Soap11 => SOAP11_NS,
+        SoapVersion::Soap12 => SOAP12_NS,
+    };
+    let mut w = Utf8XmlWriter::new(Utf8XmlWriterOptions {
+        max_depth: limits.max_depth,
+        zero_buffers_on_drop: true,
+        validate_names: true,
+        prevent_breakouts: true,
+        ..Utf8XmlWriterOptions::default()
+    });
+    let map_w = |_| {
+        SoapSecurityError::new(
+            SoapSecurityFailureKind::InvalidMessage,
+            "CXML_SOAP_WRITE_ERROR",
+        )
+    };
+
+    w.write_start_element("s:Envelope").map_err(map_w)?;
+    w.write_attribute("xmlns:s", soap_ns).map_err(map_w)?;
+    w.write_attribute("xmlns:a", WSA_NS).map_err(map_w)?;
+    w.write_attribute("xmlns:wsse", WSSE_NS).map_err(map_w)?;
+    w.write_attribute("xmlns:wsu", WSU_NS).map_err(map_w)?;
+    w.write_start_element("s:Header").map_err(map_w)?;
+
+    let mut signed_ids: Vec<&str> = Vec::new();
+    if let Some(ref action) = addressing.action {
+        w.write_start_element("a:Action").map_err(map_w)?;
+        w.write_attribute(
+            "s:mustUnderstand",
+            match version {
+                SoapVersion::Soap11 => "1",
+                SoapVersion::Soap12 => "true",
+            },
+        )
+        .map_err(map_w)?;
+        w.write_attribute("wsu:Id", "_wsa-action-1")
+            .map_err(map_w)?;
+        w.write_text(action).map_err(map_w)?;
+        w.write_end_element().map_err(map_w)?;
+        if sign_wsa_headers {
+            signed_ids.push("_wsa-action-1");
+        }
+    }
+    if let Some(ref to) = addressing.to {
+        w.write_start_element("a:To").map_err(map_w)?;
+        w.write_attribute("wsu:Id", "_wsa-to-1").map_err(map_w)?;
+        w.write_text(to).map_err(map_w)?;
+        w.write_end_element().map_err(map_w)?;
+        if sign_wsa_headers {
+            signed_ids.push("_wsa-to-1");
+        }
+    }
+    if let Some(ref mid) = addressing.message_id {
+        w.write_start_element("a:MessageID").map_err(map_w)?;
+        w.write_attribute("wsu:Id", "_wsa-mid-1").map_err(map_w)?;
+        w.write_text(mid).map_err(map_w)?;
+        w.write_end_element().map_err(map_w)?;
+        if sign_wsa_headers {
+            signed_ids.push("_wsa-mid-1");
+        }
+    }
+    if let Some(ref rel) = addressing.relates_to {
+        w.write_start_element("a:RelatesTo").map_err(map_w)?;
+        w.write_attribute("wsu:Id", "_wsa-relates-1")
+            .map_err(map_w)?;
+        w.write_text(rel).map_err(map_w)?;
+        w.write_end_element().map_err(map_w)?;
+        if sign_wsa_headers {
+            signed_ids.push("_wsa-relates-1");
+        }
+    }
+
+    // <wsse:Security>
+    w.write_start_element("wsse:Security").map_err(map_w)?;
+    w.write_attribute("s:mustUnderstand", "1").map_err(map_w)?;
+    w.write_start_element("wsu:Timestamp").map_err(map_w)?;
+    w.write_attribute("wsu:Id", "_ts-1").map_err(map_w)?;
+    w.write_start_element("wsu:Created").map_err(map_w)?;
+    w.write_text(&format_rfc3339_utc(created_unix))
+        .map_err(map_w)?;
+    w.write_end_element().map_err(map_w)?;
+    w.write_start_element("wsu:Expires").map_err(map_w)?;
+    w.write_text(&format_rfc3339_utc(expires_unix))
+        .map_err(map_w)?;
+    w.write_end_element().map_err(map_w)?;
+    w.write_end_element().map_err(map_w)?; // wsu:Timestamp
+    signed_ids.push("_ts-1");
+
+    let mut str_ref_ids: Vec<&str> = Vec::new();
+    if sign_str_token_reference {
+        let Some(&cert_der) = x509_cert_chain_der.first() else {
+            return Err(SoapSecurityError::new(
+                SoapSecurityFailureKind::InvalidMessage,
+                "CXML_WSSEC_BST_REQUIRES_CERT",
+            ));
+        };
+        w.write_start_element("wsse:BinarySecurityToken")
+            .map_err(map_w)?;
+        w.write_attribute("wsu:Id", "_bst-1").map_err(map_w)?;
+        w.write_attribute("ValueType", X509_V3_TOKEN_TYPE)
+            .map_err(map_w)?;
+        w.write_attribute("EncodingType", BASE64_ENCODING_TYPE)
+            .map_err(map_w)?;
+        w.write_text(&BASE64_STD.encode(cert_der)).map_err(map_w)?;
+        w.write_end_element().map_err(map_w)?;
+
+        w.write_start_element("wsse:SecurityTokenReference")
+            .map_err(map_w)?;
+        w.write_attribute("wsu:Id", "_str-bst-1").map_err(map_w)?;
+        w.write_start_element("wsse:Reference").map_err(map_w)?;
+        w.write_attribute("URI", "#_bst-1").map_err(map_w)?;
+        w.write_attribute("ValueType", X509_V3_TOKEN_TYPE)
+            .map_err(map_w)?;
+        w.write_end_element().map_err(map_w)?;
+        w.write_end_element().map_err(map_w)?;
+        str_ref_ids.push("_str-bst-1");
+    }
+
+    if let Some(saml_xml) = embedded_saml_assertion_xml {
+        // corexml-lint: allow(CXML8020) -- embeds pre-signed `<saml:Assertion>` XML verbatim inside `<wsse:Security>`
+        w.write_raw_xml(strip_xml_decl_str(saml_xml))
+            .map_err(map_w)?;
+    }
+
+    if let Some(saml_id) = sign_embedded_saml_assertion_id {
+        w.write_start_element("wsse:SecurityTokenReference")
+            .map_err(map_w)?;
+        w.write_attribute("wsu:Id", "_str-saml-1").map_err(map_w)?;
+        w.write_start_element("wsse:KeyIdentifier").map_err(map_w)?;
+        w.write_attribute("ValueType", SAML2_ID_VALUE_TYPE)
+            .map_err(map_w)?;
+        w.write_text(saml_id).map_err(map_w)?;
+        w.write_end_element().map_err(map_w)?;
+        w.write_end_element().map_err(map_w)?;
+        str_ref_ids.push("_str-saml-1");
+    }
+
+    w.write_end_element().map_err(map_w)?; // wsse:Security
+    w.write_end_element().map_err(map_w)?; // s:Header
+
+    w.write_start_element("s:Body").map_err(map_w)?;
+    w.write_attribute("wsu:Id", "_body-1").map_err(map_w)?;
+    // corexml-lint: allow(CXML8020) -- splices caller-supplied SOAP body XML fragment into `<s:Body>`
+    w.write_raw_xml(strip_xml_decl_str(body_inner_xml))
+        .map_err(map_w)?;
+    w.write_end_element().map_err(map_w)?;
+    w.write_end_element().map_err(map_w)?; // s:Envelope
+    signed_ids.push("_body-1");
+
+    let unsigned_env = w.finish().map_err(map_w)?;
+    let doc = parse_dom_bounded(unsigned_env.as_slice(), limits)?;
+    let id_map = doc
+        .validate_unique_ids(XmlIdAttributeRule::ALL_SECURITY_ID_RULES, 256)
+        .map_err(|e| map_dom_err(e.kind))?;
+
+    let c14n_alg = XmlCanonicalizationAlgorithm::ExclusiveC14n10WithoutComments;
+    let c14n_opts = XmlCanonicalizationOptions::new(c14n_alg);
+
+    // Compute digests for all #ID targets.
+    let mut std_refs: Vec<(String, String)> = Vec::with_capacity(signed_ids.len());
+    for id in &signed_ids {
+        let node_id = id_map.get(*id).copied().ok_or_else(|| {
+            SoapSecurityError::new(
+                SoapSecurityFailureKind::InvalidMessage,
+                "CXML_WSSEC_SIGN_TARGET_MISSING",
+            )
+        })?;
+        let elem = doc.element(node_id).ok_or_else(|| {
+            SoapSecurityError::new(
+                SoapSecurityFailureKind::InvalidMessage,
+                "CXML_WSSEC_SIGN_TARGET_MISSING",
+            )
+        })?;
+        let canon = canonicalize_element(elem, &c14n_opts).map_err(|e| map_dom_err(e.kind))?;
+        let digest_b64 = BASE64_STD.encode(digest_algorithm.digest_bytes(canon.as_slice()));
+        std_refs.push((format!("#{id}"), digest_b64));
+    }
+
+    // Compute digests for #STR-Transform targets by dereferencing each STR to its token.
+    let mut str_refs: Vec<(String, String)> = Vec::with_capacity(str_ref_ids.len());
+    for str_id in &str_ref_ids {
+        let str_node_id = id_map.get(*str_id).copied().ok_or_else(|| {
+            SoapSecurityError::new(
+                SoapSecurityFailureKind::InvalidMessage,
+                "CXML_WSSEC_STR_TRANSFORM_INVALID",
+            )
+        })?;
+        let str_elem = doc.element(str_node_id).ok_or_else(|| {
+            SoapSecurityError::new(
+                SoapSecurityFailureKind::InvalidMessage,
+                "CXML_WSSEC_STR_TRANSFORM_INVALID",
+            )
+        })?;
+        let token_elem = resolve_str_target(&doc, str_elem, &id_map)?;
+        let canon =
+            canonicalize_element(token_elem, &c14n_opts).map_err(|e| map_dom_err(e.kind))?;
+        let digest_b64 = BASE64_STD.encode(digest_algorithm.digest_bytes(canon.as_slice()));
+        str_refs.push((format!("#{str_id}"), digest_b64));
+    }
+
+    let bst_str_ref_uri = sign_str_token_reference.then_some("#_bst-1");
+    let sig_xml = build_multiref_signature_xml(
+        sig_alg,
+        c14n_alg,
+        digest_algorithm,
+        &std_refs,
+        &str_refs,
+        extra_cids,
+        bst_str_ref_uri,
+        x509_cert_chain_der,
+    )?;
+
+    // Splice <ds:Signature> into </wsse:Security>.
+    let sec_elem = find_security_header_for_role(&doc, soap_ns, None)?;
+    let spliced = splice_before_end_tag(unsigned_env.as_slice(), sec_elem, sig_xml.as_slice())?;
+
+    // Reparse to canonicalize <ds:SignedInfo> with exact in-scope namespaces.
+    let reparsed = parse_dom_bounded(spliced.as_slice(), limits)?;
+    let si_elem = find_placeholder_signed_info(&reparsed, soap_ns)?;
+    let canonical_si =
+        canonicalize_element(si_elem, &c14n_opts).map_err(|e| map_dom_err(e.kind))?;
+    Ok(PreparedMultirefProtect {
+        spliced,
+        sig_alg,
+        canonical_si,
+    })
 }
 
 /// Strips `<wsse:Security>` from a verified SOAP envelope UTF-8 buffer.
@@ -1178,6 +1666,14 @@ fn find_security_header<'d>(
     doc: &'d XmlDocument,
     soap_ns: &str,
 ) -> Result<XmlElementView<'d>, SoapSecurityError> {
+    find_security_header_for_role(doc, soap_ns, None)
+}
+
+fn find_security_header_for_role<'d>(
+    doc: &'d XmlDocument,
+    soap_ns: &str,
+    target_role: Option<&str>,
+) -> Result<XmlElementView<'d>, SoapSecurityError> {
     let hdr = doc
         .root()
         .child_elements()
@@ -1188,9 +1684,31 @@ fn find_security_header<'d>(
                 "CXML_WSSEC_MISSING_HEADER",
             )
         })?;
+    let role_attr_name = if soap_ns == SOAP11_NS {
+        "actor"
+    } else {
+        "role"
+    };
     let mut secs = hdr
         .child_elements()
-        .filter(|e| e.namespace_uri() == WSSE_NS && e.local_name() == "Security");
+        .filter(|e| e.namespace_uri() == WSSE_NS && e.local_name() == "Security")
+        .filter(|e| {
+            let role = e
+                .attribute(role_attr_name, soap_ns)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            match target_role {
+                Some(wanted) => role == Some(wanted),
+                None => match role {
+                    None => true,
+                    Some(SOAP_1_2_ROLE_NONE) => false,
+                    Some(SOAP_1_2_ROLE_ULTIMATE_RECEIVER)
+                    | Some(SOAP_1_2_ROLE_NEXT)
+                    | Some(SOAP_1_1_ACTOR_NEXT) => true,
+                    Some(_) => false,
+                },
+            }
+        });
     let Some(first) = secs.next() else {
         return Err(SoapSecurityError::new(
             SoapSecurityFailureKind::SecurityViolation,
@@ -1459,7 +1977,8 @@ fn build_multiref_signature_xml(
     std_refs: &[(String, String)],
     str_refs: &[(String, String)],
     extra_cids: &[ExtraCidReference<'_>],
-    x509_cert_der: Option<&[u8]>,
+    bst_str_ref_uri: Option<&str>,
+    x509_cert_chain_der: &[&[u8]],
 ) -> Result<ScrubbedBuf, SoapSecurityError> {
     let map_w = |_| {
         SoapSecurityError::new(
@@ -1553,12 +2072,25 @@ fn build_multiref_signature_xml(
     w.write_start_element("ds:SignatureValue").map_err(map_w)?;
     w.write_text(PLACEHOLDER_SIG).map_err(map_w)?;
     w.write_end_element().map_err(map_w)?;
-    if let Some(cert_der) = x509_cert_der {
+    if let Some(bst_uri) = bst_str_ref_uri {
+        w.write_start_element("ds:KeyInfo").map_err(map_w)?;
+        w.write_start_element_ns(Some("wsse"), "SecurityTokenReference", Some(WSSE_NS))
+            .map_err(map_w)?;
+        w.write_start_element("wsse:Reference").map_err(map_w)?;
+        w.write_attribute("URI", bst_uri).map_err(map_w)?;
+        w.write_attribute("ValueType", X509_V3_TOKEN_TYPE)
+            .map_err(map_w)?;
+        w.write_end_element().map_err(map_w)?;
+        w.write_end_element().map_err(map_w)?;
+        w.write_end_element().map_err(map_w)?;
+    } else if !x509_cert_chain_der.is_empty() {
         w.write_start_element("ds:KeyInfo").map_err(map_w)?;
         w.write_start_element("ds:X509Data").map_err(map_w)?;
-        w.write_start_element("ds:X509Certificate").map_err(map_w)?;
-        w.write_text(&BASE64_STD.encode(cert_der)).map_err(map_w)?;
-        w.write_end_element().map_err(map_w)?;
+        for cert_der in x509_cert_chain_der {
+            w.write_start_element("ds:X509Certificate").map_err(map_w)?;
+            w.write_text(&BASE64_STD.encode(cert_der)).map_err(map_w)?;
+            w.write_end_element().map_err(map_w)?;
+        }
         w.write_end_element().map_err(map_w)?;
         w.write_end_element().map_err(map_w)?;
     }

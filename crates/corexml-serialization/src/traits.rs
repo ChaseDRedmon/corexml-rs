@@ -3,8 +3,8 @@
 
 use corexml_core::scan::{parse_i32_str, parse_i64_str, parse_u32_str, parse_u64_str};
 use corexml_core::{
-    ScrubbedBuf, ScrubbedString, XsdDateTime, XsdDuration, decode_xsd_base64, encode_xsd_base64,
-    parse_xsd_bool, parse_xsd_datetime, parse_xsd_duration,
+    ScrubbedBuf, ScrubbedString, Utf8TokenReader, Utf8XmlWriter, XsdDateTime, XsdDuration,
+    decode_xsd_base64, encode_xsd_base64, parse_xsd_bool, parse_xsd_datetime, parse_xsd_duration,
 };
 
 use crate::error::{XmlSerializerError, XmlSerializerErrorKind};
@@ -224,7 +224,7 @@ pub fn to_xml_bytes<T: XmlSerialize>(
         T::xml_prefix()
     };
 
-    if prefix.is_none() && !options.preserve_references {
+    if prefix.is_none() && !options.preserve_references && options.namespace_prefixes.is_empty() {
         let mut fast = FastXmlWriter::with_capacity(value.xml_size_hint(), options);
         if value.serialize_xml_fast(&mut fast, root, ns, None)? {
             return fast.finish();
@@ -234,6 +234,106 @@ pub fn to_xml_bytes<T: XmlSerialize>(
     let mut session = XmlWriteSession::new(options.clone())?;
     value.serialize_xml_element(&mut session, root, ns, prefix)?;
     session.finish()
+}
+
+/// Serializes `value` directly into an existing [`XmlWriteSession`], using `name`/`namespace`/
+/// `prefix` overrides or falling back to `T`'s default metadata and session prefix bindings.
+pub fn serialize_into_session<T: XmlSerialize + ?Sized>(
+    value: &T,
+    session: &mut XmlWriteSession,
+    name: Option<&str>,
+    namespace: Option<&str>,
+    prefix: Option<&str>,
+) -> Result<(), XmlSerializerError> {
+    let elem_name = name
+        .or_else(|| session.options().root_name.as_deref())
+        .or_else(|| T::xml_root_name())
+        .ok_or_else(|| {
+            XmlSerializerError::new(
+                XmlSerializerErrorKind::MissingRequiredMember,
+                "Element local name must be specified on the type or call site.",
+            )
+        })?
+        .to_owned();
+    let elem_ns = namespace
+        .or_else(|| session.options().root_namespace.as_deref())
+        .or_else(|| T::xml_namespace())
+        .map(str::to_owned);
+    let elem_prefix = prefix.or_else(|| T::xml_prefix()).map(str::to_owned);
+    value.serialize_xml_element(
+        session,
+        &elem_name,
+        elem_ns.as_deref(),
+        elem_prefix.as_deref(),
+    )
+}
+
+/// Serializes `value` directly into an existing [`Utf8XmlWriter`] (preserving its live element
+/// and namespace scope without intermediate buffering or re-parsing) and returns the writer.
+pub fn write_xml_into_writer<T: XmlSerialize + ?Sized>(
+    value: &T,
+    writer: Utf8XmlWriter,
+    options: &XmlSerializerOptions,
+) -> Result<Utf8XmlWriter, XmlSerializerError> {
+    let mut session = XmlWriteSession::from_writer(writer, options.clone());
+    serialize_into_session(value, &mut session, None, None, None)?;
+    Ok(session.into_writer())
+}
+
+/// Serializes `value` as a named element directly into an existing [`Utf8XmlWriter`] and returns
+/// the writer.
+pub fn write_element_into_writer<T: XmlSerialize + ?Sized>(
+    value: &T,
+    writer: Utf8XmlWriter,
+    name: &str,
+    namespace: Option<&str>,
+    prefix: Option<&str>,
+    options: &XmlSerializerOptions,
+) -> Result<Utf8XmlWriter, XmlSerializerError> {
+    let mut session = XmlWriteSession::from_writer(writer, options.clone());
+    value.serialize_xml_element(&mut session, name, namespace, prefix)?;
+    Ok(session.into_writer())
+}
+
+/// Deserializes `T` from an already-opened element in an existing [`XmlReadSession`].
+pub fn deserialize_element_from_session<T: XmlDeserialize>(
+    session: &mut XmlReadSession<'_>,
+    start: &StartTagInfo,
+) -> Result<T, XmlSerializerError> {
+    T::deserialize_xml_element(session, start)
+}
+
+/// Deserializes `T` directly from an existing [`Utf8TokenReader`] and returns both the decoded
+/// value and the advanced reader without re-parsing the enclosing buffer.
+pub fn deserialize_from_token_reader<'a, T: XmlDeserialize>(
+    reader: Utf8TokenReader<'a>,
+    options: &XmlSerializerOptions,
+) -> Result<(T, Utf8TokenReader<'a>), XmlSerializerError> {
+    let mut session = XmlReadSession::from_token_reader(reader, options.clone());
+    let start = session.read_root_start()?;
+    let expected_root = options.root_name.as_deref().or_else(|| T::xml_root_name());
+    let expected_ns = options
+        .root_namespace
+        .as_deref()
+        .or_else(|| T::xml_namespace());
+    if let Some(expected) = expected_root
+        && start.local_name != expected
+    {
+        return Err(XmlSerializerError::new(
+            XmlSerializerErrorKind::UnexpectedElement,
+            "Root XML element local name does not match expected type.",
+        ));
+    }
+    if let Some(ens) = expected_ns
+        && start.namespace_uri.as_deref() != Some(ens)
+    {
+        return Err(XmlSerializerError::new(
+            XmlSerializerErrorKind::UnexpectedElement,
+            "Root XML element namespace does not match expected type.",
+        ));
+    }
+    let value = T::deserialize_xml_element(&mut session, &start)?;
+    Ok((value, session.into_token_reader()))
 }
 
 /// Serializes `value` into a UTF-8 XML [`ScrubbedString`].

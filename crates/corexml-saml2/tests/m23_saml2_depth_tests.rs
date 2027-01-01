@@ -60,6 +60,7 @@ fn sample_assertion(id: &str) -> Saml2Assertion {
                     recipient: Some("https://sp.example.org/acs".to_owned()),
                     in_response_to: Some("_req1".to_owned()),
                     address: None,
+                    ..Saml2SubjectConfirmationData::default()
                 }),
             }],
         }),
@@ -69,7 +70,9 @@ fn sample_assertion(id: &str) -> Saml2Assertion {
             audience_restrictions: vec![Saml2AudienceRestriction {
                 audiences: vec!["https://sp.example.org".to_owned()],
             }],
+            ..Saml2Conditions::default()
         }),
+        advice_xml: None,
         authn_statements: vec![Saml2AuthnStatement {
             authn_instant_unix: NOW,
             authn_context: Saml2AuthnContext {
@@ -77,10 +80,13 @@ fn sample_assertion(id: &str) -> Saml2Assertion {
                     AUTHN_CONTEXT_PASSWORD_PROTECTED_TRANSPORT.to_owned(),
                 ),
                 authn_context_decl_ref: None,
+                authenticating_authorities: Vec::new(),
             },
             session_index: Some("_sess1".to_owned()),
             session_not_on_or_after_unix: None,
+            subject_locality: None,
         }],
+        authz_decision_statements: Vec::new(),
         attribute_statements: Vec::new(),
         version: "2.0".to_owned(),
     }

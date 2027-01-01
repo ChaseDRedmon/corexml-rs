@@ -6,6 +6,8 @@
 pub mod extractor;
 pub mod fhir_bridge;
 pub mod problem;
+#[cfg(feature = "soap")]
+pub mod soap;
 
 #[cfg(feature = "serde")]
 pub use extractor::SerdeXml;
@@ -15,3 +17,8 @@ pub use fhir_bridge::{
     FhirDirectoryAuditEvent, FhirDirectoryAuditSink, FhirDirectoryBridge, negotiate_fhir_accept,
 };
 pub use problem::{PROBLEM_XML_MEDIA_TYPE, PROBLEM_XML_NS, ProblemValidationError, ProblemXml};
+#[cfg(feature = "soap")]
+pub use soap::{
+    AuthenticatedSoap, FramedSoap, ParsedSoap, SoapFault, SoapMtomResponse, SoapPipelineResponse,
+    SoapXmlResponse,
+};

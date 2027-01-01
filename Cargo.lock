@@ -326,6 +326,7 @@ dependencies = [
  "corexml-http",
  "corexml-json",
  "corexml-serialization",
+ "corexml-soap",
  "http",
  "http-body",
  "http-body-util",

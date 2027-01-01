@@ -26,8 +26,8 @@ use crate::audit::{
 use crate::error::SoapSecurityFailureKind;
 
 use super::envelope::{HeaderBlock, SoapEnvelopeConfig, parse_soap_envelope};
-use super::fault::SoapFault;
-use super::qname::{QName, SOAP_1_2_CONTENT_TYPE};
+use super::fault::{SoapFault, parse_soap_fault};
+use super::qname::{QName, SOAP_1_2_CONTENT_TYPE, WSA_NS};
 use super::quotas::SoapQuotas;
 use super::wsa::WsAddressingHeaders;
 
@@ -146,6 +146,34 @@ impl ParsedSoapRequest {
         &self.content_type
     }
 
+    /// Returns `true` if this envelope carries a SOAP 1.2 `<s:Fault>` body.
+    #[must_use]
+    pub fn is_fault(&self) -> bool {
+        parse_soap_fault(&self.root_xml, &SoapQuotas::default()).is_ok()
+    }
+
+    /// Parses this envelope as a structured [`SoapFault`] when `<s:Body>` contains a
+    /// SOAP 1.2 Fault, returning `Ok(None)` for non-fault envelopes.
+    pub fn parse_fault(&self, quotas: &SoapQuotas) -> Result<Option<SoapFault>, SoapFault> {
+        let trimmed = super::envelope::strip_xml_decl(self.body_xml.as_ref());
+        let Ok(s) = std::str::from_utf8(trimmed) else {
+            return Ok(None);
+        };
+        let s = s.trim_start();
+        let Some(after_lt) = s.strip_prefix('<') else {
+            return Ok(None);
+        };
+        let end = after_lt
+            .find(|c: char| c.is_ascii_whitespace() || c == '>' || c == '/')
+            .unwrap_or(after_lt.len());
+        let qname = after_lt.get(..end).unwrap_or("");
+        let local = qname.split_once(':').map_or(qname, |(_, l)| l);
+        if local != "Fault" {
+            return Ok(None);
+        }
+        parse_soap_fault(&self.root_xml, quotas).map(Some)
+    }
+
     /// Consumes this request and returns its owned components.
     #[must_use]
     pub fn into_parts(self) -> ParsedSoapRequestParts {
@@ -167,6 +195,17 @@ pub(crate) fn parse_framed_request(
     config: &SoapEnvelopeConfig,
 ) -> Result<ParsedSoapRequest, SoapFault> {
     let parsed = parse_soap_envelope(&framed.root_xml, config)?;
+    if config.validate_http_action_header
+        && !parsed.wsa.action.is_empty()
+        && let Some(http_action) = extract_http_content_type_action(&framed.content_type)
+        && !http_action.is_empty()
+        && http_action != parsed.wsa.action
+    {
+        return Err(SoapFault::invalid_addressing_header(
+            Some(QName::new(WSA_NS, "Action")),
+            "HTTP Content-Type action parameter does not match wsa:Action header",
+        ));
+    }
     Ok(ParsedSoapRequest::new(ParsedSoapRequestParts {
         wsa: parsed.wsa,
         header_blocks: parsed.header_blocks,
@@ -176,6 +215,21 @@ pub(crate) fn parse_framed_request(
         attachments: framed.attachments,
         content_type: framed.content_type,
     }))
+}
+
+fn extract_http_content_type_action(content_type: &str) -> Option<String> {
+    let parsed = corexml_http::parse_media_type(content_type).ok()?;
+    let essence = parsed.essence();
+    if essence == "application/soap+xml" {
+        return parsed.param("action").map(str::to_owned);
+    }
+    if essence == "multipart/related"
+        && let Some(start_info) = parsed.param("start-info")
+    {
+        let inner = corexml_http::parse_media_type(start_info).ok()?;
+        return inner.param("action").map(str::to_owned);
+    }
+    None
 }
 
 /// Layer 3 Tower [`Layer`] enforcing hardened SOAP 1.2 envelope parsing,
@@ -414,6 +468,34 @@ impl<P, A> AuthenticatedSoapRequest<P, A> {
     #[must_use]
     pub fn content_type(&self) -> &str {
         &self.content_type
+    }
+
+    /// Returns `true` if this envelope carries a SOAP 1.2 `<s:Fault>` body.
+    #[must_use]
+    pub fn is_fault(&self) -> bool {
+        parse_soap_fault(&self.root_xml, &SoapQuotas::default()).is_ok()
+    }
+
+    /// Parses this envelope as a structured [`SoapFault`] when `<s:Body>` contains a
+    /// SOAP 1.2 Fault, returning `Ok(None)` for non-fault envelopes.
+    pub fn parse_fault(&self, quotas: &SoapQuotas) -> Result<Option<SoapFault>, SoapFault> {
+        let trimmed = super::envelope::strip_xml_decl(self.body_xml.as_ref());
+        let Ok(s) = std::str::from_utf8(trimmed) else {
+            return Ok(None);
+        };
+        let s = s.trim_start();
+        let Some(after_lt) = s.strip_prefix('<') else {
+            return Ok(None);
+        };
+        let end = after_lt
+            .find(|c: char| c.is_ascii_whitespace() || c == '>' || c == '/')
+            .unwrap_or(after_lt.len());
+        let qname = after_lt.get(..end).unwrap_or("");
+        let local = qname.split_once(':').map_or(qname, |(_, l)| l);
+        if local != "Fault" {
+            return Ok(None);
+        }
+        parse_soap_fault(&self.root_xml, quotas).map(Some)
     }
 
     /// Consumes this request and returns its owned components.

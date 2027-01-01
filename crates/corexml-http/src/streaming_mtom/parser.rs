@@ -5,6 +5,8 @@ use std::ops::Deref;
 use std::pin::Pin;
 
 use aws_lc_rs::digest;
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use bytes::{Buf, Bytes, BytesMut};
 use corexml_core::ScrubbedBuf;
 use http_body::Body;
@@ -334,6 +336,67 @@ impl Drop for ScrubbedChunk {
     }
 }
 
+/// Incremental zero-`unsafe` RFC 2045 Base64 decoder using `ScrubbedBuf` for streaming
+/// `Content-Transfer-Encoding: base64` MIME parts.
+struct StreamingBase64Decoder {
+    pending: ScrubbedBuf,
+}
+
+impl StreamingBase64Decoder {
+    fn new() -> Self {
+        Self {
+            pending: ScrubbedBuf::with_capacity(4),
+        }
+    }
+
+    fn decode_chunk(&mut self, input: &[u8]) -> Result<ScrubbedBuf, MtomError> {
+        let mut clean = ScrubbedBuf::with_capacity(self.pending.len().saturating_add(input.len()));
+        clean.extend_from_slice(self.pending.as_slice());
+        self.pending.scrub_clear();
+
+        for &b in input {
+            if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
+                continue;
+            }
+            clean.push(b);
+        }
+
+        let rem = clean.len() % 4;
+        let decodable_len = clean.len().saturating_sub(rem);
+        if rem > 0
+            && let Some(tail) = clean.as_slice().get(decodable_len..)
+        {
+            self.pending.extend_from_slice(tail);
+        }
+
+        if decodable_len == 0 {
+            return Ok(ScrubbedBuf::new());
+        }
+
+        let slice = clean.as_slice().get(..decodable_len).unwrap_or(&[]);
+        let mut decoded_vec = Vec::with_capacity((decodable_len / 4).saturating_mul(3));
+        BASE64_STD
+            .decode_vec(slice, &mut decoded_vec)
+            .map_err(|_| {
+                MtomError::MalformedMime("invalid base64 data in MIME part body".to_owned())
+            })?;
+        let mut out = ScrubbedBuf::with_capacity(decoded_vec.len());
+        out.extend_from_slice(&decoded_vec);
+        decoded_vec.zeroize();
+        Ok(out)
+    }
+
+    fn finish(&mut self) -> Result<(), MtomError> {
+        if !self.pending.is_empty() {
+            self.pending.scrub_clear();
+            return Err(MtomError::MalformedMime(
+                "truncated base64 quantum at end of MIME part".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 struct MultipartParser<'s, S: AttachmentStore + ?Sized> {
     content_type: String,
     first_dash: Vec<u8>,
@@ -350,6 +413,7 @@ struct MultipartParser<'s, S: AttachmentStore + ?Sized> {
     root_xml: Option<ScrubbedBuf>,
     attachments: Vec<AttachmentHandle>,
     active_attachment: Option<ActiveAttachment>,
+    active_base64: Option<StreamingBase64Decoder>,
     created_keys: Vec<String>,
 }
 
@@ -393,6 +457,7 @@ impl<'s, S: AttachmentStore + ?Sized> MultipartParser<'s, S> {
             root_xml: None,
             attachments: Vec::new(),
             active_attachment: None,
+            active_base64: None,
             created_keys: Vec::new(),
         }
     }
@@ -701,9 +766,12 @@ impl<'s, S: AttachmentStore + ?Sized> MultipartParser<'s, S> {
     }
 
     async fn activate_part(&mut self, headers: PartHeaders) -> Result<(), MtomError> {
+        let mut is_base64 = false;
         if let Some(cte_raw) = headers.get("content-transfer-encoding") {
             let cte = cte_raw.trim_matches([' ', '\t']);
-            if !cte.eq_ignore_ascii_case("binary")
+            if cte.eq_ignore_ascii_case("base64") {
+                is_base64 = true;
+            } else if !cte.eq_ignore_ascii_case("binary")
                 && !cte.eq_ignore_ascii_case("8bit")
                 && !cte.eq_ignore_ascii_case("7bit")
             {
@@ -712,6 +780,7 @@ impl<'s, S: AttachmentStore + ?Sized> MultipartParser<'s, S> {
                 ));
             }
         }
+        self.active_base64 = is_base64.then(StreamingBase64Decoder::new);
 
         let normalized_cid = match headers.get("content-id") {
             Some(raw) => Some(normalize_content_id(raw)?),
@@ -846,13 +915,24 @@ impl<'s, S: AttachmentStore + ?Sized> MultipartParser<'s, S> {
         if data.is_empty() {
             return Ok(());
         }
+        let decoded_holder: Option<ScrubbedBuf> = if let Some(b64) = self.active_base64.as_mut() {
+            let decoded = b64.decode_chunk(data)?;
+            if decoded.is_empty() {
+                return Ok(());
+            }
+            Some(decoded)
+        } else {
+            None
+        };
+        let payload = decoded_holder.as_ref().map_or(data, ScrubbedBuf::as_slice);
+
         if is_root {
             let Some(root) = self.root_xml.as_mut() else {
                 return Err(MtomError::MissingRootPart);
             };
             let new_len =
                 root.len()
-                    .checked_add(data.len())
+                    .checked_add(payload.len())
                     .ok_or_else(|| MtomError::QuotaExceeded {
                         kind: QuotaKind::RootXmlBytes,
                         limit: u64::try_from(self.quotas.max_root_xml_bytes).unwrap_or(u64::MAX),
@@ -865,7 +945,7 @@ impl<'s, S: AttachmentStore + ?Sized> MultipartParser<'s, S> {
                     actual: u64::try_from(new_len).unwrap_or(u64::MAX),
                 });
             }
-            root.extend_from_slice(data);
+            root.extend_from_slice(payload);
             return Ok(());
         }
 
@@ -875,11 +955,14 @@ impl<'s, S: AttachmentStore + ?Sized> MultipartParser<'s, S> {
             ));
         };
         active
-            .write_bytes(data, self.quotas.max_attachment_bytes)
+            .write_bytes(payload, self.quotas.max_attachment_bytes)
             .await
     }
 
     async fn finalize_current_part(&mut self, is_root: bool) -> Result<(), MtomError> {
+        if let Some(mut b64) = self.active_base64.take() {
+            b64.finish()?;
+        }
         if is_root {
             return Ok(());
         }
