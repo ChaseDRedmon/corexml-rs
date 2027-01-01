@@ -5,6 +5,7 @@ use std::future::Future;
 use std::marker::PhantomData;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll};
 use std::time::Instant;
 
@@ -30,6 +31,86 @@ use super::fault::{SoapFault, parse_soap_fault};
 use super::qname::{QName, SOAP_1_2_CONTENT_TYPE, WSA_NS};
 use super::quotas::SoapQuotas;
 use super::wsa::WsAddressingHeaders;
+
+/// Structured `tracing` target used by [`SoapPipelineTelemetry`].
+pub const COREXML_SOAP_PIPELINE_TELEMETRY_TARGET: &str = "corexml.soap.pipeline";
+
+/// Point-in-time snapshot of process-wide [`SoapPipelineTelemetry`] counters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SoapPipelineTelemetrySnapshot {
+    /// Successful SOAP 1.2 envelope / WSA Layer 3 dispatches.
+    pub requests_ok: u64,
+    /// Rejected SOAP 1.2 envelope / WSA Layer 3 faults.
+    pub requests_fault: u64,
+}
+
+static PIPELINE_REQUESTS_OK: AtomicU64 = AtomicU64::new(0);
+static PIPELINE_REQUESTS_FAULT: AtomicU64 = AtomicU64::new(0);
+
+/// Privacy-safe, listener-gated operational telemetry for [`SoapEnvelopeAndWsaLayer`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SoapPipelineTelemetry;
+
+impl SoapPipelineTelemetry {
+    /// Returns `true` if a `tracing` subscriber is listening on
+    /// [`COREXML_SOAP_PIPELINE_TELEMETRY_TARGET`].
+    #[must_use]
+    pub fn is_tracing_enabled() -> bool {
+        tracing::enabled!(target: COREXML_SOAP_PIPELINE_TELEMETRY_TARGET, tracing::Level::INFO)
+            || tracing::enabled!(
+                target: COREXML_SOAP_PIPELINE_TELEMETRY_TARGET,
+                tracing::Level::WARN
+            )
+    }
+
+    /// Starts a wall-clock timer strictly when a `tracing` subscriber is active.
+    #[must_use]
+    pub fn start_timer() -> Option<Instant> {
+        Self::is_tracing_enabled().then(Instant::now)
+    }
+
+    /// Records a successful SOAP 1.2 pipeline dispatch.
+    pub fn record_ok(started: Option<Instant>) {
+        PIPELINE_REQUESTS_OK.fetch_add(1, Ordering::Relaxed);
+        if tracing::enabled!(target: COREXML_SOAP_PIPELINE_TELEMETRY_TARGET, tracing::Level::INFO) {
+            let elapsed_micros = started
+                .map(|t| u64::try_from(t.elapsed().as_micros()).unwrap_or(u64::MAX))
+                .unwrap_or(0);
+            tracing::info!(
+                target: COREXML_SOAP_PIPELINE_TELEMETRY_TARGET,
+                outcome = "succeeded",
+                elapsed_micros = elapsed_micros,
+                "corexml_soap_pipeline_dispatch"
+            );
+        }
+    }
+
+    /// Records a SOAP 1.2 pipeline fault rejection with strictly low-cardinality non-PHI fields.
+    pub fn record_fault(fault_code: &'static str, started: Option<Instant>) {
+        PIPELINE_REQUESTS_FAULT.fetch_add(1, Ordering::Relaxed);
+        if tracing::enabled!(target: COREXML_SOAP_PIPELINE_TELEMETRY_TARGET, tracing::Level::WARN) {
+            let elapsed_micros = started
+                .map(|t| u64::try_from(t.elapsed().as_micros()).unwrap_or(u64::MAX))
+                .unwrap_or(0);
+            tracing::warn!(
+                target: COREXML_SOAP_PIPELINE_TELEMETRY_TARGET,
+                outcome = "fault",
+                fault_code = fault_code,
+                elapsed_micros = elapsed_micros,
+                "corexml_soap_pipeline_dispatch"
+            );
+        }
+    }
+
+    /// Returns a point-in-time [`SoapPipelineTelemetrySnapshot`].
+    #[must_use]
+    pub fn snapshot() -> SoapPipelineTelemetrySnapshot {
+        SoapPipelineTelemetrySnapshot {
+            requests_ok: PIPELINE_REQUESTS_OK.load(Ordering::Relaxed),
+            requests_fault: PIPELINE_REQUESTS_FAULT.load(Ordering::Relaxed),
+        }
+    }
+}
 
 /// Boxed `Send` future alias shared across pipeline traits and handlers.
 pub use corexml_http::streaming_mtom::BoxFuture;
@@ -325,19 +406,23 @@ where
         let config = Arc::clone(&self.config);
 
         Box::pin(async move {
+            let started = SoapPipelineTelemetry::start_timer();
             let Some(framed) = req.extensions_mut().remove::<FramedSoapMessage>() else {
                 let fault =
                     SoapFault::receiver(None, "missing FramedSoapMessage request extension");
+                SoapPipelineTelemetry::record_fault(fault.code.as_local_name(), started);
                 warn!(code = %fault.code, "Layer 3 rejected request without FramedSoapMessage");
                 return Ok(fault.into_http_response());
             };
 
             match parse_framed_request(framed, &config) {
                 Ok(parsed) => {
+                    SoapPipelineTelemetry::record_ok(started);
                     req.extensions_mut().insert(parsed);
                     inner.call(req).await
                 }
                 Err(fault) => {
+                    SoapPipelineTelemetry::record_fault(fault.code.as_local_name(), started);
                     warn!(
                         code = %fault.code,
                         subcode = ?fault.subcode,

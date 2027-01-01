@@ -147,6 +147,7 @@ impl Utf8XmlWriter {
         match f(self) {
             Ok(v) => Ok(v),
             Err(err) => {
+                crate::telemetry::XmlTelemetry::record_failure_kind(err.kind);
                 self.faulted = true;
                 if self.options.zero_buffers_on_drop {
                     self.buf.scrub_clear();

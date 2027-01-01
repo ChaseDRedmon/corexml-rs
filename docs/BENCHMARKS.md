@@ -63,3 +63,17 @@ Evaluated on the pinned NIH PubMed/MEDLINE 2026 baseline (`198,794,071` bytes, S
 ./benchmarks/run-benchmarks.sh --micro --crypto --companions
 ./benchmarks/run-benchmarks.sh --all                       # Includes ephemeral PubMed 198.79 MB download
 ```
+
+## Automated Nightly Regression Tracking
+
+`.github/workflows/nightly-benchmarks.yml` runs daily at 06:00 UTC (and on manual `workflow_dispatch`), executing `micro`, `crypto`, and `companions` on both the latest `v*` release tag (in a detached git worktree) and `HEAD`, then comparing the JSONL outputs with [`tools/benchmarks/compare_jsonl.py`](../tools/benchmarks/compare_jsonl.py) and publishing a Markdown diff summary to `GITHUB_STEP_SUMMARY`.
+
+To compare two local JSONL benchmark runs directly:
+
+```bash
+python3 -I -B tools/benchmarks/compare_jsonl.py \
+  --baseline baseline/micro.jsonl baseline/crypto.jsonl \
+  --candidate benchmarks/results/micro.jsonl benchmarks/results/crypto.jsonl \
+  --max-regression-pct 15.0 \
+  --min-abs-ns 25.0
+```

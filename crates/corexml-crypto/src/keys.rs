@@ -978,9 +978,7 @@ pub fn verify_raw_signature_with_key(
     signature: &[u8],
     ecdsa_signature_is_der: bool,
 ) -> Result<(), XmlSecurityError> {
-    if ecdsa_signature_is_der
-        && let XmlPublicKey::Ecdsa { curve, .. } = public_key
-    {
+    if ecdsa_signature_is_der && let XmlPublicKey::Ecdsa { curve, .. } = public_key {
         let raw_rs = crate::algorithms::ecdsa_der_to_raw_rs(signature, curve.coord_len())?;
         return public_key.verify_signature(algorithm, min_rsa_bits, message, &raw_rs);
     }

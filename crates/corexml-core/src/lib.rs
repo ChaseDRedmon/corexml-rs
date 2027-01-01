@@ -12,6 +12,7 @@ pub mod retry;
 pub mod scalar;
 pub mod scan;
 pub mod schema_projection;
+pub mod telemetry;
 pub mod token_reader;
 pub mod writer;
 pub mod xinclude;
@@ -56,6 +57,7 @@ pub use schema_projection::{
     XmlSchemaProjectionContract, XmlSchemaProjectionMember, XmlSchemaProjectionMemberKind,
     XmlSchemaProjectionOptions, XmlSchemaProjectionType,
 };
+pub use telemetry::{XmlQuotaRejectionKind, XmlTelemetry, XmlTelemetrySnapshot};
 pub use token_reader::{
     Utf8TokenReader, XmlToken, normalize_eol_into, unescape_attr_into, unescape_text_into,
     unescape_text_to_string,
@@ -321,7 +323,9 @@ mod tests {
         )
         .ok();
         assert_eq!(
-            r_v2.as_mut().and_then(|r| r.read_event().err()).map(|e| e.kind),
+            r_v2.as_mut()
+                .and_then(|r| r.read_event().err())
+                .map(|e| e.kind),
             Some(XmlProcessingFailureKind::UnsupportedXmlVersion)
         );
         let mut r_v11_in_10 = Utf8XmlReader::new(
@@ -342,7 +346,10 @@ mod tests {
         )
         .ok();
         assert_eq!(
-            r_bad.as_mut().and_then(|r| r.read_event().err()).map(|e| e.kind),
+            r_bad
+                .as_mut()
+                .and_then(|r| r.read_event().err())
+                .map(|e| e.kind),
             Some(XmlProcessingFailureKind::MalformedXml)
         );
 
@@ -397,5 +404,52 @@ mod tests {
         assert!(write_namespace_decl_fragment(&mut frag, Some("p"), "").is_err());
         assert!(write_attribute_fragment(&mut frag, "ok", "bad\0nul").is_err());
         assert_eq!(frag.len(), len_before);
+    }
+
+    #[test]
+    fn telemetry_1561_records_quota_and_security_rejections() {
+        let before = XmlTelemetry::snapshot();
+
+        // Trigger DtdProhibited
+        let mut r_dtd =
+            Utf8XmlReader::new(b"<!DOCTYPE x><a/>", Utf8XmlReaderOptions::default()).ok();
+        let _ = r_dtd.as_mut().map(Utf8XmlReader::read_event);
+
+        // Trigger MaxDepthExceeded
+        let mut r_depth = Utf8XmlReader::new(
+            b"<a><b><c/></b></a>",
+            Utf8XmlReaderOptions {
+                max_depth: 1,
+                ..Utf8XmlReaderOptions::default()
+            },
+        )
+        .ok();
+        if let Some(ref mut r) = r_depth {
+            while r.read_event().is_ok_and(|ev| ev.is_some()) {}
+        }
+
+        // Trigger UnsupportedXmlVersion
+        let mut r_ver = Utf8XmlReader::new(
+            br#"<?xml version="2.0"?><a/>"#,
+            Utf8XmlReaderOptions::default(),
+        )
+        .ok();
+        let _ = r_ver.as_mut().map(Utf8XmlReader::read_event);
+
+        // Trigger MaxSizeExceeded on reader construction
+        let _ = Utf8XmlReader::new(
+            b"<LongElementName/>",
+            Utf8XmlReaderOptions {
+                max_document_bytes: 4,
+                ..Utf8XmlReaderOptions::default()
+            },
+        );
+
+        let after = XmlTelemetry::snapshot();
+        assert!(after.dtd_prohibited > before.dtd_prohibited);
+        assert!(after.max_depth > before.max_depth);
+        assert!(after.unsupported_xml_version > before.unsupported_xml_version);
+        assert!(after.max_size > before.max_size);
+        assert!(after.total() >= before.total() + 4);
     }
 }

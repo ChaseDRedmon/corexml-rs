@@ -47,6 +47,7 @@ pub use error::{SoapSecurityError, SoapSecurityFailureKind, build_soap_fault_xml
 #[allow(deprecated)]
 pub use middleware::{WsSecurityLayer, WsSecurityService};
 pub use pipeline::{
+    COREXML_SOAP_PIPELINE_TELEMETRY_TARGET, SoapPipelineTelemetry, SoapPipelineTelemetrySnapshot,
     parse_soap_fault, parse_soap_fault_from_body, strip_xml_decl, strip_xml_decl_str,
 };
 pub use protector::{

@@ -372,12 +372,8 @@ impl XuaSamlAssertionValidator {
         replay_cache: Option<&dyn SoapReplayCache>,
         options: &XuaSamlValidationOptions<'_>,
     ) -> Result<ValidatedXuaAssertion, SoapSecurityError> {
-        let (validated, replay_expiry) = Self::validate_without_replay(
-            assertion_xml_utf8,
-            signer_trust_policy,
-            proof,
-            options,
-        )?;
+        let (validated, replay_expiry) =
+            Self::validate_without_replay(assertion_xml_utf8, signer_trust_policy, proof, options)?;
 
         // 4. Atomic replay check on Assertion/@ID ONLY after all signature, conditions,
         //    proof-of-possession, and required-attribute checks succeed.

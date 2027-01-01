@@ -246,9 +246,7 @@ pub fn parse_soap_envelope(
     loop {
         let ev_opt = reader.read_event().map_err(|err| {
             if err.kind == XmlProcessingFailureKind::InvalidEncoding {
-                SoapFault::data_encoding_unknown(
-                    "unsupported XML encoding; only UTF-8 is accepted",
-                )
+                SoapFault::data_encoding_unknown("unsupported XML encoding; only UTF-8 is accepted")
             } else if err.kind == XmlProcessingFailureKind::DtdProhibited {
                 SoapFault::sender(None, "XML DTD declarations are forbidden")
             } else {

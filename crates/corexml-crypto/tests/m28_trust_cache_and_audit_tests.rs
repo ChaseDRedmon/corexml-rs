@@ -520,7 +520,8 @@ fn parity_1521_1522_1497_required_key_usage_ec_curves_audit_isolation_and_raw_si
     };
 
     const KU_CRL_SIGN_ONLY: u8 = 0x02; // bit 6 (cRLSign) only, without bit 0 (digitalSignature)
-    let root_key = AwsLcEcdsaSigner::generate(XmlSignatureAlgorithm::EcdsaP256Sha256, None).unwrap();
+    let root_key =
+        AwsLcEcdsaSigner::generate(XmlSignatureAlgorithm::EcdsaP256Sha256, None).unwrap();
     let root_der = make_cert_der(
         1,
         "Usage Root CA",

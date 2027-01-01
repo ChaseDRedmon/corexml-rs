@@ -196,3 +196,67 @@ async fn core_xml_config_scrubs_errors_by_default_and_supports_opt_in_diagnostic
     assert!(text_dtd.contains("XML DTD declarations are prohibited."));
     assert!(!text_dtd.contains(SENTINEL));
 }
+
+#[derive(Debug)]
+struct PanickingFhirSink;
+
+impl corexml_axum::FhirDirectoryAuditSink for PanickingFhirSink {
+    #[allow(clippy::panic)]
+    fn record(&self, _event: &corexml_axum::FhirDirectoryAuditEvent) {
+        panic!("simulated FHIR audit sink panic must be isolated");
+    }
+}
+
+#[tokio::test]
+async fn parity_1561_1522_axum_telemetry_and_panicking_fhir_audit_sink() {
+    use corexml_axum::{AxumXmlTelemetry, FhirBridgeOptions, FhirDirectoryBridge};
+
+    let before = AxumXmlTelemetry::snapshot();
+    let app = Router::new().route(
+        "/echo",
+        post(|CoreXml(rec): CoreXml<PatientRecord>| async move { CoreXml(rec) }),
+    );
+
+    // Valid extract + respond increments extract_ok and respond_ok.
+    let ok_req = Request::builder()
+        .method("POST")
+        .uri("/echo")
+        .header(CONTENT_TYPE, "application/xml")
+        .body(Body::from(
+            "<PatientRecord><id>p1</id><name>Alice</name></PatientRecord>",
+        ))
+        .unwrap();
+    let ok_resp = app.clone().oneshot(ok_req).await.unwrap();
+    assert_eq!(ok_resp.status(), StatusCode::OK);
+
+    // Invalid extract increments extract_err.
+    let err_req = Request::builder()
+        .method("POST")
+        .uri("/echo")
+        .header(CONTENT_TYPE, "text/plain")
+        .body(Body::from("not xml"))
+        .unwrap();
+    let err_resp = app.oneshot(err_req).await.unwrap();
+    assert_eq!(err_resp.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+
+    let after = AxumXmlTelemetry::snapshot();
+    assert!(after.extract_ok > before.extract_ok);
+    assert!(after.respond_ok > before.respond_ok);
+    assert!(after.extract_err > before.extract_err);
+
+    // Panicking FhirDirectoryAuditSink must not abort the HTTP response (#1522/#1528).
+    let bridge = FhirDirectoryBridge::new(FhirBridgeOptions {
+        audit_sink: Some(Arc::new(PanickingFhirSink)),
+        ..FhirBridgeOptions::default()
+    });
+    let fhir_req = Request::builder()
+        .method("POST")
+        .uri("/fhir/transcode")
+        .header(CONTENT_TYPE, "application/fhir+xml; charset=utf-8")
+        .body(Body::from(
+            r#"<Organization xmlns="http://hl7.org/fhir"><id value="org-1"/></Organization>"#,
+        ))
+        .unwrap();
+    let fhir_resp = bridge.transcode(fhir_req).await;
+    assert_eq!(fhir_resp.status(), StatusCode::OK);
+}

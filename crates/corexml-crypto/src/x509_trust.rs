@@ -695,8 +695,7 @@ impl X509ChainTrustPolicy {
         }
 
         let eval_time = evaluation_time_unix;
-        let cache_key =
-            compute_leaf_cache_key(leaf_der, extra_untrusted_certs_der, required_usage);
+        let cache_key = compute_leaf_cache_key(leaf_der, extra_untrusted_certs_der, required_usage);
 
         // Fast path: anchor-verified leaf chain hit in bounded LRU cache.
         // Validity windows and offline CRL revocation are ALWAYS re-evaluated against `eval_time`.

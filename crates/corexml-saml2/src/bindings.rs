@@ -124,19 +124,17 @@ pub fn decode_http_post_payload(
             "CXML_SAML2_LIMIT_BASE64_BYTES",
         ));
     }
-    let decoded =
-        corexml_core::decode_strict_base64(base64_payload, limits.max_xml_bytes, true).map_err(
-            |err| {
-                if err.kind == corexml_core::XmlProcessingFailureKind::MaxSizeExceeded {
-                    Saml2Error::new(
-                        Saml2FailureKind::LimitExceeded,
-                        "CXML_SAML2_LIMIT_XML_BYTES",
-                    )
-                } else {
-                    Saml2Error::new(Saml2FailureKind::InvalidInput, "CXML_SAML2_INVALID_BASE64")
-                }
-            },
-        )?;
+    let decoded = corexml_core::decode_strict_base64(base64_payload, limits.max_xml_bytes, true)
+        .map_err(|err| {
+            if err.kind == corexml_core::XmlProcessingFailureKind::MaxSizeExceeded {
+                Saml2Error::new(
+                    Saml2FailureKind::LimitExceeded,
+                    "CXML_SAML2_LIMIT_XML_BYTES",
+                )
+            } else {
+                Saml2Error::new(Saml2FailureKind::InvalidInput, "CXML_SAML2_INVALID_BASE64")
+            }
+        })?;
     if decoded.is_empty() {
         return Err(Saml2Error::new(
             Saml2FailureKind::InvalidInput,

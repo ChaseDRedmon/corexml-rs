@@ -489,10 +489,7 @@ impl<'a> CvaValidator<'a> {
             } else {
                 CodeListsFailureKind::SyntaxError
             };
-            CodeListsError::new(
-                kind,
-                "Invalid XML instance for CVA validation.".to_owned(),
-            )
+            CodeListsError::new(kind, "Invalid XML instance for CVA validation.".to_owned())
         })?;
         self.validate_document(&doc, options)
     }

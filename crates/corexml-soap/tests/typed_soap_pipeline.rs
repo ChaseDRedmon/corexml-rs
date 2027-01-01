@@ -938,3 +938,52 @@ async fn wsa_action_router_enforces_strict_transaction_path_bindings() {
         .unwrap();
     assert_eq!(not_found.status(), StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn parity_1561_soap_pipeline_telemetry_tracks_ok_and_faults() {
+    use corexml_soap::SoapPipelineTelemetry;
+    use tower::Service;
+
+    let before = SoapPipelineTelemetry::snapshot();
+    let mut svc = ServiceBuilder::new()
+        .layer(SoapEnvelopeAndWsaLayer::with_defaults())
+        .service_fn(|_req: Request<Bytes>| async move {
+            Ok::<_, std::convert::Infallible>(
+                http::Response::builder()
+                    .status(StatusCode::OK)
+                    .body(Bytes::from_static(b"ok"))
+                    .unwrap(),
+            )
+        });
+
+    // Request missing FramedSoapMessage triggers Receiver fault and increments requests_fault.
+    let bad_req = Request::builder()
+        .method("POST")
+        .uri("/soap")
+        .body(Bytes::new())
+        .unwrap();
+    let bad_resp = svc.ready().await.unwrap().call(bad_req).await.unwrap();
+    assert_eq!(bad_resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+    // Valid framed SOAP 1.2 envelope increments requests_ok.
+    let env_xml = format!(
+        r#"<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:wsa="http://www.w3.org/2005/08/addressing"><s:Header><wsa:Action>urn:test:ping</wsa:Action><wsa:MessageID>{MSG_ID_1}</wsa:MessageID></s:Header><s:Body><Ping/></s:Body></s:Envelope>"#
+    );
+    let framed = FramedSoapMessage {
+        root_xml: Bytes::from(env_xml),
+        attachments: Vec::new(),
+        content_type: SOAP_1_2_CONTENT_TYPE.to_owned(),
+    };
+    let mut ok_req = Request::builder()
+        .method("POST")
+        .uri("/soap")
+        .body(Bytes::new())
+        .unwrap();
+    ok_req.extensions_mut().insert(framed);
+    let ok_resp = svc.ready().await.unwrap().call(ok_req).await.unwrap();
+    assert_eq!(ok_resp.status(), StatusCode::OK);
+
+    let after = SoapPipelineTelemetry::snapshot();
+    assert!(after.requests_fault > before.requests_fault);
+    assert!(after.requests_ok > before.requests_ok);
+}

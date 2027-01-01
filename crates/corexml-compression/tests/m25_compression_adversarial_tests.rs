@@ -244,9 +244,7 @@ fn parity_1527_1536_zstd_writer_fault_latch_reader_fault_and_directory_staging_c
         max_compressed_bytes: 80,
         ..ZstdXmlLimits::default()
     };
-    if let Ok(mut builder) =
-        ZstdXmlDirectoryBuilder::<u32>::new(b"<Dir>", b"</Dir>", None, tight)
-    {
+    if let Ok(mut builder) = ZstdXmlDirectoryBuilder::<u32>::new(b"<Dir>", b"</Dir>", None, tight) {
         let mut hit_cap = false;
         for idx in 0..32u32 {
             let frag = format!("<Entry id=\"{idx}\">data-{idx:016x}</Entry>");

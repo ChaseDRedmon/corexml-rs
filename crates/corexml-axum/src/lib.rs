@@ -8,6 +8,7 @@ pub mod fhir_bridge;
 pub mod problem;
 #[cfg(feature = "soap")]
 pub mod soap;
+pub mod telemetry;
 
 #[cfg(feature = "serde")]
 pub use extractor::SerdeXml;
@@ -22,3 +23,4 @@ pub use soap::{
     AuthenticatedSoap, FramedSoap, ParsedSoap, SoapFault, SoapMtomResponse, SoapPipelineResponse,
     SoapXmlResponse,
 };
+pub use telemetry::{AxumXmlTelemetry, AxumXmlTelemetrySnapshot, COREXML_AXUM_TELEMETRY_TARGET};

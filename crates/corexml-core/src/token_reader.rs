@@ -373,6 +373,9 @@ impl<'a> Utf8TokenReader<'a> {
     /// and documents exceeding `options.max_document_bytes`.
     pub fn new(input: &'a [u8], options: Utf8XmlReaderOptions) -> Result<Self, XmlProcessingError> {
         if input.len() > options.max_document_bytes {
+            crate::telemetry::XmlTelemetry::record_failure_kind(
+                XmlProcessingFailureKind::MaxSizeExceeded,
+            );
             return Err(XmlProcessingError::new(
                 XmlProcessingFailureKind::MaxSizeExceeded,
             ));
@@ -405,6 +408,9 @@ impl<'a> Utf8TokenReader<'a> {
         options: Utf8XmlReaderOptions,
     ) -> Result<Self, XmlProcessingError> {
         if input.len() > options.max_document_bytes {
+            crate::telemetry::XmlTelemetry::record_failure_kind(
+                XmlProcessingFailureKind::MaxSizeExceeded,
+            );
             return Err(XmlProcessingError::new(
                 XmlProcessingFailureKind::MaxSizeExceeded,
             ));
@@ -798,6 +804,7 @@ impl<'a> Utf8TokenReader<'a> {
     #[cold]
     #[optimize(size)]
     fn err(&self, kind: XmlProcessingFailureKind) -> XmlProcessingError {
+        crate::telemetry::XmlTelemetry::record_failure_kind(kind);
         let (line, col) = self.update_line_cache(self.pos);
         XmlProcessingError::at(kind, line, col)
     }

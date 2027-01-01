@@ -835,8 +835,8 @@ async fn parity_1523_and_1522_combined_soap_xua_replay_ordering_and_audit_isolat
         },
     )
     .unwrap();
-    let ok2 = WsSecuritySoapProtector::validate(env_fresh_mid_same_fresh_xua.as_slice(), &vreq)
-        .unwrap();
+    let ok2 =
+        WsSecuritySoapProtector::validate(env_fresh_mid_same_fresh_xua.as_slice(), &vreq).unwrap();
     assert_eq!(
         ok2.context.verified_xua_assertion_id.as_deref(),
         Some("_p1523_fresh_asrt")

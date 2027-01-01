@@ -22,6 +22,8 @@ use http::header::CONTENT_TYPE;
 use http::request::Parts;
 use http::{HeaderValue, StatusCode};
 
+use crate::telemetry::AxumXmlTelemetry;
+
 /// Axum extractor retrieving the bounded [`FramedSoapMessage`] inserted by
 /// [`corexml_http::streaming_mtom::MtomFramingLayer`].
 ///
@@ -37,11 +39,23 @@ where
     type Rejection = SoapFault;
 
     async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
-        parts
+        let res = parts
             .extensions
             .remove::<FramedSoapMessage>()
             .map(Self)
-            .ok_or_else(|| SoapFault::receiver(None, "missing FramedSoapMessage request extension"))
+            .ok_or_else(|| {
+                SoapFault::receiver(None, "missing FramedSoapMessage request extension")
+            });
+        AxumXmlTelemetry::record_soap_extract(
+            "FramedSoap",
+            res.is_ok(),
+            if res.is_ok() {
+                StatusCode::OK.as_u16()
+            } else {
+                StatusCode::INTERNAL_SERVER_ERROR.as_u16()
+            },
+        );
+        res
     }
 }
 
@@ -60,11 +74,23 @@ where
     type Rejection = SoapFault;
 
     async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
-        parts
+        let res = parts
             .extensions
             .remove::<ParsedSoapRequest>()
             .map(Self)
-            .ok_or_else(|| SoapFault::receiver(None, "missing ParsedSoapRequest request extension"))
+            .ok_or_else(|| {
+                SoapFault::receiver(None, "missing ParsedSoapRequest request extension")
+            });
+        AxumXmlTelemetry::record_soap_extract(
+            "ParsedSoap",
+            res.is_ok(),
+            if res.is_ok() {
+                StatusCode::OK.as_u16()
+            } else {
+                StatusCode::INTERNAL_SERVER_ERROR.as_u16()
+            },
+        );
+        res
     }
 }
 
@@ -85,13 +111,23 @@ where
     type Rejection = SoapFault;
 
     async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
-        parts
+        let res = parts
             .extensions
             .remove::<AuthenticatedSoapRequest<P, A>>()
             .map(Self)
             .ok_or_else(|| {
                 SoapFault::receiver(None, "missing AuthenticatedSoapRequest request extension")
-            })
+            });
+        AxumXmlTelemetry::record_soap_extract(
+            "AuthenticatedSoap",
+            res.is_ok(),
+            if res.is_ok() {
+                StatusCode::OK.as_u16()
+            } else {
+                StatusCode::INTERNAL_SERVER_ERROR.as_u16()
+            },
+        );
+        res
     }
 }
 

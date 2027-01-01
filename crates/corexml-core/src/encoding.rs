@@ -133,6 +133,9 @@ pub fn decode_xml_bytes(
     max_bytes: usize,
 ) -> Result<ScrubbedString, XmlProcessingError> {
     if bytes.len() > max_bytes {
+        crate::telemetry::XmlTelemetry::record_failure_kind(
+            XmlProcessingFailureKind::MaxSizeExceeded,
+        );
         return Err(XmlProcessingError::new(
             XmlProcessingFailureKind::MaxSizeExceeded,
         ));

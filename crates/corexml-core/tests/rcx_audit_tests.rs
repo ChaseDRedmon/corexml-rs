@@ -169,7 +169,10 @@ impl Read for FaultingReader<'_> {
                 "injected mid-stream read fault",
             ));
         }
-        let avail = self.fail_after.saturating_sub(self.pos).min(self.data.len().saturating_sub(self.pos));
+        let avail = self
+            .fail_after
+            .saturating_sub(self.pos)
+            .min(self.data.len().saturating_sub(self.pos));
         let take = buf.len().min(avail);
         if take == 0 {
             return Ok(0);
