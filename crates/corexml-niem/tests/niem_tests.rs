@@ -208,7 +208,8 @@ fn reads_iepd_directory_and_rejects_symlinks() {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let temp = std::env::temp_dir().join(format!("corexml_niem_test_{nanos}"));
+    let base = fs::canonicalize(std::env::temp_dir()).unwrap_or_else(|_| std::env::temp_dir());
+    let temp = base.join(format!("corexml_niem_test_{nanos}"));
     let xsd_dir = temp.join("xsd");
     if fs::create_dir_all(&xsd_dir).is_err() {
         return;
