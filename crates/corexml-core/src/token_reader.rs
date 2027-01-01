@@ -869,7 +869,12 @@ impl<'a> Utf8TokenReader<'a> {
             XmlVersion::Xml11 => version == "1.1",
         };
         if !valid_version {
-            return Err(self.err(XmlProcessingFailureKind::MalformedXml));
+            let kind = if is_syntactic_xml_version_num(version) {
+                XmlProcessingFailureKind::UnsupportedXmlVersion
+            } else {
+                XmlProcessingFailureKind::MalformedXml
+            };
+            return Err(self.err(kind));
         }
 
         let mut encoding: Option<&'a str> = None;
@@ -2469,6 +2474,19 @@ fn is_valid_xml_10_version(version: &str, edition: Xml10Edition) -> bool {
             !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) && version != "1.1"
         }
     }
+}
+
+/// Returns `true` when `version` matches syntactically valid `<digits>.<digits>` XML version
+/// syntax (e.g., `"1.1"`, `"1.2"`, `"2.0"`), allowing callers to distinguish
+/// [`XmlProcessingFailureKind::UnsupportedXmlVersion`] from malformed syntax.
+fn is_syntactic_xml_version_num(version: &str) -> bool {
+    let Some((major, minor)) = version.split_once('.') else {
+        return false;
+    };
+    !major.is_empty()
+        && !minor.is_empty()
+        && major.bytes().all(|b| b.is_ascii_digit())
+        && minor.bytes().all(|b| b.is_ascii_digit())
 }
 
 const fn hex_digit(b: u8) -> Option<u32> {

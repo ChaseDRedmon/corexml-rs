@@ -29,7 +29,8 @@ pub use chars::{
 };
 pub use encoding::{
     UNSUPPORTED_ENCODING_MESSAGE, XmlDetectedEncoding, decode_xml_bytes, detect_encoding,
-    is_valid_xml_enc_name,
+    is_valid_xml_enc_name, trim_leading_bom_and_xml_declaration,
+    trim_leading_bom_and_xml_declaration_str, try_extract_xml_declaration_encoding,
 };
 #[cfg(feature = "legacy-encodings")]
 pub use encoding::{decode_text_with_encoding, decode_xml_bytes_with_legacy};
@@ -45,8 +46,9 @@ pub use reader::{
 };
 pub use retry::{MIN_BACKOFF_BYTES, XmlIncompleteWaitKind, XmlStreamingRetryState};
 pub use scalar::{
-    XsdDateTime, XsdDuration, decode_xsd_base64, encode_xsd_base64, parse_xsd_bool,
-    parse_xsd_datetime, parse_xsd_duration, parse_xsi_nil,
+    XsdDateTime, XsdDuration, decode_strict_base64, decode_xsd_base64, encode_xsd_base64,
+    has_canonical_base64_padding, parse_xsd_bool, parse_xsd_datetime, parse_xsd_duration,
+    parse_xsi_nil,
 };
 pub use schema_projection::{
     SCHEMA_PROJECTION_MAX_MEMBERS, SCHEMA_PROJECTION_MAX_NAME_LEN,
@@ -58,7 +60,7 @@ pub use token_reader::{
     Utf8TokenReader, XmlToken, normalize_eol_into, unescape_attr_into, unescape_text_into,
     unescape_text_to_string,
 };
-pub use writer::Utf8XmlWriter;
+pub use writer::{Utf8XmlWriter, write_attribute_fragment, write_namespace_decl_fragment};
 pub use xinclude::{
     DenyAllIncludeResolver, InMemoryIncludeResolver, XINCLUDE_CYCLE_MESSAGE,
     XINCLUDE_EXTERNAL_DISABLED_MESSAGE, XINCLUDE_LOCAL_ATTRIBUTES_NAMESPACE, XINCLUDE_NAMESPACE,
@@ -308,5 +310,92 @@ mod tests {
         let err2 = unescape_attr_into("partial-phi-&bogus;", XmlVersion::Xml10, &mut attr_out);
         assert!(err2.is_err());
         assert_eq!(attr_out.as_str(), "attr:");
+    }
+
+    #[test]
+    fn upstream_primitives_1497_1498_1499_roundtrip_and_negatives() {
+        // #1499: UnsupportedXmlVersion vs MalformedXml
+        let mut r_v2 = Utf8XmlReader::new(
+            br#"<?xml version="2.0"?><a/>"#,
+            Utf8XmlReaderOptions::default(),
+        )
+        .ok();
+        assert_eq!(
+            r_v2.as_mut().and_then(|r| r.read_event().err()).map(|e| e.kind),
+            Some(XmlProcessingFailureKind::UnsupportedXmlVersion)
+        );
+        let mut r_v11_in_10 = Utf8XmlReader::new(
+            br#"<?xml version="1.1"?><a/>"#,
+            Utf8XmlReaderOptions::default(),
+        )
+        .ok();
+        assert_eq!(
+            r_v11_in_10
+                .as_mut()
+                .and_then(|r| r.read_event().err())
+                .map(|e| e.kind),
+            Some(XmlProcessingFailureKind::UnsupportedXmlVersion)
+        );
+        let mut r_bad = Utf8XmlReader::new(
+            br#"<?xml version="abc"?><a/>"#,
+            Utf8XmlReaderOptions::default(),
+        )
+        .ok();
+        assert_eq!(
+            r_bad.as_mut().and_then(|r| r.read_event().err()).map(|e| e.kind),
+            Some(XmlProcessingFailureKind::MalformedXml)
+        );
+
+        // #1499: try_extract_xml_declaration_encoding & trim_leading_bom_and_xml_declaration
+        assert_eq!(
+            try_extract_xml_declaration_encoding(
+                b"\xEF\xBB\xBF<?xml version=\"1.0\" encoding=\"UTF-8\"?><a/>"
+            ),
+            Some("UTF-8")
+        );
+        assert_eq!(try_extract_xml_declaration_encoding(b"<a/>"), None);
+        assert_eq!(
+            trim_leading_bom_and_xml_declaration(
+                b"\xEF\xBB\xBF  <?xml version=\"1.0\"?> \n<Root/>"
+            ),
+            b"<Root/>"
+        );
+        assert_eq!(
+            trim_leading_bom_and_xml_declaration_str("\u{FEFF}<?xml version=\"1.0\"?><Root/>"),
+            "<Root/>"
+        );
+        assert_eq!(
+            trim_leading_bom_and_xml_declaration(b"<?xml version=\"1.0\" <unclosed/>"),
+            b"<?xml version=\"1.0\" <unclosed/>"
+        );
+
+        // #1497: Strict Base64 helpers
+        assert!(has_canonical_base64_padding("AA=="));
+        assert!(!has_canonical_base64_padding("AB=="));
+        assert!(decode_strict_base64("AA==", 16, false).is_ok());
+        assert!(decode_strict_base64(" AA== ", 16, false).is_err());
+        assert!(decode_strict_base64(" AA== ", 16, true).is_ok());
+        assert!(decode_strict_base64("AB==", 16, false).is_err());
+        assert_eq!(
+            decode_strict_base64("AAAA", 2, false).err().map(|e| e.kind),
+            Some(XmlProcessingFailureKind::MaxSizeExceeded)
+        );
+
+        // #1498: write_attribute_fragment & write_namespace_decl_fragment
+        let mut frag = ScrubbedBuf::new();
+        assert!(write_attribute_fragment(&mut frag, "k", "a&b\"<c>").is_ok());
+        assert!(write_namespace_decl_fragment(&mut frag, None, "urn:def").is_ok());
+        assert!(write_namespace_decl_fragment(&mut frag, Some("ds"), "urn:ds").is_ok());
+        assert_eq!(
+            frag.as_slice(),
+            br#" k="a&amp;b&quot;&lt;c&gt;" xmlns="urn:def" xmlns:ds="urn:ds""#
+        );
+        let len_before = frag.len();
+        assert!(write_attribute_fragment(&mut frag, "1bad", "v").is_err());
+        assert!(write_namespace_decl_fragment(&mut frag, Some("xmlns"), "urn:x").is_err());
+        assert!(write_namespace_decl_fragment(&mut frag, Some("xml"), "urn:wrong").is_err());
+        assert!(write_namespace_decl_fragment(&mut frag, Some("p"), "").is_err());
+        assert!(write_attribute_fragment(&mut frag, "ok", "bad\0nul").is_err());
+        assert_eq!(frag.len(), len_before);
     }
 }

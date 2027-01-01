@@ -397,6 +397,79 @@ pub fn decode_xsd_base64(
     Ok(ScrubbedBuf::from_vec(decoded))
 }
 
+/// Returns `true` when `input` (ignoring ASCII whitespace) has a valid Base64 length multiple
+/// of 4 and canonical zeroed trailing padding bits per RFC 4648 §3.5.
+#[must_use]
+pub fn has_canonical_base64_padding(input: &str) -> bool {
+    let mut non_ws_len = 0usize;
+    let mut last1 = b'\0';
+    let mut last2 = b'\0';
+    let mut last3 = b'\0';
+    for b in input.bytes() {
+        if !b.is_ascii_whitespace() {
+            non_ws_len = non_ws_len.saturating_add(1);
+            last3 = last2;
+            last2 = last1;
+            last1 = b;
+        }
+    }
+    if non_ws_len == 0 {
+        return true;
+    }
+    if non_ws_len < 4 || !non_ws_len.is_multiple_of(4) {
+        return false;
+    }
+    if last1 != b'=' {
+        return true;
+    }
+    if last2 == b'=' {
+        return matches!(last3, b'A' | b'Q' | b'g' | b'w');
+    }
+    matches!(
+        last2,
+        b'A' | b'E'
+            | b'I'
+            | b'M'
+            | b'Q'
+            | b'U'
+            | b'Y'
+            | b'c'
+            | b'g'
+            | b'k'
+            | b'o'
+            | b's'
+            | b'w'
+            | b'0'
+            | b'4'
+            | b'8'
+    )
+}
+
+/// Strictly decodes RFC 4648 Base64 into a zero-on-drop [`ScrubbedBuf`] enforcing canonical
+/// padding bits and `max_decoded_bytes` prior to allocation.
+///
+/// Unlike [`decode_xsd_base64`], rejects any whitespace characters inside `input` when
+/// `allow_whitespace` is `false`.
+pub fn decode_strict_base64(
+    input: &str,
+    max_decoded_bytes: usize,
+    allow_whitespace: bool,
+) -> Result<ScrubbedBuf, XmlProcessingError> {
+    if !allow_whitespace && input.bytes().any(|b| b.is_ascii_whitespace()) {
+        return Err(XmlProcessingError::with_static_message(
+            XmlProcessingFailureKind::MalformedXml,
+            "Invalid Base64 encoding.",
+        ));
+    }
+    if !has_canonical_base64_padding(input) {
+        return Err(XmlProcessingError::with_static_message(
+            XmlProcessingFailureKind::MalformedXml,
+            "Non-canonical Base64 padding.",
+        ));
+    }
+    decode_xsd_base64(input, max_decoded_bytes)
+}
+
 /// Encodes binary bytes as canonical RFC 4648 `xs:base64Binary`.
 #[must_use]
 pub fn encode_xsd_base64(bytes: &[u8]) -> String {

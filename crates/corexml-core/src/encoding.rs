@@ -460,6 +460,52 @@ fn ascii_lowercase_into<'a>(
     out.get(..bytes.len())
 }
 
+/// Extracts the `encoding="..."` pseudo-attribute value from an ASCII/UTF-8 XML declaration
+/// prefix (handling a single optional leading UTF-8 BOM) without allocating.
+///
+/// Returns `None` when no leading `<?xml ...?>` declaration or `encoding` pseudo-attribute is
+/// present.
+#[must_use]
+pub fn try_extract_xml_declaration_encoding(bytes: &[u8]) -> Option<&str> {
+    let body = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    peek_declared_encoding_ascii(body)
+}
+
+/// Strips a single leading UTF-8 BOM (`0xEF 0xBB 0xBF`) and optional leading XML declaration
+/// (`<?xml ...?>`, plus any immediately following XML whitespace) from `utf8`.
+///
+/// If no closed XML declaration is present, preserves any leading whitespace after BOM removal
+/// so downstream parsers fail closed on malformed declarations.
+#[must_use]
+pub fn trim_leading_bom_and_xml_declaration(utf8: &[u8]) -> &[u8] {
+    let after_bom = utf8.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(utf8);
+    let mut pos = 0usize;
+    while pos < after_bom.len() && after_bom.get(pos).is_some_and(|&b| is_xml_whitespace(b)) {
+        pos = pos.saturating_add(1);
+    }
+    let trimmed = after_bom.get(pos..).unwrap_or(&[]);
+    if let Some(rest) = trimmed.strip_prefix(b"<?xml")
+        && rest.first().is_some_and(|&b| is_xml_whitespace(b))
+        && let Some(end_rel) = memchr::memmem::find(rest, b"?>")
+    {
+        let mut after = rest.get(end_rel.saturating_add(2)..).unwrap_or(&[]);
+        while after.first().is_some_and(|&b| is_xml_whitespace(b)) {
+            after = after.get(1..).unwrap_or(&[]);
+        }
+        return after;
+    }
+    after_bom
+}
+
+/// String variant of [`trim_leading_bom_and_xml_declaration`] stripping a single leading UTF-8
+/// BOM (`U+FEFF`) and optional leading `<?xml ...?>` declaration.
+#[must_use]
+pub fn trim_leading_bom_and_xml_declaration_str(utf8: &str) -> &str {
+    let bytes = trim_leading_bom_and_xml_declaration(utf8.as_bytes());
+    let offset = utf8.len().saturating_sub(bytes.len());
+    utf8.get(offset..).unwrap_or("")
+}
+
 /// Peeks the `encoding="..."` attribute value from an ASCII XML declaration prefix if present.
 /// Returns `None` if no XML declaration or no `encoding` pseudo-attribute exists.
 pub(crate) fn peek_declared_encoding_ascii(bytes: &[u8]) -> Option<&str> {

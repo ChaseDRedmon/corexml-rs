@@ -120,32 +120,14 @@ impl ParsedEnvelope {
 /// Unclosed `<?xml ...` declarations are left intact so downstream XML parsers fail closed.
 #[must_use]
 pub fn strip_xml_decl(input: &[u8]) -> &[u8] {
-    let after_bom = input.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(input);
-    let trimmed_ws = trim_leading_ascii_ws(after_bom);
-    if let Some(rest) = trimmed_ws.strip_prefix(b"<?xml")
-        && rest.first().is_some_and(u8::is_ascii_whitespace)
-        && let Some(end_idx) = find_pi_end(rest)
-    {
-        let after_decl = rest.get(end_idx.saturating_add(2)..).unwrap_or(&[]);
-        return trim_leading_ascii_ws(after_decl);
-    }
-    after_bom
+    corexml_core::trim_leading_bom_and_xml_declaration(input)
 }
 
 /// String variant of [`strip_xml_decl`] stripping a leading UTF-8 BOM and optional `<?xml ...?>`
 /// declaration.
 #[must_use]
 pub fn strip_xml_decl_str(input: &str) -> &str {
-    let after_bom = input.strip_prefix('\u{FEFF}').unwrap_or(input);
-    let trimmed_ws = after_bom.trim_start_matches(|c: char| c.is_ascii_whitespace());
-    if let Some(rest) = trimmed_ws.strip_prefix("<?xml")
-        && rest.as_bytes().first().is_some_and(u8::is_ascii_whitespace)
-        && let Some(end_idx) = rest.find("?>")
-    {
-        let after_decl = rest.get(end_idx.saturating_add(2)..).unwrap_or("");
-        return after_decl.trim_start_matches(|c: char| c.is_ascii_whitespace());
-    }
-    after_bom
+    corexml_core::trim_leading_bom_and_xml_declaration_str(input)
 }
 
 fn trim_leading_ascii_ws(mut bytes: &[u8]) -> &[u8] {
@@ -157,10 +139,6 @@ fn trim_leading_ascii_ws(mut bytes: &[u8]) -> &[u8] {
         }
     }
     bytes
-}
-
-fn find_pi_end(bytes: &[u8]) -> Option<usize> {
-    bytes.windows(2).position(|w| w == b"?>")
 }
 
 fn body_starts_with_soap_fault(body_xml: &[u8]) -> bool {

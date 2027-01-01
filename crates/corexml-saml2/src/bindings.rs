@@ -49,48 +49,7 @@ pub struct Saml2HttpRedirectMessage {
 /// per RFC 4648 §3.5.
 #[must_use]
 pub fn has_canonical_base64_padding(base64: &str) -> bool {
-    let mut non_ws_len = 0usize;
-    let mut last1 = b'\0';
-    let mut last2 = b'\0';
-    let mut last3 = b'\0';
-    for b in base64.bytes() {
-        if !b.is_ascii_whitespace() {
-            non_ws_len = non_ws_len.saturating_add(1);
-            last3 = last2;
-            last2 = last1;
-            last1 = b;
-        }
-    }
-    if non_ws_len == 0 {
-        return true;
-    }
-    if non_ws_len < 4 || (non_ws_len & 3) != 0 {
-        return false;
-    }
-    if last1 != b'=' {
-        return true;
-    }
-    if last2 == b'=' {
-        return matches!(last3, b'A' | b'Q' | b'g' | b'w');
-    }
-    matches!(
-        last2,
-        b'A' | b'E'
-            | b'I'
-            | b'M'
-            | b'Q'
-            | b'U'
-            | b'Y'
-            | b'c'
-            | b'g'
-            | b'k'
-            | b'o'
-            | b's'
-            | b'w'
-            | b'0'
-            | b'4'
-            | b'8'
-    )
+    corexml_core::has_canonical_base64_padding(base64)
 }
 
 pub(crate) fn decode_strict_base64(input: &str, max_len: usize) -> Result<Vec<u8>, Saml2Error> {
@@ -100,22 +59,23 @@ pub(crate) fn decode_strict_base64(input: &str, max_len: usize) -> Result<Vec<u8
             "CXML_SAML2_LIMIT_BASE64_BYTES",
         ));
     }
-    if !has_canonical_base64_padding(input) {
+    let decoded = corexml_core::decode_strict_base64(input, max_len, true).map_err(|err| {
+        if err.kind == corexml_core::XmlProcessingFailureKind::MaxSizeExceeded {
+            Saml2Error::new(
+                Saml2FailureKind::LimitExceeded,
+                "CXML_SAML2_LIMIT_BASE64_BYTES",
+            )
+        } else {
+            Saml2Error::new(Saml2FailureKind::InvalidInput, "CXML_SAML2_INVALID_BASE64")
+        }
+    })?;
+    if decoded.is_empty() {
         return Err(Saml2Error::new(
             Saml2FailureKind::InvalidInput,
             "CXML_SAML2_INVALID_BASE64",
         ));
     }
-    let compact: String = input.chars().filter(|c| !c.is_ascii_whitespace()).collect();
-    if compact.is_empty() {
-        return Err(Saml2Error::new(
-            Saml2FailureKind::InvalidInput,
-            "CXML_SAML2_INVALID_BASE64",
-        ));
-    }
-    BASE64_STD
-        .decode(compact.as_bytes())
-        .map_err(|_| Saml2Error::new(Saml2FailureKind::InvalidInput, "CXML_SAML2_INVALID_BASE64"))
+    Ok(decoded.as_slice().to_vec())
 }
 
 /// Encodes UTF-8 SAML XML for the `HTTP-POST` binding (`SAMLRequest` / `SAMLResponse` form field).
@@ -158,14 +118,32 @@ pub fn decode_http_post_payload(
             "CXML_SAML2_EMPTY_INPUT",
         ));
     }
-    let decoded = decode_strict_base64(base64_payload, limits.max_post_base64_bytes)?;
-    if decoded.len() > limits.max_xml_bytes {
+    if base64_payload.len() > limits.max_post_base64_bytes {
         return Err(Saml2Error::new(
             Saml2FailureKind::LimitExceeded,
-            "CXML_SAML2_LIMIT_XML_BYTES",
+            "CXML_SAML2_LIMIT_BASE64_BYTES",
         ));
     }
-    Ok(to_scrubbed(&decoded))
+    let decoded =
+        corexml_core::decode_strict_base64(base64_payload, limits.max_xml_bytes, true).map_err(
+            |err| {
+                if err.kind == corexml_core::XmlProcessingFailureKind::MaxSizeExceeded {
+                    Saml2Error::new(
+                        Saml2FailureKind::LimitExceeded,
+                        "CXML_SAML2_LIMIT_XML_BYTES",
+                    )
+                } else {
+                    Saml2Error::new(Saml2FailureKind::InvalidInput, "CXML_SAML2_INVALID_BASE64")
+                }
+            },
+        )?;
+    if decoded.is_empty() {
+        return Err(Saml2Error::new(
+            Saml2FailureKind::InvalidInput,
+            "CXML_SAML2_INVALID_BASE64",
+        ));
+    }
+    Ok(decoded)
 }
 
 /// Compresses UTF-8 XML bytes using raw RFC 1951 DEFLATE (pure-Rust `miniz_oxide`).
@@ -697,10 +675,4 @@ fn hex_val(b: u8) -> Option<u8> {
         b'a'..=b'f' => Some(b - b'a' + 10),
         _ => None,
     }
-}
-
-fn to_scrubbed(bytes: &[u8]) -> ScrubbedBuf {
-    let mut out = ScrubbedBuf::with_capacity(bytes.len());
-    out.extend_from_slice(bytes);
-    out
 }

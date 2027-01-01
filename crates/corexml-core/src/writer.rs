@@ -1040,3 +1040,79 @@ impl Drop for Utf8XmlWriter {
         }
     }
 }
+
+/// Appends a single validated, XML-1.0-escaped attribute fragment (` name="value"`) directly
+/// to `out` without requiring a wrapper element.
+pub fn write_attribute_fragment(
+    out: &mut ScrubbedBuf,
+    name: &str,
+    value: &str,
+) -> Result<(), XmlProcessingError> {
+    let valid_name = split_ascii_qname(name)
+        .or_else(|| split_qname(name, crate::options::Xml10Edition::Fifth))
+        .is_some();
+    if !valid_name {
+        return Err(XmlProcessingError::new(
+            XmlProcessingFailureKind::MalformedXml,
+        ));
+    }
+    let start_len = out.len();
+    out.push(b' ');
+    out.extend_from_slice(name.as_bytes());
+    out.extend_from_slice(b"=\"");
+    if let Err(err) = write_escaped_attr_into(out, value, XmlVersion::Xml10) {
+        out.scrub_truncate(start_len);
+        return Err(err);
+    }
+    out.push(b'"');
+    Ok(())
+}
+
+/// Appends a validated namespace declaration attribute fragment (` xmlns="..."` or
+/// ` xmlns:prefix="..."`) directly to `out` without requiring a dummy wrapper element.
+pub fn write_namespace_decl_fragment(
+    out: &mut ScrubbedBuf,
+    prefix: Option<&str>,
+    uri: &str,
+) -> Result<(), XmlProcessingError> {
+    match prefix {
+        None => {
+            if uri == XML_NS_URI || uri == XMLNS_NS_URI {
+                return Err(XmlProcessingError::new(
+                    XmlProcessingFailureKind::MalformedXml,
+                ));
+            }
+            write_attribute_fragment(out, "xmlns", uri)
+        }
+        Some(p) => {
+            if (!is_ascii_ncname(p) && !is_ncname(p, crate::options::Xml10Edition::Fifth))
+                || p == "xmlns"
+            {
+                return Err(XmlProcessingError::new(
+                    XmlProcessingFailureKind::MalformedXml,
+                ));
+            }
+            if p == "xml" {
+                if uri != XML_NS_URI {
+                    return Err(XmlProcessingError::new(
+                        XmlProcessingFailureKind::MalformedXml,
+                    ));
+                }
+            } else if uri.is_empty() || uri == XML_NS_URI || uri == XMLNS_NS_URI {
+                return Err(XmlProcessingError::new(
+                    XmlProcessingFailureKind::MalformedXml,
+                ));
+            }
+            let start_len = out.len();
+            out.extend_from_slice(b" xmlns:");
+            out.extend_from_slice(p.as_bytes());
+            out.extend_from_slice(b"=\"");
+            if let Err(err) = write_escaped_attr_into(out, uri, XmlVersion::Xml10) {
+                out.scrub_truncate(start_len);
+                return Err(err);
+            }
+            out.push(b'"');
+            Ok(())
+        }
+    }
+}

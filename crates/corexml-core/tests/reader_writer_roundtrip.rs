@@ -451,10 +451,15 @@ fn xml11_nel_ls_whitespace_decl_requirement_and_char_ref_roundtrip() {
     });
     assert_eq!(cr_ls_text.as_deref(), Some("x\n\ny"));
 
+    assert_eq!(
+        collect_events("<?xml version=\"1.0\"?><r/>", xml11),
+        Err(XmlProcessingFailureKind::UnsupportedXmlVersion),
+        "expected XML 1.1 UnsupportedXmlVersion for version=\"1.0\""
+    );
+
     // XML 1.1 requires an initial XML 1.1 declaration and rejects NEL/LS inside XMLDecl.
     for rejected in [
         "<r/>",
-        "<?xml version=\"1.0\"?><r/>",
         " <?xml version=\"1.1\"?><r/>",
         "<!--c--><?xml version=\"1.1\"?><r/>",
         "<?xml\u{0085}version=\"1.1\"?><r/>",
