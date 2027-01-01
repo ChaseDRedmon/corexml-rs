@@ -270,6 +270,7 @@ async fn loopback_reqwest_xml_and_mtom_roundtrip() {
 async fn reqwest_ext_rejects_truncated_declared_content_length_response() {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
+    ensure_aws_lc_rustls_provider();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {

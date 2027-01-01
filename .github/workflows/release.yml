@@ -1,8 +1,15 @@
 name: Release (crates.io Trusted Publishing & Provenance)
 
-# Manual trigger only while the repository is private.
-# Keep dry_run = true until ready to publish 0.1.0 to crates.io.
+# Initial 0.1.0 bootstrap MUST use tools/publish-initial.sh (with a temporary
+# scoped crates.io token) because crates.io Trusted Publishing only binds to
+# crates that already exist. Once all 52 crates exist and are bound to this
+# workflow and the `crates-io` GitHub Environment, tag pushes (`v*`) publish
+# tokenlessly via OIDC Trusted Publishing.
+# Manual workflow_dispatch keeps dry_run = true by default.
 on:
+  push:
+    tags:
+      - "v*"
   workflow_dispatch:
     inputs:
       dry_run:
@@ -68,7 +75,7 @@ jobs:
           (cd artifacts/release && sha256sum *.crate > SHA256SUMS.txt)
           cat artifacts/release/SHA256SUMS.txt
       - name: Generate SLSA build provenance attestations (when live)
-        if: ${{ inputs.dry_run == false }}
+        if: ${{ github.event_name == 'push' || inputs.dry_run == false }}
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: "artifacts/release/*.crate"
@@ -83,6 +90,7 @@ jobs:
     name: Publish 52 Crates in Topological Order (Tier 0–6)
     needs: pre-release-verify
     runs-on: ubuntu-latest
+    environment: crates-io
     permissions:
       contents: read
       id-token: write
@@ -93,13 +101,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Authenticate with crates.io Trusted Publishing (OIDC)
-        if: ${{ inputs.dry_run == false }}
+        if: ${{ github.event_name == 'push' || inputs.dry_run == false }}
         id: auth
         uses: rust-lang/crates-io-auth-action@v1
       - name: Publish (or dry-run) crates in topological Tier 0–6 order
         shell: bash
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+          EVENT_NAME: ${{ github.event_name }}
           DRY_RUN: ${{ inputs.dry_run }}
           TIER_DELAY: ${{ inputs.tier_delay_seconds || '25' }}
         run: |
@@ -115,7 +124,7 @@ jobs:
             "corexml-einvoicing"
           )
 
-          if [ "$DRY_RUN" = "true" ]; then
+          if [ "$EVENT_NAME" != "push" ] && [ "$DRY_RUN" = "true" ]; then
             echo "=== DRY RUN: verifying Tier 0 cargo publish --dry-run and full 52-crate cargo package --list ==="
             for crate in ${TIERS[0]}; do
               cargo publish --dry-run -p "$crate"
@@ -144,7 +153,7 @@ jobs:
   draft-github-release:
     name: Create Draft GitHub Release (Optional)
     needs: [pre-release-verify, publish-crates-io]
-    if: ${{ inputs.dry_run == false && inputs.create_github_release == true }}
+    if: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (inputs.dry_run == false && inputs.create_github_release == true) }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
