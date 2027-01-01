@@ -288,7 +288,7 @@ checksum = "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48"
 
 [[package]]
 name = "corexml-as4"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
@@ -303,7 +303,7 @@ dependencies = [
 
 [[package]]
 name = "corexml-asic"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aws-lc-rs",
  "corexml-c14n",
@@ -318,7 +318,7 @@ dependencies = [
 
 [[package]]
 name = "corexml-axum"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "bytes",
@@ -341,7 +341,7 @@ dependencies = [
 
 [[package]]
 name = "corexml-broadcast"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "corexml-core",
  "thiserror",
@@ -349,7 +349,7 @@ dependencies = [
 
 [[package]]
 name = "corexml-buildtools"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "corexml-core",
  "corexml-trivia",
@@ -358,7 +358,7 @@ dependencies = [
 
 [[package]]
 name = "corexml-c14n"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "corexml-core",
  "corexml-dom",
@@ -368,7 +368,7 @@ dependencies = [
 
 [[package]]
 name = "corexml-catalogs"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "corexml-core",
  "corexml-dom",
@@ -378,7 +378,7 @@ dependencies = [
 
 [[package]]
 name = "corexml-codelists"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "corexml-core",
  "corexml-dom",
@@ -389,7 +389,7 @@ dependencies = [
 
 [[package]]
 name = "corexml-compression"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
@@ -402,7 +402,7 @@ dependencies = [
 
 [[package]]
 name = "corexml-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "encoding_rs",
@@ -414,7 +414,7 @@ dependencies = [
 
 [[package]]
 name = "corexml-crypto"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
@@ -431,7 +431,7 @@ dependencies = [
 
 [[package]]
 name = "corexml-crypto-legacy"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
@@ -446,7 +446,7 @@ dependencies = [
 
 [[package]]
 name = "corexml-dash"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "corexml-core",
  "corexml-linking",
@@ -455,7 +455,7 @@ dependencies = [
 
 [[package]]
 name = "corexml-derive"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -464,7 +464,7 @@ dependencies = [
 
 [[package]]
 name = "corexml-dom"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "corexml-core",
  "zeroize",
@@ -472,7 +472,7 @@ dependencies = [
 
 [[package]]
 name = "corexml-dtd-infoset"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "corexml-catalogs",
  "corexml-core",
@@ -482,7 +482,7 @@ dependencies = [
 
 [[package]]
 name = "corexml-einvoicing"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aws-lc-rs",
  "corexml-asic",
@@ -498,7 +498,7 @@ dependencies = [
 
 [[package]]
 name = "corexml-epub"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aws-lc-rs",
  "corexml-c14n",
@@ -513,7 +513,7 @@ dependencies = [
 
 [[package]]
 name = "corexml-fpml"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "corexml-catalogs",
  "corexml-core",
@@ -527,7 +527,7 @@ dependencies = [
 
 [[package]]
 name = "corexml-fuzz"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
@@ -589,7 +589,7 @@ dependencies = [
 
 [[package]]
 name = "corexml-geo-metadata"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "corexml-catalogs",
  "corexml-core",
@@ -602,7 +602,7 @@ dependencies = [
 
 [[package]]
 name = "corexml-gml"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "corexml-catalogs",
  "corexml-core",
@@ -612,7 +612,7 @@ dependencies = [
 
 [[package]]
 name = "corexml-gpx"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "corexml-core",
  "thiserror",
@@ -620,7 +620,7 @@ dependencies = [
 
 [[package]]
 name = "corexml-http"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aws-lc-rs",
  "axum",
@@ -649,7 +649,7 @@ dependencies = [
 
 [[package]]
 name = "corexml-imf"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
@@ -662,7 +662,7 @@ dependencies = [
 
 [[package]]
 name = "corexml-iso20022"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
@@ -678,7 +678,7 @@ dependencies = [
 
 [[package]]
 name = "corexml-json"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "corexml-core",
  "thiserror",
@@ -687,7 +687,7 @@ dependencies = [
 
 [[package]]
 name = "corexml-kml"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "corexml-core",
  "corexml-dom",
@@ -698,7 +698,7 @@ dependencies = [
 
 [[package]]
 name = "corexml-legaldocml"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "corexml-core",
  "corexml-dom",
@@ -708,7 +708,7 @@ dependencies = [
 
 [[package]]
 name = "corexml-linking"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "corexml-core",
  "corexml-dom",
@@ -717,7 +717,7 @@ dependencies = [
 
 [[package]]
 name = "corexml-lint"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "proc-macro2",
  "syn 2.0.119",
@@ -726,7 +726,7 @@ dependencies = [
 
 [[package]]
 name = "corexml-localization"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "corexml-core",
  "corexml-trivia",
@@ -735,7 +735,7 @@ dependencies = [
 
 [[package]]
 name = "corexml-manufacturing"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "corexml-core",
  "corexml-zip",
@@ -744,7 +744,7 @@ dependencies = [
 
 [[package]]
 name = "corexml-niem"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "corexml-catalogs",
  "corexml-core",
@@ -756,7 +756,7 @@ dependencies = [
 
 [[package]]
 name = "corexml-publishing"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "corexml-catalogs",
  "corexml-core",
@@ -770,7 +770,7 @@ dependencies = [
 
 [[package]]
 name = "corexml-relaxng"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "corexml-catalogs",
  "corexml-core",
@@ -783,7 +783,7 @@ dependencies = [
 
 [[package]]
 name = "corexml-rm"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "corexml-core",
  "corexml-dom",
@@ -792,7 +792,7 @@ dependencies = [
 
 [[package]]
 name = "corexml-s1000d"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "corexml-catalogs",
  "corexml-core",
@@ -810,7 +810,7 @@ dependencies = [
 
 [[package]]
 name = "corexml-saml2"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
@@ -827,7 +827,7 @@ dependencies = [
 
 [[package]]
 name = "corexml-schema"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "corexml-catalogs",
  "corexml-core",
@@ -839,7 +839,7 @@ dependencies = [
 
 [[package]]
 name = "corexml-schematron"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "corexml-catalogs",
  "corexml-core",
@@ -850,7 +850,7 @@ dependencies = [
 
 [[package]]
 name = "corexml-serialization"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "corexml-core",
  "corexml-derive",
@@ -862,7 +862,7 @@ dependencies = [
 
 [[package]]
 name = "corexml-soap"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aws-lc-rs",
  "axum",
@@ -891,7 +891,7 @@ dependencies = [
 
 [[package]]
 name = "corexml-svg-sanitizer"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "corexml-core",
  "corexml-dom",
@@ -900,7 +900,7 @@ dependencies = [
 
 [[package]]
 name = "corexml-taxfiling"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "corexml-core",
  "corexml-zip",
@@ -909,7 +909,7 @@ dependencies = [
 
 [[package]]
 name = "corexml-timedtext"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "corexml-core",
  "thiserror",
@@ -917,7 +917,7 @@ dependencies = [
 
 [[package]]
 name = "corexml-trivia"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "corexml-core",
  "thiserror",
@@ -925,7 +925,7 @@ dependencies = [
 
 [[package]]
 name = "corexml-wsdl"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "corexml-catalogs",
  "corexml-core",
@@ -936,7 +936,7 @@ dependencies = [
 
 [[package]]
 name = "corexml-xades"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
@@ -952,7 +952,7 @@ dependencies = [
 
 [[package]]
 name = "corexml-xbrl"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "corexml-catalogs",
  "corexml-core",
@@ -968,7 +968,7 @@ dependencies = [
 
 [[package]]
 name = "corexml-xpath"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "corexml-core",
  "corexml-dom",
@@ -978,7 +978,7 @@ dependencies = [
 
 [[package]]
 name = "corexml-xpath2"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "corexml-core",
  "corexml-dom",
@@ -991,7 +991,7 @@ dependencies = [
 
 [[package]]
 name = "corexml-zip"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "corexml-core",
  "corexml-dom",

@@ -6,7 +6,7 @@ members = [
 exclude = ["crates/corexml-fuzz/fuzz", "benchmarks", "samples"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.100.1"
 license = "MIT"
@@ -48,57 +48,57 @@ url = "2"
 uuid = { version = "1", features = ["v4"] }
 
 # Internal workspace crates
-corexml-as4 = { version = "0.1.0", path = "crates/corexml-as4" }
-corexml-asic = { version = "0.1.0", path = "crates/corexml-asic" }
-corexml-axum = { version = "0.1.0", path = "crates/corexml-axum" }
-corexml-broadcast = { version = "0.1.0", path = "crates/corexml-broadcast" }
-corexml-buildtools = { version = "0.1.0", path = "crates/corexml-buildtools" }
-corexml-c14n = { version = "0.1.0", path = "crates/corexml-c14n" }
-corexml-catalogs = { version = "0.1.0", path = "crates/corexml-catalogs" }
-corexml-codelists = { version = "0.1.0", path = "crates/corexml-codelists" }
-corexml-compression = { version = "0.1.0", path = "crates/corexml-compression" }
-corexml-core = { version = "0.1.0", path = "crates/corexml-core" }
-corexml-crypto = { version = "0.1.0", path = "crates/corexml-crypto" }
-corexml-crypto-legacy = { version = "0.1.0", path = "crates/corexml-crypto-legacy" }
-corexml-dash = { version = "0.1.0", path = "crates/corexml-dash" }
-corexml-derive = { version = "0.1.0", path = "crates/corexml-derive" }
-corexml-dom = { version = "0.1.0", path = "crates/corexml-dom" }
-corexml-dtd-infoset = { version = "0.1.0", path = "crates/corexml-dtd-infoset" }
-corexml-einvoicing = { version = "0.1.0", path = "crates/corexml-einvoicing" }
-corexml-epub = { version = "0.1.0", path = "crates/corexml-epub" }
-corexml-fpml = { version = "0.1.0", path = "crates/corexml-fpml" }
-corexml-geo-metadata = { version = "0.1.0", path = "crates/corexml-geo-metadata" }
-corexml-gml = { version = "0.1.0", path = "crates/corexml-gml" }
-corexml-gpx = { version = "0.1.0", path = "crates/corexml-gpx" }
-corexml-http = { version = "0.1.0", path = "crates/corexml-http" }
-corexml-imf = { version = "0.1.0", path = "crates/corexml-imf" }
-corexml-iso20022 = { version = "0.1.0", path = "crates/corexml-iso20022" }
-corexml-json = { version = "0.1.0", path = "crates/corexml-json" }
-corexml-kml = { version = "0.1.0", path = "crates/corexml-kml" }
-corexml-legaldocml = { version = "0.1.0", path = "crates/corexml-legaldocml" }
-corexml-linking = { version = "0.1.0", path = "crates/corexml-linking" }
-corexml-localization = { version = "0.1.0", path = "crates/corexml-localization" }
-corexml-manufacturing = { version = "0.1.0", path = "crates/corexml-manufacturing" }
-corexml-niem = { version = "0.1.0", path = "crates/corexml-niem" }
-corexml-publishing = { version = "0.1.0", path = "crates/corexml-publishing" }
-corexml-relaxng = { version = "0.1.0", path = "crates/corexml-relaxng" }
-corexml-rm = { version = "0.1.0", path = "crates/corexml-rm" }
-corexml-s1000d = { version = "0.1.0", path = "crates/corexml-s1000d" }
-corexml-saml2 = { version = "0.1.0", path = "crates/corexml-saml2" }
-corexml-schema = { version = "0.1.0", path = "crates/corexml-schema" }
-corexml-schematron = { version = "0.1.0", path = "crates/corexml-schematron" }
-corexml-serialization = { version = "0.1.0", path = "crates/corexml-serialization" }
-corexml-soap = { version = "0.1.0", path = "crates/corexml-soap" }
-corexml-svg-sanitizer = { version = "0.1.0", path = "crates/corexml-svg-sanitizer" }
-corexml-taxfiling = { version = "0.1.0", path = "crates/corexml-taxfiling" }
-corexml-timedtext = { version = "0.1.0", path = "crates/corexml-timedtext" }
-corexml-trivia = { version = "0.1.0", path = "crates/corexml-trivia" }
-corexml-wsdl = { version = "0.1.0", path = "crates/corexml-wsdl" }
-corexml-xades = { version = "0.1.0", path = "crates/corexml-xades" }
-corexml-xbrl = { version = "0.1.0", path = "crates/corexml-xbrl" }
-corexml-xpath = { version = "0.1.0", path = "crates/corexml-xpath" }
-corexml-xpath2 = { version = "0.1.0", path = "crates/corexml-xpath2" }
-corexml-zip = { version = "0.1.0", path = "crates/corexml-zip" }
+corexml-as4 = { version = "0.2.0", path = "crates/corexml-as4" }
+corexml-asic = { version = "0.2.0", path = "crates/corexml-asic" }
+corexml-axum = { version = "0.2.0", path = "crates/corexml-axum" }
+corexml-broadcast = { version = "0.2.0", path = "crates/corexml-broadcast" }
+corexml-buildtools = { version = "0.2.0", path = "crates/corexml-buildtools" }
+corexml-c14n = { version = "0.2.0", path = "crates/corexml-c14n" }
+corexml-catalogs = { version = "0.2.0", path = "crates/corexml-catalogs" }
+corexml-codelists = { version = "0.2.0", path = "crates/corexml-codelists" }
+corexml-compression = { version = "0.2.0", path = "crates/corexml-compression" }
+corexml-core = { version = "0.2.0", path = "crates/corexml-core" }
+corexml-crypto = { version = "0.2.0", path = "crates/corexml-crypto" }
+corexml-crypto-legacy = { version = "0.2.0", path = "crates/corexml-crypto-legacy" }
+corexml-dash = { version = "0.2.0", path = "crates/corexml-dash" }
+corexml-derive = { version = "0.2.0", path = "crates/corexml-derive" }
+corexml-dom = { version = "0.2.0", path = "crates/corexml-dom" }
+corexml-dtd-infoset = { version = "0.2.0", path = "crates/corexml-dtd-infoset" }
+corexml-einvoicing = { version = "0.2.0", path = "crates/corexml-einvoicing" }
+corexml-epub = { version = "0.2.0", path = "crates/corexml-epub" }
+corexml-fpml = { version = "0.2.0", path = "crates/corexml-fpml" }
+corexml-geo-metadata = { version = "0.2.0", path = "crates/corexml-geo-metadata" }
+corexml-gml = { version = "0.2.0", path = "crates/corexml-gml" }
+corexml-gpx = { version = "0.2.0", path = "crates/corexml-gpx" }
+corexml-http = { version = "0.2.0", path = "crates/corexml-http" }
+corexml-imf = { version = "0.2.0", path = "crates/corexml-imf" }
+corexml-iso20022 = { version = "0.2.0", path = "crates/corexml-iso20022" }
+corexml-json = { version = "0.2.0", path = "crates/corexml-json" }
+corexml-kml = { version = "0.2.0", path = "crates/corexml-kml" }
+corexml-legaldocml = { version = "0.2.0", path = "crates/corexml-legaldocml" }
+corexml-linking = { version = "0.2.0", path = "crates/corexml-linking" }
+corexml-localization = { version = "0.2.0", path = "crates/corexml-localization" }
+corexml-manufacturing = { version = "0.2.0", path = "crates/corexml-manufacturing" }
+corexml-niem = { version = "0.2.0", path = "crates/corexml-niem" }
+corexml-publishing = { version = "0.2.0", path = "crates/corexml-publishing" }
+corexml-relaxng = { version = "0.2.0", path = "crates/corexml-relaxng" }
+corexml-rm = { version = "0.2.0", path = "crates/corexml-rm" }
+corexml-s1000d = { version = "0.2.0", path = "crates/corexml-s1000d" }
+corexml-saml2 = { version = "0.2.0", path = "crates/corexml-saml2" }
+corexml-schema = { version = "0.2.0", path = "crates/corexml-schema" }
+corexml-schematron = { version = "0.2.0", path = "crates/corexml-schematron" }
+corexml-serialization = { version = "0.2.0", path = "crates/corexml-serialization" }
+corexml-soap = { version = "0.2.0", path = "crates/corexml-soap" }
+corexml-svg-sanitizer = { version = "0.2.0", path = "crates/corexml-svg-sanitizer" }
+corexml-taxfiling = { version = "0.2.0", path = "crates/corexml-taxfiling" }
+corexml-timedtext = { version = "0.2.0", path = "crates/corexml-timedtext" }
+corexml-trivia = { version = "0.2.0", path = "crates/corexml-trivia" }
+corexml-wsdl = { version = "0.2.0", path = "crates/corexml-wsdl" }
+corexml-xades = { version = "0.2.0", path = "crates/corexml-xades" }
+corexml-xbrl = { version = "0.2.0", path = "crates/corexml-xbrl" }
+corexml-xpath = { version = "0.2.0", path = "crates/corexml-xpath" }
+corexml-xpath2 = { version = "0.2.0", path = "crates/corexml-xpath2" }
+corexml-zip = { version = "0.2.0", path = "crates/corexml-zip" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
