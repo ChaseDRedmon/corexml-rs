@@ -674,3 +674,121 @@ fn xades_negative_security_checks_crl_ocsp_tsa_xsw() {
         XmlSecurityFailureKind::AmbiguousTarget
     );
 }
+
+#[test]
+fn parity_1521_crl_ocsp_and_tsa_verify_trust_and_signature_before_freshness_revoked_or_imprint() {
+    use corexml_xades::{parse_and_validate_timestamp_token, validate_ocsp_response_der};
+
+    let f = Fixture::new();
+    let rogue_signer =
+        AwsLcEcdsaSigner::generate(XmlSignatureAlgorithm::EcdsaP256Sha256, None).unwrap();
+    let limits = XadesLimits::default();
+    let allowed = [XmlDigestAlgorithm::Sha256, XmlDigestAlgorithm::Sha384];
+
+    // 1. Forged expired AND revoked CRL signed by rogue key must fail at signature verification,
+    //    NOT leak CXML_XADES_CRL_EXPIRED or CXML_XADES_SIGNER_CERT_REVOKED.
+    let forged_crl = create_synthetic_crl_der(
+        &f.ca_cert,
+        &rogue_signer,
+        BASE_TIME - 7200,
+        BASE_TIME - 3600, // expired!
+        &[&[0x10]],       // revokes signer!
+        BASE_TIME - 7200,
+    )
+    .unwrap();
+    let rev_trust = PinnedCertificateTrustPolicy::new(vec![f.ca_cert.clone()]);
+    let crl_err = validate_crl_der(
+        &forged_crl,
+        &f.signer_cert,
+        std::slice::from_ref(&f.ca_cert),
+        &allowed,
+        &limits,
+        Some(&rev_trust),
+        true,
+        2048,
+        BASE_TIME,
+    )
+    .unwrap_err();
+    assert_eq!(crl_err.code, "CXML_XADES_CRL_SIGNATURE_INVALID");
+
+    // 2. Forged expired AND revoked OCSP signed by rogue key must fail at signature verification,
+    //    NOT leak CXML_XADES_OCSP_EXPIRED or CXML_XADES_SIGNER_CERT_REVOKED.
+    let forged_ocsp = create_synthetic_ocsp_response_der(
+        &f.ca_cert,
+        &f.signer_cert,
+        &f.ocsp_cert,
+        &rogue_signer,
+        XmlDigestAlgorithm::Sha256,
+        OcspCertStatus::Revoked,
+        BASE_TIME - 7200,
+        BASE_TIME - 3600, // expired!
+    )
+    .unwrap();
+    let ocsp_trust = PinnedCertificateTrustPolicy::new(vec![f.ocsp_cert.clone()]);
+    let ocsp_err = validate_ocsp_response_der(
+        &forged_ocsp,
+        &f.signer_cert,
+        std::slice::from_ref(&f.ca_cert),
+        &allowed,
+        &limits,
+        Some(&ocsp_trust),
+        true,
+        2048,
+        BASE_TIME,
+    )
+    .unwrap_err();
+    assert_eq!(ocsp_err.code, "CXML_XADES_OCSP_SIGNATURE_INVALID");
+
+    // 3. Untrusted TSA token with mismatched imprint must fail at trust policy BEFORE
+    //    leaking CXML_XADES_TST_IMPRINT_MISMATCH.
+    let imprint = XmlDigestAlgorithm::Sha256.digest_bytes(b"actual-data");
+    let wrong_imprint = XmlDigestAlgorithm::Sha256.digest_bytes(b"other-data");
+    let untrusted_tst = create_synthetic_timestamp_token(
+        &imprint,
+        XmlDigestAlgorithm::Sha256,
+        f.tsa_signer.as_ref(),
+        &f.tsa_cert,
+        BASE_TIME,
+        &[0x01],
+        None,
+    )
+    .unwrap();
+    let wrong_tsa_trust = PinnedCertificateTrustPolicy::new(vec![f.signer_cert.clone()]);
+    let tst_err = parse_and_validate_timestamp_token(
+        &untrusted_tst,
+        &wrong_imprint,
+        &allowed,
+        &limits,
+        Some(&wrong_tsa_trust),
+        2048,
+        BASE_TIME,
+    )
+    .unwrap_err();
+    assert_eq!(tst_err.kind, XmlSecurityFailureKind::UntrustedSigner);
+    assert_ne!(tst_err.code, "CXML_XADES_TST_IMPRINT_MISMATCH");
+
+    // 4. Trusted TSA cert with forged signature & mismatched imprint must fail at signature
+    //    BEFORE leaking CXML_XADES_TST_IMPRINT_MISMATCH.
+    let forged_tst = create_synthetic_timestamp_token(
+        &imprint,
+        XmlDigestAlgorithm::Sha256,
+        &rogue_signer,
+        &f.tsa_cert,
+        BASE_TIME,
+        &[0x02],
+        None,
+    )
+    .unwrap();
+    let good_tsa_trust = PinnedCertificateTrustPolicy::new(vec![f.tsa_cert.clone()]);
+    let forged_tst_err = parse_and_validate_timestamp_token(
+        &forged_tst,
+        &wrong_imprint,
+        &allowed,
+        &limits,
+        Some(&good_tsa_trust),
+        2048,
+        BASE_TIME,
+    )
+    .unwrap_err();
+    assert_eq!(forged_tst_err.code, "CXML_XADES_TST_SIGNATURE_INVALID");
+}

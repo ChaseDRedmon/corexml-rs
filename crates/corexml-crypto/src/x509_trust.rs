@@ -19,7 +19,9 @@ use crate::crl::{
 };
 use crate::error::{XmlSecurityError, XmlSecurityFailureKind};
 use crate::key_info::{XmlKeyInfoMatchMode, XmlKeyInfoMatcher, sha256_hex_upper};
-use crate::keys::{CryptoBoxFuture, XmlKeyInfo, XmlPublicKey, XmlTrustPolicy};
+use crate::keys::{
+    CryptoBoxFuture, EcCurve, X509RequiredKeyUsage, XmlKeyInfo, XmlPublicKey, XmlTrustPolicy,
+};
 
 const MAX_CLOCK_SKEW_SECS: i64 = 86_400;
 const RECOGNIZED_CRITICAL_EXT_OIDS: &[&str] = &[
@@ -129,6 +131,9 @@ pub struct X509ChainTrustPolicyOptions {
     pub max_chain_depth: usize,
     /// Minimum RSA modulus size in bits across leaf and CA certificates (`>= 2048`, default: `2048`).
     pub minimum_rsa_key_size_bits: usize,
+    /// Optional explicit allowlist of permitted NIST elliptic curves for ECDSA certificates
+    /// across the validated chain (empty = all supported curves permitted).
+    pub allowed_ec_curves: Vec<EcCurve>,
     /// Permitted digest algorithms for certificate and CRL signatures (default: SHA-256/384/512).
     pub allowed_digest_algorithms: Vec<XmlDigestAlgorithm>,
     /// Maximum DER byte length accepted for any parsed certificate (`256..=65_536`, default: `16_384`).
@@ -162,6 +167,7 @@ impl Default for X509ChainTrustPolicyOptions {
             enforce_validity_window: true,
             max_chain_depth: 8,
             minimum_rsa_key_size_bits: 2048,
+            allowed_ec_curves: Vec::new(),
             allowed_digest_algorithms: vec![
                 XmlDigestAlgorithm::Sha256,
                 XmlDigestAlgorithm::Sha384,
@@ -371,6 +377,7 @@ pub struct X509ChainTrustPolicy {
     enforce_validity_window: bool,
     max_chain_depth: usize,
     minimum_rsa_key_size_bits: usize,
+    allowed_ec_curves: Vec<EcCurve>,
     allowed_digest_algorithms: Vec<XmlDigestAlgorithm>,
     max_certificate_der_bytes: usize,
     max_crl_der_bytes: usize,
@@ -400,6 +407,7 @@ impl Clone for X509ChainTrustPolicy {
             enforce_validity_window: self.enforce_validity_window,
             max_chain_depth: self.max_chain_depth,
             minimum_rsa_key_size_bits: self.minimum_rsa_key_size_bits,
+            allowed_ec_curves: self.allowed_ec_curves.clone(),
             allowed_digest_algorithms: self.allowed_digest_algorithms.clone(),
             max_certificate_der_bytes: self.max_certificate_der_bytes,
             max_crl_der_bytes: self.max_crl_der_bytes,
@@ -541,6 +549,7 @@ impl X509ChainTrustPolicy {
             enforce_validity_window: options.enforce_validity_window,
             max_chain_depth: options.max_chain_depth,
             minimum_rsa_key_size_bits: options.minimum_rsa_key_size_bits,
+            allowed_ec_curves: options.allowed_ec_curves,
             allowed_digest_algorithms: options.allowed_digest_algorithms,
             max_certificate_der_bytes: options.max_certificate_der_bytes,
             max_crl_der_bytes: options.max_crl_der_bytes,
@@ -660,6 +669,24 @@ impl X509ChainTrustPolicy {
         extra_untrusted_certs_der: &[Vec<u8>],
         evaluation_time_unix: i64,
     ) -> Result<ValidatedX509Chain, XmlSecurityError> {
+        self.validate_certificate_der_at_for_usage(
+            leaf_der,
+            extra_untrusted_certs_der,
+            evaluation_time_unix,
+            X509RequiredKeyUsage::DigitalSignature,
+        )
+    }
+
+    /// Evaluates [`Self::validate_certificate_der_at`] enforcing a specific [`X509RequiredKeyUsage`]
+    /// (such as [`X509RequiredKeyUsage::CrlSign`] for offline CRL issuers or
+    /// [`X509RequiredKeyUsage::DigitalSignature`] for XMLDSig / OCSP / TSA signers).
+    pub fn validate_certificate_der_at_for_usage(
+        &self,
+        leaf_der: &[u8],
+        extra_untrusted_certs_der: &[Vec<u8>],
+        evaluation_time_unix: i64,
+        required_usage: X509RequiredKeyUsage,
+    ) -> Result<ValidatedX509Chain, XmlSecurityError> {
         if leaf_der.is_empty() || leaf_der.len() > self.max_certificate_der_bytes {
             return Err(XmlSecurityError::new(
                 XmlSecurityFailureKind::LimitExceeded,
@@ -668,7 +695,8 @@ impl X509ChainTrustPolicy {
         }
 
         let eval_time = evaluation_time_unix;
-        let cache_key = compute_leaf_cache_key(leaf_der, extra_untrusted_certs_der);
+        let cache_key =
+            compute_leaf_cache_key(leaf_der, extra_untrusted_certs_der, required_usage);
 
         // Fast path: anchor-verified leaf chain hit in bounded LRU cache.
         // Validity windows and offline CRL revocation are ALWAYS re-evaluated against `eval_time`.
@@ -685,7 +713,7 @@ impl X509ChainTrustPolicy {
         let leaf = ParsedCertEntry::parse(leaf_der, self.max_certificate_der_bytes)?;
 
         // 1. Fast fail-closed leaf policy gates.
-        self.check_leaf_key_usage(&leaf)?;
+        self.check_leaf_key_usage_for(&leaf, required_usage)?;
         self.check_leaf_ekus(&leaf)?;
         self.check_leaf_names(&leaf)?;
 
@@ -716,6 +744,15 @@ impl X509ChainTrustPolicy {
                 return Err(XmlSecurityError::new(
                     XmlSecurityFailureKind::UnsupportedAlgorithm,
                     "CXML_TRUST_KEY_SIZE_TOO_SMALL",
+                ));
+            }
+            if !self.allowed_ec_curves.is_empty()
+                && let XmlPublicKey::Ecdsa { curve, .. } = elem.public_key
+                && !self.allowed_ec_curves.contains(&curve)
+            {
+                return Err(XmlSecurityError::new(
+                    XmlSecurityFailureKind::UnsupportedAlgorithm,
+                    "CXML_TRUST_ALGORITHM_UNSUPPORTED",
                 ));
             }
             if idx >= 1 {
@@ -886,10 +923,19 @@ impl X509ChainTrustPolicy {
         self.roots.iter().any(|r| ct_eq(&r.der, &cert.der))
     }
 
-    fn check_leaf_key_usage(&self, leaf: &ParsedCertEntry) -> Result<(), XmlSecurityError> {
+    fn check_leaf_key_usage_for(
+        &self,
+        leaf: &ParsedCertEntry,
+        required_usage: X509RequiredKeyUsage,
+    ) -> Result<(), XmlSecurityError> {
+        let required_bit = match required_usage {
+            X509RequiredKeyUsage::DigitalSignature => 0usize,
+            X509RequiredKeyUsage::CrlSign => 6usize,
+            X509RequiredKeyUsage::Any => return Ok(()),
+        };
         match leaf.key_usage {
             Some((ref bytes, unused)) => {
-                if !bit_is_set(bytes, unused, 0) {
+                if !bit_is_set(bytes, unused, required_bit) {
                     return Err(XmlSecurityError::new(
                         XmlSecurityFailureKind::UntrustedSigner,
                         "CXML_TRUST_KEY_USAGE_INVALID",
@@ -1117,16 +1163,23 @@ impl X509ChainTrustPolicy {
     }
 }
 
-fn compute_leaf_cache_key(leaf_der: &[u8], extra_untrusted_certs_der: &[Vec<u8>]) -> String {
-    if extra_untrusted_certs_der.is_empty() {
-        return sha256_hex_upper(leaf_der);
-    }
+fn compute_leaf_cache_key(
+    leaf_der: &[u8],
+    extra_untrusted_certs_der: &[Vec<u8>],
+    required_usage: X509RequiredKeyUsage,
+) -> String {
+    let usage_tag: u8 = match required_usage {
+        X509RequiredKeyUsage::DigitalSignature => 0,
+        X509RequiredKeyUsage::CrlSign => 1,
+        X509RequiredKeyUsage::Any => 2,
+    };
     let mut material = Vec::with_capacity(
         leaf_der
             .len()
-            .saturating_add(8)
+            .saturating_add(9)
             .saturating_add(extra_untrusted_certs_der.len().saturating_mul(64)),
     );
+    material.push(usage_tag);
     material.extend_from_slice(&(leaf_der.len() as u64).to_be_bytes());
     material.extend_from_slice(leaf_der);
     for extra in extra_untrusted_certs_der {
@@ -1165,6 +1218,15 @@ impl XmlTrustPolicy for X509ChainTrustPolicy {
         &self,
         key_info: &XmlKeyInfo,
     ) -> Result<Vec<XmlPublicKey>, XmlSecurityError> {
+        self.resolve_verification_keys_for_usage(key_info, X509RequiredKeyUsage::DigitalSignature)
+    }
+
+    fn resolve_verification_keys_for_usage(
+        &self,
+        key_info: &XmlKeyInfo,
+        required_usage: X509RequiredKeyUsage,
+    ) -> Result<Vec<XmlPublicKey>, XmlSecurityError> {
+        let eval_time = self.effective_eval_time_unix();
         if let Some(leaf_der) = key_info.x509_certificates_der.first() {
             let extra = key_info.x509_certificates_der.get(1..).unwrap_or(&[]);
             if !XmlKeyInfoMatcher::matches_key_info_against_cert_der(
@@ -1177,7 +1239,12 @@ impl XmlTrustPolicy for X509ChainTrustPolicy {
                     "CXML_KEYINFO_CONFLICTING_KEYS",
                 ));
             }
-            let validated = self.validate_certificate_der(leaf_der, extra)?;
+            let validated = self.validate_certificate_der_at_for_usage(
+                leaf_der,
+                extra,
+                eval_time,
+                required_usage,
+            )?;
             return Ok(vec![validated.leaf_public_key]);
         }
 
@@ -1199,7 +1266,12 @@ impl XmlTrustPolicy for X509ChainTrustPolicy {
                 {
                     continue;
                 }
-                match self.validate_certificate_der(&known.der, &[]) {
+                match self.validate_certificate_der_at_for_usage(
+                    &known.der,
+                    &[],
+                    eval_time,
+                    required_usage,
+                ) {
                     Ok(validated) => keys.push(validated.leaf_public_key),
                     Err(e) => last_err = Some(e),
                 }

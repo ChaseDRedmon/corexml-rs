@@ -440,6 +440,48 @@ impl WsSecuritySoapProtector {
             let mut state = Self::validate_core(utf8_xml, req, None)?;
             let skew = req.profile.max_clock_skew_seconds;
 
+            // Validate embedded XUA SAML 2.0 assertion BEFORE recording any SOAP MessageID
+            // replay key, so an invalid/untrusted XUA assertion cannot burn the SOAP replay slot.
+            let pending_xua = if let (Some(xua_trust), Some(xua_opts)) =
+                (req.xua_trust_policy, req.xua_options)
+            {
+                let Some(ref saml_bytes) = state.embedded_saml_xml else {
+                    return Err(SoapSecurityError::new(
+                        SoapSecurityFailureKind::SecurityViolation,
+                        "CXML_WSSEC_MISSING_XUA_ASSERTION",
+                    ));
+                };
+                let xua_started = Instant::now();
+                let proof = merge_xua_proof(req.xua_proof, &state.envelope);
+                let validated_res = XuaSamlAssertionValidator::validate_without_replay(
+                    saml_bytes.as_slice(),
+                    xua_trust,
+                    &proof,
+                    xua_opts,
+                );
+                match validated_res {
+                    Ok((xua, xua_replay_expiry)) => {
+                        Some((xua, xua_replay_expiry, xua_opts, xua_started))
+                    }
+                    Err(err) => {
+                        let audit_res: Result<ValidatedXuaAssertion, SoapSecurityError> =
+                            Err(err.clone());
+                        XuaSamlAssertionValidator::emit_audit_outcome(
+                            req.audit_sink,
+                            xua_opts.evaluation_time_unix,
+                            xua_started,
+                            &audit_res,
+                        );
+                        return Err(err);
+                    }
+                }
+            } else {
+                None
+            };
+
+            // Both outer SOAP and embedded XUA cryptographic/structural/PoP checks succeeded.
+            // Commit SOAP MessageID replay key first so a replayed SOAP envelope never burns
+            // a fresh XUA assertion ID.
             if let Some(ref mid) = state.envelope.context.message_id {
                 let replay_expiry = if state.envelope.context.expires_unix > 0 {
                     state.envelope.context.expires_unix.saturating_add(skew)
@@ -462,34 +504,54 @@ impl WsSecuritySoapProtector {
                 }
             }
 
-            if let (Some(xua_trust), Some(xua_opts)) = (req.xua_trust_policy, req.xua_options) {
-                let Some(ref saml_bytes) = state.embedded_saml_xml else {
-                    return Err(SoapSecurityError::new(
-                        SoapSecurityFailureKind::SecurityViolation,
-                        "CXML_WSSEC_MISSING_XUA_ASSERTION",
-                    ));
-                };
-                let proof = merge_xua_proof(req.xua_proof, &state.envelope);
-                let xua = if async_replay_cache.is_some() {
-                    XuaSamlAssertionValidator::validate_async(
-                        saml_bytes.as_slice(),
-                        xua_trust,
-                        &proof,
-                        async_replay_cache,
+            if let Some((xua, xua_replay_expiry, xua_opts, xua_started)) = pending_xua {
+                let xua_replay_res: Result<(), SoapSecurityError> =
+                    if let Some(cache) = async_replay_cache {
+                        let key = compute_replay_key_sha256("xua", &[&xua.assertion.id]);
+                        match cache
+                            .check_and_record_async(
+                                key,
+                                xua_replay_expiry,
+                                xua_opts.evaluation_time_unix,
+                            )
+                            .await
+                        {
+                            Ok(XmlReplayCheckOutcome::Replayed) => Err(SoapSecurityError::new(
+                                SoapSecurityFailureKind::ReplayDetected,
+                                "CXML_XUA_REPLAY_DETECTED",
+                            )),
+                            Ok(XmlReplayCheckOutcome::Accepted) => Ok(()),
+                            Err(e) => Err(e.into()),
+                        }
+                    } else if let Some(sync_cache) = req.replay_cache {
+                        sync_cache.check_and_record(
+                            &xua.assertion.id,
+                            xua_replay_expiry,
+                            xua_opts.evaluation_time_unix,
+                        )
+                    } else {
+                        Ok(())
+                    };
+
+                if let Err(err) = xua_replay_res {
+                    let audit_res: Result<ValidatedXuaAssertion, SoapSecurityError> =
+                        Err(err.clone());
+                    XuaSamlAssertionValidator::emit_audit_outcome(
                         req.audit_sink,
-                        xua_opts,
-                    )
-                    .await?
-                } else {
-                    XuaSamlAssertionValidator::validate(
-                        saml_bytes.as_slice(),
-                        xua_trust,
-                        &proof,
-                        req.replay_cache,
-                        req.audit_sink,
-                        xua_opts,
-                    )?
-                };
+                        xua_opts.evaluation_time_unix,
+                        xua_started,
+                        &audit_res,
+                    );
+                    return Err(err);
+                }
+
+                let audit_res: Result<ValidatedXuaAssertion, SoapSecurityError> = Ok(xua.clone());
+                XuaSamlAssertionValidator::emit_audit_outcome(
+                    req.audit_sink,
+                    xua_opts.evaluation_time_unix,
+                    xua_started,
+                    &audit_res,
+                );
                 state.envelope.context.verified_xua_assertion_id = Some(xua.assertion.id.clone());
                 state.envelope.validated_xua = Some(xua);
             }
@@ -582,7 +644,43 @@ impl WsSecuritySoapProtector {
         let mut state = Self::validate_core(utf8_xml, req, cid_expectation)?;
         let skew = req.profile.max_clock_skew_seconds;
 
-        // Replay protection over verified MessageID.
+        // Validate embedded XUA SAML 2.0 assertion BEFORE recording SOAP MessageID replay key.
+        let pending_xua =
+            if let (Some(xua_trust), Some(xua_opts)) = (req.xua_trust_policy, req.xua_options) {
+                let Some(ref saml_bytes) = state.embedded_saml_xml else {
+                    return Err(SoapSecurityError::new(
+                        SoapSecurityFailureKind::SecurityViolation,
+                        "CXML_WSSEC_MISSING_XUA_ASSERTION",
+                    ));
+                };
+                let xua_started = Instant::now();
+                let proof = merge_xua_proof(req.xua_proof, &state.envelope);
+                match XuaSamlAssertionValidator::validate_without_replay(
+                    saml_bytes.as_slice(),
+                    xua_trust,
+                    &proof,
+                    xua_opts,
+                ) {
+                    Ok((xua, xua_replay_expiry)) => {
+                        Some((xua, xua_replay_expiry, xua_opts, xua_started))
+                    }
+                    Err(err) => {
+                        let audit_res: Result<ValidatedXuaAssertion, SoapSecurityError> =
+                            Err(err.clone());
+                        XuaSamlAssertionValidator::emit_audit_outcome(
+                            req.audit_sink,
+                            xua_opts.evaluation_time_unix,
+                            xua_started,
+                            &audit_res,
+                        );
+                        return Err(err);
+                    }
+                }
+            } else {
+                None
+            };
+
+        // Replay protection over verified MessageID (only after both SOAP + XUA pass).
         if let Some(cache) = req.replay_cache
             && let Some(ref mid) = state.envelope.context.message_id
         {
@@ -594,23 +692,31 @@ impl WsSecuritySoapProtector {
             cache.check_and_record(mid, replay_expiry, req.now_unix)?;
         }
 
-        // Embedded XUA SAML 2.0 assertion validation when configured (or required in XUA-only mode).
-        if let (Some(xua_trust), Some(xua_opts)) = (req.xua_trust_policy, req.xua_options) {
-            let Some(ref saml_bytes) = state.embedded_saml_xml else {
-                return Err(SoapSecurityError::new(
-                    SoapSecurityFailureKind::SecurityViolation,
-                    "CXML_WSSEC_MISSING_XUA_ASSERTION",
-                ));
-            };
-            let proof = merge_xua_proof(req.xua_proof, &state.envelope);
-            let xua = XuaSamlAssertionValidator::validate(
-                saml_bytes.as_slice(),
-                xua_trust,
-                &proof,
-                req.replay_cache,
+        // Commit XUA Assertion/@ID replay key only after SOAP MessageID replay check succeeds.
+        if let Some((xua, xua_replay_expiry, xua_opts, xua_started)) = pending_xua {
+            if let Some(cache) = req.replay_cache
+                && let Err(err) = cache.check_and_record(
+                    &xua.assertion.id,
+                    xua_replay_expiry,
+                    xua_opts.evaluation_time_unix,
+                )
+            {
+                let audit_res: Result<ValidatedXuaAssertion, SoapSecurityError> = Err(err.clone());
+                XuaSamlAssertionValidator::emit_audit_outcome(
+                    req.audit_sink,
+                    xua_opts.evaluation_time_unix,
+                    xua_started,
+                    &audit_res,
+                );
+                return Err(err);
+            }
+            let audit_res: Result<ValidatedXuaAssertion, SoapSecurityError> = Ok(xua.clone());
+            XuaSamlAssertionValidator::emit_audit_outcome(
                 req.audit_sink,
-                xua_opts,
-            )?;
+                xua_opts.evaluation_time_unix,
+                xua_started,
+                &audit_res,
+            );
             state.envelope.context.verified_xua_assertion_id = Some(xua.assertion.id.clone());
             state.envelope.validated_xua = Some(xua);
         }

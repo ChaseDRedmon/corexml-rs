@@ -290,11 +290,27 @@ fn writer_write_raw_xml_validates_position_and_chars() {
         w.write_raw_xml("<a/>").err().map(|e| e.kind),
         Some(XmlProcessingFailureKind::MalformedXml)
     );
+    // Fault latch prevents post-error writes until scrub_reset() is called.
+    assert!(w.is_faulted());
+    assert_eq!(
+        w.write_start_element("Root").err().map(|e| e.kind),
+        Some(XmlProcessingFailureKind::MalformedXml)
+    );
+    w.scrub_reset();
+    assert!(!w.is_faulted());
+
     assert!(w.write_start_element("Root").is_ok());
     assert_eq!(
         w.write_raw_xml("<bad\0/>").err().map(|e| e.kind),
         Some(XmlProcessingFailureKind::IllegalCharacter)
     );
+    assert!(w.is_faulted());
+    // Must stay latched until scrub_reset() clears and scrubs the buffer.
+    assert!(w.write_raw_xml(r#"<Child k="1">ok</Child>"#).is_err());
+
+    w.scrub_reset();
+    assert!(!w.is_faulted());
+    assert!(w.write_start_element("Root").is_ok());
     assert!(w.write_raw_xml(r#"<Child k="1">ok</Child>"#).is_ok());
     assert!(w.write_end_element().is_ok());
     let out = w.finish();
@@ -304,6 +320,24 @@ fn writer_write_raw_xml_validates_position_and_chars() {
         std::str::from_utf8(out.as_slice()),
         Ok(r#"<Root><Child k="1">ok</Child></Root>"#)
     );
+}
+
+#[test]
+fn writer_latches_fault_and_scrubs_on_error_until_reset() {
+    let mut w = Utf8XmlWriter::new(Utf8XmlWriterOptions {
+        max_depth: 1,
+        zero_buffers_on_drop: true,
+        ..Utf8XmlWriterOptions::default()
+    });
+    assert!(w.write_start_element("Root").is_ok());
+    assert!(w.write_text("SECRET_PHI_DATA").is_ok());
+    assert_eq!(
+        w.write_start_element("TooDeep").err().map(|e| e.kind),
+        Some(XmlProcessingFailureKind::MaxDepthExceeded)
+    );
+    assert!(w.is_faulted());
+    assert_eq!(w.written_len(), 0);
+    assert!(w.finish().is_err());
 }
 
 #[test]

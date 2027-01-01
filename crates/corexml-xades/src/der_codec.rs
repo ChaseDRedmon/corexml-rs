@@ -3,7 +3,7 @@
 
 use corexml_crypto::{
     XmlDigestAlgorithm, XmlDigestSigner, XmlPublicKey, XmlSecurityError, XmlSecurityFailureKind,
-    XmlSignatureAlgorithm, XmlSigningInput, ecdsa_der_to_raw_rs,
+    XmlSignatureAlgorithm,
 };
 use der::asn1::{
     BitStringRef, GeneralizedTime, ObjectIdentifier, OctetStringRef, UintRef, UtcTime,
@@ -443,6 +443,7 @@ pub(crate) fn cert_subject_der(cert: &Certificate) -> Result<Vec<u8>, XmlSecurit
         .map_err(|_| bad_der("CXML_XADES_INVALID_CERT"))
 }
 
+#[allow(dead_code)]
 pub(crate) fn verify_cms_or_x509_sig(
     tbs_bytes: &[u8],
     sig_bytes: &[u8],
@@ -452,18 +453,14 @@ pub(crate) fn verify_cms_or_x509_sig(
 ) -> Result<(), XmlSecurityError> {
     let spki = cert_spki_der(cert)?;
     let pub_key = XmlPublicKey::from_spki_der(&spki)?;
-    match (&pub_key, sig_alg) {
-        (
-            XmlPublicKey::Ecdsa { curve, .. },
-            XmlSignatureAlgorithm::EcdsaP256Sha256
-            | XmlSignatureAlgorithm::EcdsaP384Sha384
-            | XmlSignatureAlgorithm::EcdsaP521Sha512,
-        ) => {
-            let raw_rs = ecdsa_der_to_raw_rs(sig_bytes, curve.coord_len())?;
-            pub_key.verify_signature(sig_alg, min_rsa_bits, tbs_bytes, &raw_rs)
-        }
-        _ => pub_key.verify_signature(sig_alg, min_rsa_bits, tbs_bytes, sig_bytes),
-    }
+    corexml_crypto::verify_raw_signature_with_key(
+        &pub_key,
+        sig_alg,
+        min_rsa_bits,
+        tbs_bytes,
+        sig_bytes,
+        true,
+    )
 }
 
 pub(crate) fn sign_cms_der(
@@ -471,22 +468,12 @@ pub(crate) fn sign_cms_der(
     signer: &dyn XmlDigestSigner,
 ) -> Result<(XmlSignatureAlgorithm, Vec<u8>), XmlSecurityError> {
     let sig_alg = signer.algorithm();
-    let dig_alg = digest_for_signature(sig_alg)?;
-    let dig = dig_alg.digest_bytes(tbs_bytes);
-    let raw_sig = signer.sign_signed_info(XmlSigningInput {
-        algorithm: sig_alg,
-        canonical_signed_info: tbs_bytes,
-        digest: dig.as_ref(),
-    })?;
-    let cms_sig = match sig_alg {
-        XmlSignatureAlgorithm::EcdsaP256Sha256
-        | XmlSignatureAlgorithm::EcdsaP384Sha384
-        | XmlSignatureAlgorithm::EcdsaP521Sha512 => ecdsa_raw_rs_to_der(&raw_sig)?,
-        _ => raw_sig,
-    };
+    let _ = digest_for_signature(sig_alg)?;
+    let cms_sig = corexml_crypto::sign_raw_bytes(signer, tbs_bytes, true)?;
     Ok((sig_alg, cms_sig))
 }
 
+#[allow(dead_code)]
 pub(crate) fn ecdsa_raw_rs_to_der(raw_rs: &[u8]) -> Result<Vec<u8>, XmlSecurityError> {
     if raw_rs.is_empty() || !raw_rs.len().is_multiple_of(2) {
         return Err(XmlSecurityError::new(

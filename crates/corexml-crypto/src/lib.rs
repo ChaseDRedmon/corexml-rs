@@ -57,8 +57,9 @@ pub use error::{XmlSecurityError, XmlSecurityFailureKind};
 pub use key_info::{XmlKeyInfoMatchMode, XmlKeyInfoMatcher, XmlParsedKeyInfo};
 pub use keys::{
     AsyncXmlDigestSigner, AwsLcEcdsaSigner, AwsLcRsaSigner, CryptoBoxFuture, EcCurve,
-    PinnedCertificateTrustPolicy, StaticPublicKeyTrustPolicy, XmlDigestSigner, XmlKeyInfo,
-    XmlPublicKey, XmlSigningInput, XmlTrustPolicy, XmlX509IssuerSerial,
+    PinnedCertificateTrustPolicy, StaticPublicKeyTrustPolicy, X509RequiredKeyUsage,
+    XmlDigestSigner, XmlKeyInfo, XmlPublicKey, XmlSigningInput, XmlTrustPolicy,
+    XmlX509IssuerSerial, sign_raw_bytes, verify_raw_signature_with_key,
 };
 pub use lau::{XmlHmacAlgorithm, XmlHmacLauAuthenticator};
 pub use lifecycle::{

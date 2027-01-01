@@ -260,7 +260,7 @@ impl SpillDecryptReader {
             ));
         }
 
-        let mut ct = vec![0u8; ct_len];
+        let mut ct = Zeroizing::new(vec![0u8; ct_len]);
         self.file.read_exact(&mut ct)?;
 
         let key = make_aead_key(&self.key_bytes)
@@ -269,7 +269,6 @@ impl SpillDecryptReader {
         let plain_len = match key.open_in_place(nonce, Aad::from(&header), &mut ct) {
             Ok(plain) => plain.len(),
             Err(_) => {
-                ct.zeroize();
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "AS4 spill auth tag failed",
@@ -279,7 +278,6 @@ impl SpillDecryptReader {
 
         self.plain_buf.zeroize();
         self.plain_buf = ct.get(..plain_len).unwrap_or(&[]).to_vec();
-        ct.zeroize();
         self.plain_pos = 0;
         self.expected_chunk = self.expected_chunk.saturating_add(1);
         if is_final {

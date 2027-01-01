@@ -240,6 +240,8 @@ pub(crate) fn current_unix_secs() -> i64 {
 
 pub(crate) fn emit_audit(sink: Option<&dyn SoapSecurityAuditSink>, event: SoapSecurityAuditEvent) {
     if let Some(s) = sink {
-        s.record(&event);
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            s.record(&event);
+        }));
     }
 }

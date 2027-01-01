@@ -13,6 +13,7 @@ use corexml_crypto::{
 use flate2::Compression;
 use flate2::read::DeflateDecoder;
 use flate2::write::DeflateEncoder;
+use zeroize::Zeroizing;
 
 use crate::error::{Saml2Error, Saml2FailureKind};
 use crate::limits::Saml2Limits;
@@ -222,7 +223,7 @@ pub fn deflate_decompress(
         .len()
         .saturating_mul(limits.max_compression_ratio);
     let mut dec = DeflateDecoder::new(compressed);
-    let mut chunk = [0u8; INFLATE_CHUNK_BYTES];
+    let mut chunk = Zeroizing::new([0u8; INFLATE_CHUNK_BYTES]);
     let mut out = ScrubbedBuf::with_capacity(
         compressed
             .len()
@@ -232,7 +233,7 @@ pub fn deflate_decompress(
     let mut total = 0usize;
 
     loop {
-        let n = dec.read(&mut chunk).map_err(|_| {
+        let n = dec.read(&mut chunk[..]).map_err(|_| {
             Saml2Error::new(Saml2FailureKind::InvalidInput, "CXML_SAML2_INVALID_DEFLATE")
         })?;
         if n == 0 {

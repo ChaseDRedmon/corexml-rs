@@ -219,7 +219,9 @@ impl XmlSecurityTelemetry {
                 elapsed_micros,
                 timestamp_unix: timestamp_unix.unwrap_or_else(Self::current_unix_secs),
             };
-            s.record(&event);
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                s.record(&event);
+            }));
         }
     }
 
@@ -276,7 +278,9 @@ impl XmlSecurityTelemetry {
                 elapsed_micros,
                 timestamp_unix: timestamp_unix.unwrap_or_else(Self::current_unix_secs),
             };
-            s.record(&event);
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                s.record(&event);
+            }));
         }
     }
 }

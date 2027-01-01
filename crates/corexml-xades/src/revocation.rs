@@ -2,8 +2,8 @@
 //! OCSP responses (zero network calls).
 
 use corexml_crypto::{
-    X509OfflineCrlValidator, XmlDigestAlgorithm, XmlDigestSigner, XmlKeyInfo, XmlSecurityError,
-    XmlSecurityFailureKind, XmlTrustPolicy,
+    X509OfflineCrlValidator, X509RequiredKeyUsage, XmlDigestAlgorithm, XmlDigestSigner, XmlKeyInfo,
+    XmlSecurityError, XmlSecurityFailureKind, XmlTrustPolicy, verify_raw_signature_with_key,
 };
 
 use crate::constants::{BASIC_OCSP_RESPONSE_OID, OCSP_SIGNING_EKU_OID, digest_for_signature};
@@ -16,7 +16,6 @@ use crate::der_codec::{
     der_ctx_constructed, der_enum, der_generalized_time_unix, der_int_u64, der_int_unsigned_be,
     der_octets, der_oid_str, der_seq, der_tlv, load_cert_bounded, parse_digest_alg_id,
     parse_sig_alg_id, read_seq_children, read_single_tlv, serial_bytes_eq, sign_cms_der,
-    verify_cms_or_x509_sig,
 };
 use crate::models::XadesLimits;
 
@@ -145,6 +144,51 @@ pub fn validate_crl_der_detailed(
         ));
     }
 
+    // Evaluate trust policy (`cRLSign` KeyUsage) and verify CRL cryptographic signature
+    // BEFORE checking freshness timestamps or revoked status, eliminating pre-auth oracles.
+    let mut signature_verified = false;
+    if let Some(trust) = rev_trust_policy {
+        // Filter embedded issuer certificates: if any matches the CRL issuer subject and carries
+        // a KeyUsage extension lacking `cRLSign`, reject fail-closed.
+        let mut eligible_issuers = Vec::with_capacity(issuer_certs_der.len());
+        for ic_der in issuer_certs_der {
+            if let Ok(ic) = load_cert_bounded(ic_der, limits.max_certificate_der_bytes)
+                && let Ok(sub_der) = cert_subject_der(&ic)
+                && ct_eq(&sub_der, parsed.issuer_der)
+                && !X509OfflineCrlValidator::issuer_can_sign_crl(ic_der, false)?
+            {
+                return Err(XmlSecurityError::new(
+                    XmlSecurityFailureKind::UntrustedSigner,
+                    "CXML_XADES_CRL_SIGNATURE_INVALID",
+                ));
+            }
+            eligible_issuers.push(ic_der.clone());
+        }
+        let ki = XmlKeyInfo::from_certificates(eligible_issuers);
+        let candidates =
+            trust.resolve_verification_keys_for_usage(&ki, X509RequiredKeyUsage::CrlSign)?;
+        let mut ok = false;
+        for (attempt, key) in candidates.iter().enumerate() {
+            if attempt >= limits.max_candidate_verification_attempts {
+                return Err(XmlSecurityError::new(
+                    XmlSecurityFailureKind::LimitExceeded,
+                    "CXML_XADES_CANDIDATE_KEY_LIMIT",
+                ));
+            }
+            if X509OfflineCrlValidator::verify_crl_signature(&parsed, key, min_rsa_bits).is_ok() {
+                ok = true;
+                break;
+            }
+        }
+        if !ok {
+            return Err(XmlSecurityError::new(
+                XmlSecurityFailureKind::AuthenticationFailed,
+                "CXML_XADES_CRL_SIGNATURE_INVALID",
+            ));
+        }
+        signature_verified = true;
+    }
+
     if let Some(nu) = parsed.next_update_unix
         && nu < parsed.this_update_unix
     {
@@ -171,42 +215,6 @@ pub fn validate_crl_der_detailed(
             XmlSecurityFailureKind::UntrustedSigner,
             "CXML_XADES_SIGNER_CERT_REVOKED",
         ));
-    }
-
-    let mut signature_verified = false;
-    if let Some(trust) = rev_trust_policy {
-        // Filter embedded issuer certificates: if any matches the CRL issuer subject and carries
-        // a KeyUsage extension lacking `cRLSign`, reject fail-closed.
-        let mut eligible_issuers = Vec::with_capacity(issuer_certs_der.len());
-        for ic_der in issuer_certs_der {
-            if let Ok(ic) = load_cert_bounded(ic_der, limits.max_certificate_der_bytes)
-                && let Ok(sub_der) = cert_subject_der(&ic)
-                && ct_eq(&sub_der, parsed.issuer_der)
-                && !X509OfflineCrlValidator::issuer_can_sign_crl(ic_der, false)?
-            {
-                return Err(XmlSecurityError::new(
-                    XmlSecurityFailureKind::UntrustedSigner,
-                    "CXML_XADES_CRL_SIGNATURE_INVALID",
-                ));
-            }
-            eligible_issuers.push(ic_der.clone());
-        }
-        let ki = XmlKeyInfo::from_certificates(eligible_issuers);
-        let candidates = trust.resolve_verification_keys(&ki)?;
-        let mut ok = false;
-        for key in &candidates {
-            if X509OfflineCrlValidator::verify_crl_signature(&parsed, key, min_rsa_bits).is_ok() {
-                ok = true;
-                break;
-            }
-        }
-        if !ok {
-            return Err(XmlSecurityError::new(
-                XmlSecurityFailureKind::AuthenticationFailed,
-                "CXML_XADES_CRL_SIGNATURE_INVALID",
-            ));
-        }
-        signature_verified = true;
     }
 
     Ok(DetailedCrlValidationOutcome {
@@ -346,6 +354,112 @@ pub fn validate_ocsp_response_der_detailed(
     }
     let sig_bytes = decode_bit_string_aligned(sig_bits_tlv)?;
 
+    // Extract optional embedded responder certificate and evaluate trust policy + verify
+    // BasicOCSPResponse cryptographic signature BEFORE checking producedAt, SingleResponse
+    // freshness, or revoked/unknown status.
+    let mut embedded_responder_der: Option<Vec<u8>> = None;
+    if let Some(&certs_ctx) = basic_ch.get(3)
+        && certs_ctx.tag == TAG_CTX0_CONSTRUCTED
+    {
+        let seq = read_single_tlv(certs_ctx.value, TAG_SEQUENCE)?;
+        if let Some(&c_tlv) = read_seq_children(seq.value)?.first() {
+            embedded_responder_der = Some(c_tlv.raw.to_vec());
+        }
+    }
+
+    let mut signature_verified = false;
+    if let Some(trust) = rev_trust_policy {
+        let mut verified = false;
+        if let Some(ref resp_der) = embedded_responder_der {
+            let resp_cert = load_cert_bounded(resp_der, limits.max_certificate_der_bytes)?;
+            let ki = XmlKeyInfo::from_certificates(vec![resp_der.clone()]);
+            let trusted = trust
+                .resolve_verification_keys_for_usage(&ki, X509RequiredKeyUsage::DigitalSignature)?;
+            if trusted.is_empty() {
+                return Err(XmlSecurityError::new(
+                    XmlSecurityFailureKind::UntrustedSigner,
+                    "CXML_XADES_OCSP_SIGNATURE_INVALID",
+                ));
+            }
+            for (attempt, key) in trusted.iter().enumerate() {
+                if attempt >= limits.max_candidate_verification_attempts {
+                    return Err(XmlSecurityError::new(
+                        XmlSecurityFailureKind::LimitExceeded,
+                        "CXML_XADES_CANDIDATE_KEY_LIMIT",
+                    ));
+                }
+                if verify_raw_signature_with_key(
+                    key,
+                    sig_alg,
+                    min_rsa_bits,
+                    tbs_tlv.raw,
+                    sig_bytes,
+                    true,
+                )
+                .is_ok()
+                {
+                    verified = true;
+                    break;
+                }
+            }
+            if !verified {
+                return Err(XmlSecurityError::new(
+                    XmlSecurityFailureKind::AuthenticationFailed,
+                    "CXML_XADES_OCSP_SIGNATURE_INVALID",
+                ));
+            }
+            let is_ca_self = issuer_certs_der
+                .iter()
+                .any(|ic| ct_eq(ic.as_slice(), resp_der.as_slice()));
+            if !is_ca_self && !cert_has_eku(&resp_cert, OCSP_SIGNING_EKU_OID, false) {
+                return Err(XmlSecurityError::new(
+                    XmlSecurityFailureKind::UntrustedSigner,
+                    "CXML_XADES_OCSP_MISSING_EKU",
+                ));
+            }
+            let (nb, na) = cert_validity_unix(&resp_cert)?;
+            if eval_time_unix < nb || eval_time_unix > na {
+                return Err(XmlSecurityError::new(
+                    XmlSecurityFailureKind::UntrustedSigner,
+                    "CXML_XADES_OCSP_CERT_EXPIRED",
+                ));
+            }
+        } else {
+            let keys = trust.resolve_verification_keys_for_usage(
+                &XmlKeyInfo::default(),
+                X509RequiredKeyUsage::DigitalSignature,
+            )?;
+            for (attempt, k) in keys.iter().enumerate() {
+                if attempt >= limits.max_candidate_verification_attempts {
+                    return Err(XmlSecurityError::new(
+                        XmlSecurityFailureKind::LimitExceeded,
+                        "CXML_XADES_CANDIDATE_KEY_LIMIT",
+                    ));
+                }
+                if verify_raw_signature_with_key(
+                    k,
+                    sig_alg,
+                    min_rsa_bits,
+                    tbs_tlv.raw,
+                    sig_bytes,
+                    true,
+                )
+                .is_ok()
+                {
+                    verified = true;
+                    break;
+                }
+            }
+            if !verified {
+                return Err(XmlSecurityError::new(
+                    XmlSecurityFailureKind::AuthenticationFailed,
+                    "CXML_XADES_OCSP_SIGNATURE_INVALID",
+                ));
+            }
+        }
+        signature_verified = true;
+    }
+
     let tbs_ch = read_seq_children(tbs_tlv.value)?;
     let mut idx = 0usize;
     if let Some(&first) = tbs_ch.first()
@@ -484,64 +598,6 @@ pub fn validate_ocsp_response_der_detailed(
         }
     }
 
-    // Verify optional embedded responder cert EKU + BasicOCSPResponse signature.
-    let mut embedded_responder_der: Option<Vec<u8>> = None;
-    if let Some(&certs_ctx) = basic_ch.get(3)
-        && certs_ctx.tag == TAG_CTX0_CONSTRUCTED
-    {
-        let seq = read_single_tlv(certs_ctx.value, TAG_SEQUENCE)?;
-        if let Some(&c_tlv) = read_seq_children(seq.value)?.first() {
-            embedded_responder_der = Some(c_tlv.raw.to_vec());
-        }
-    }
-
-    let mut signature_verified = false;
-    if let Some(trust) = rev_trust_policy {
-        let mut verified = false;
-        if let Some(ref resp_der) = embedded_responder_der {
-            let resp_cert = load_cert_bounded(resp_der, limits.max_certificate_der_bytes)?;
-            let is_ca_self = issuer_certs_der
-                .iter()
-                .any(|ic| ct_eq(ic.as_slice(), resp_der.as_slice()));
-            if !is_ca_self && !cert_has_eku(&resp_cert, OCSP_SIGNING_EKU_OID, false) {
-                return Err(XmlSecurityError::new(
-                    XmlSecurityFailureKind::UntrustedSigner,
-                    "CXML_XADES_OCSP_MISSING_EKU",
-                ));
-            }
-            let (nb, na) = cert_validity_unix(&resp_cert)?;
-            if eval_time_unix < nb || eval_time_unix > na {
-                return Err(XmlSecurityError::new(
-                    XmlSecurityFailureKind::UntrustedSigner,
-                    "CXML_XADES_OCSP_CERT_EXPIRED",
-                ));
-            }
-            let ki = XmlKeyInfo::from_certificates(vec![resp_der.clone()]);
-            let trusted = trust.resolve_verification_keys(&ki)?;
-            if !trusted.is_empty()
-                && verify_cms_or_x509_sig(tbs_tlv.raw, sig_bytes, sig_alg, &resp_cert, min_rsa_bits)
-                    .is_ok()
-            {
-                verified = true;
-            }
-        } else {
-            let keys = trust.resolve_verification_keys(&XmlKeyInfo::default())?;
-            for k in &keys {
-                if verify_raw_pubkey_sig(k, sig_alg, min_rsa_bits, tbs_tlv.raw, sig_bytes).is_ok() {
-                    verified = true;
-                    break;
-                }
-            }
-        }
-        if !verified {
-            return Err(XmlSecurityError::new(
-                XmlSecurityFailureKind::AuthenticationFailed,
-                "CXML_XADES_OCSP_SIGNATURE_INVALID",
-            ));
-        }
-        signature_verified = true;
-    }
-
     Ok(DetailedOcspValidationOutcome {
         outcome: OcspValidationOutcome {
             covers_signer,
@@ -653,22 +709,6 @@ pub fn create_synthetic_ocsp_response_der(
     ]);
     let _ = (TAG_NULL, cert_spki_der(&responder_cert)?);
     Ok(der_seq(&[der_enum(0), der_ctx_constructed(0, &resp_bytes)]))
-}
-
-fn verify_raw_pubkey_sig(
-    key: &corexml_crypto::XmlPublicKey,
-    sig_alg: corexml_crypto::XmlSignatureAlgorithm,
-    min_rsa_bits: usize,
-    tbs: &[u8],
-    sig_bytes: &[u8],
-) -> Result<(), XmlSecurityError> {
-    match key {
-        corexml_crypto::XmlPublicKey::Ecdsa { curve, .. } => {
-            let raw = corexml_crypto::ecdsa_der_to_raw_rs(sig_bytes, curve.coord_len())?;
-            key.verify_signature(sig_alg, min_rsa_bits, tbs, &raw)
-        }
-        _ => key.verify_signature(sig_alg, min_rsa_bits, tbs, sig_bytes),
-    }
 }
 
 #[allow(dead_code)]

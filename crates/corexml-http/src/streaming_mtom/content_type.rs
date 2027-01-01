@@ -334,7 +334,7 @@ pub fn build_mtom_content_type(
     );
 
     HeaderValue::from_str(&value)
-        .map_err(|e| MtomError::MalformedContentType(format!("invalid header value: {e}")))
+        .map_err(|_| MtomError::MalformedContentType("invalid header value".to_owned()))
 }
 
 fn parse_param_value(input: &str) -> Result<(String, &str), MtomError> {
@@ -431,7 +431,7 @@ fn decode_and_validate_cid(encoded: &str, is_href: bool) -> Result<String, MtomE
 
     let decoded = percent_decode_str(encoded)
         .decode_utf8()
-        .map_err(|e| mk_err(format!("invalid UTF-8 after percent-decoding: {e}")))?
+        .map_err(|_| mk_err("invalid UTF-8 after percent-decoding".to_owned()))?
         .into_owned();
 
     if decoded.is_empty() {

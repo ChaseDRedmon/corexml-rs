@@ -687,3 +687,239 @@ async fn rcx11_xua_preserves_multi_value_coded_attributes_and_supports_async_rep
         SoapSecurityFailureKind::ReplayDetected
     );
 }
+
+#[derive(Debug)]
+struct PanickingSoapAuditSink;
+
+impl corexml_soap::SoapSecurityAuditSink for PanickingSoapAuditSink {
+    #[allow(clippy::panic)]
+    fn record(&self, _event: &corexml_soap::SoapSecurityAuditEvent) {
+        panic!("simulated audit sink panic must be isolated");
+    }
+}
+
+#[tokio::test]
+async fn parity_1523_and_1522_combined_soap_xua_replay_ordering_and_audit_isolation() {
+    let (soap_signer, soap_cert) = make_cert_signer("soap-1523.example", 701);
+    let (idp_signer, _) = make_cert_signer("idp-1523.example", 702);
+    let (rogue_idp, _) = make_cert_signer("rogue-idp-1523.example", 703);
+
+    let soap_trust = PinnedCertificateTrustPolicy::new(vec![soap_cert]);
+    let idp_trust = StaticPublicKeyTrustPolicy::new(vec![idp_signer.public_key()]);
+    let profile = WsSecuritySoapProfile::soap12_signed_v1();
+
+    let wsa_msg1 = WsAddressingHeaders {
+        action: Some("urn:parity:1523".to_owned()),
+        to: Some("https://peer.example/soap".to_owned()),
+        message_id: Some("urn:uuid:parity-1523-msg-1".to_owned()),
+        ..WsAddressingHeaders::default()
+    };
+    let bad_saml = build_signed_xua_assertion("_p1523_bad_asrt", &rogue_idp);
+    let good_saml = build_signed_xua_assertion("_p1523_good_asrt", &idp_signer);
+
+    let env_bad_xua = WsSecuritySoapProtector::protect(
+        "<Ping/>",
+        &WsSecurityProtectRequest {
+            version: SoapVersion::Soap12,
+            addressing: &wsa_msg1,
+            created_unix: NOW,
+            expires_unix: NOW + 300,
+            sign_wsa_headers: true,
+            sign_str_token_reference: false,
+            embedded_saml_assertion_xml: Some(std::str::from_utf8(bad_saml.as_slice()).unwrap()),
+            sign_embedded_saml_assertion_id: None,
+            signer: &soap_signer,
+            digest_algorithm: XmlDigestAlgorithm::Sha384,
+            encrypt_recipient: None,
+            encrypt_options: None,
+            limits: SoapEnvelopeLimits::default(),
+        },
+    )
+    .unwrap();
+
+    let env_good_same_mid = WsSecuritySoapProtector::protect(
+        "<Ping/>",
+        &WsSecurityProtectRequest {
+            version: SoapVersion::Soap12,
+            addressing: &wsa_msg1,
+            created_unix: NOW,
+            expires_unix: NOW + 300,
+            sign_wsa_headers: true,
+            sign_str_token_reference: false,
+            embedded_saml_assertion_xml: Some(std::str::from_utf8(good_saml.as_slice()).unwrap()),
+            sign_embedded_saml_assertion_id: None,
+            signer: &soap_signer,
+            digest_algorithm: XmlDigestAlgorithm::Sha384,
+            encrypt_recipient: None,
+            encrypt_options: None,
+            limits: SoapEnvelopeLimits::default(),
+        },
+    )
+    .unwrap();
+
+    let xua_opts = XuaSamlValidationOptions {
+        valid_issuers: vec!["https://idp.example.org".to_owned()],
+        valid_audiences: vec!["https://qhin-b.example.org/xca".to_owned()],
+        evaluation_time_unix: NOW,
+        allowed_confirmations: XuaAllowedConfirmations::default(),
+        ..XuaSamlValidationOptions::default()
+    };
+
+    // 1. Valid outer SOAP + untrusted XUA fails AND must NOT burn SOAP MessageID (sync & async).
+    let sync_cache = corexml_soap::InMemorySoapReplayCache::new(64);
+    let panic_sink = PanickingSoapAuditSink;
+    let mut vreq = WsSecurityValidateRequest::new(&profile, &soap_trust, NOW);
+    vreq.replay_cache = Some(&sync_cache);
+    vreq.audit_sink = Some(&panic_sink);
+    vreq.xua_trust_policy = Some(&idp_trust);
+    vreq.xua_options = Some(&xua_opts);
+
+    assert!(WsSecuritySoapProtector::validate(env_bad_xua.as_slice(), &vreq).is_err());
+    // Retry with the exact same SOAP MessageID + valid XUA must SUCCEED (and panicking sink isolated)!
+    let ok = WsSecuritySoapProtector::validate(env_good_same_mid.as_slice(), &vreq).unwrap();
+    assert_eq!(
+        ok.context.verified_xua_assertion_id.as_deref(),
+        Some("_p1523_good_asrt")
+    );
+
+    // 2. Replayed outer SOAP MessageID + FRESH valid XUA fails with ReplayDetected AND must NOT
+    //    burn the fresh XUA Assertion/@ID!
+    let fresh_saml = build_signed_xua_assertion("_p1523_fresh_asrt", &idp_signer);
+    let env_replayed_mid_fresh_xua = WsSecuritySoapProtector::protect(
+        "<Ping/>",
+        &WsSecurityProtectRequest {
+            version: SoapVersion::Soap12,
+            addressing: &wsa_msg1, // already burned above!
+            created_unix: NOW,
+            expires_unix: NOW + 300,
+            sign_wsa_headers: true,
+            sign_str_token_reference: false,
+            embedded_saml_assertion_xml: Some(std::str::from_utf8(fresh_saml.as_slice()).unwrap()),
+            sign_embedded_saml_assertion_id: None,
+            signer: &soap_signer,
+            digest_algorithm: XmlDigestAlgorithm::Sha384,
+            encrypt_recipient: None,
+            encrypt_options: None,
+            limits: SoapEnvelopeLimits::default(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        WsSecuritySoapProtector::validate(env_replayed_mid_fresh_xua.as_slice(), &vreq)
+            .unwrap_err()
+            .kind,
+        SoapSecurityFailureKind::ReplayDetected
+    );
+
+    // Now send that SAME fresh XUA assertion inside a fresh SOAP MessageID -> MUST SUCCEED!
+    let wsa_msg2 = WsAddressingHeaders {
+        message_id: Some("urn:uuid:parity-1523-msg-2".to_owned()),
+        ..wsa_msg1.clone()
+    };
+    let env_fresh_mid_same_fresh_xua = WsSecuritySoapProtector::protect(
+        "<Ping/>",
+        &WsSecurityProtectRequest {
+            version: SoapVersion::Soap12,
+            addressing: &wsa_msg2,
+            created_unix: NOW,
+            expires_unix: NOW + 300,
+            sign_wsa_headers: true,
+            sign_str_token_reference: false,
+            embedded_saml_assertion_xml: Some(std::str::from_utf8(fresh_saml.as_slice()).unwrap()),
+            sign_embedded_saml_assertion_id: None,
+            signer: &soap_signer,
+            digest_algorithm: XmlDigestAlgorithm::Sha384,
+            encrypt_recipient: None,
+            encrypt_options: None,
+            limits: SoapEnvelopeLimits::default(),
+        },
+    )
+    .unwrap();
+    let ok2 = WsSecuritySoapProtector::validate(env_fresh_mid_same_fresh_xua.as_slice(), &vreq)
+        .unwrap();
+    assert_eq!(
+        ok2.context.verified_xua_assertion_id.as_deref(),
+        Some("_p1523_fresh_asrt")
+    );
+
+    // 3. Same guarantee on validate_async with XmlAsyncReplayCache.
+    let async_cache = AsyncReplayAdapter(BoundedXmlReplayCache::new(64));
+    let mut async_req = WsSecurityValidateRequest::new(&profile, &soap_trust, NOW);
+    async_req.audit_sink = Some(&panic_sink);
+    async_req.xua_trust_policy = Some(&idp_trust);
+    async_req.xua_options = Some(&xua_opts);
+    assert!(
+        WsSecuritySoapProtector::validate_async(
+            env_bad_xua.as_slice(),
+            &async_req,
+            Some(&async_cache)
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        WsSecuritySoapProtector::validate_async(
+            env_good_same_mid.as_slice(),
+            &async_req,
+            Some(&async_cache)
+        )
+        .await
+        .is_ok()
+    );
+    assert_eq!(
+        WsSecuritySoapProtector::validate_async(
+            env_replayed_mid_fresh_xua.as_slice(),
+            &async_req,
+            Some(&async_cache)
+        )
+        .await
+        .unwrap_err()
+        .kind,
+        SoapSecurityFailureKind::ReplayDetected
+    );
+    assert!(
+        WsSecuritySoapProtector::validate_async(
+            env_fresh_mid_same_fresh_xua.as_slice(),
+            &async_req,
+            Some(&async_cache)
+        )
+        .await
+        .is_ok()
+    );
+
+    // 4. Standalone XUA required-attribute failure must NOT burn Assertion/@ID!
+    let strict_xua_opts = XuaSamlValidationOptions {
+        valid_issuers: vec!["https://idp.example.org".to_owned()],
+        valid_audiences: vec!["https://qhin-b.example.org/xca".to_owned()],
+        evaluation_time_unix: NOW,
+        allowed_confirmations: XuaAllowedConfirmations::default(),
+        required_xspa_attributes: vec!["urn:missing:attr".to_owned()],
+        ..XuaSamlValidationOptions::default()
+    };
+    let standalone_cache = corexml_soap::InMemorySoapReplayCache::new(64);
+    assert_eq!(
+        XuaSamlAssertionValidator::validate(
+            good_saml.as_slice(),
+            &idp_trust,
+            &XuaProofOfPossession::default(),
+            Some(&standalone_cache),
+            Some(&panic_sink),
+            &strict_xua_opts,
+        )
+        .unwrap_err()
+        .code,
+        "CXML_XUA_MISSING_REQUIRED_ATTR"
+    );
+    // Retrying with matching options succeeds because the assertion ID was NOT burned!
+    assert!(
+        XuaSamlAssertionValidator::validate(
+            good_saml.as_slice(),
+            &idp_trust,
+            &XuaProofOfPossession::default(),
+            Some(&standalone_cache),
+            Some(&panic_sink),
+            &xua_opts,
+        )
+        .is_ok()
+    );
+}

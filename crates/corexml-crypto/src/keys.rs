@@ -468,6 +468,18 @@ impl XmlKeyInfo {
     }
 }
 
+/// Required X.509 `KeyUsage` extension purpose requested when resolving signer verification keys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum X509RequiredKeyUsage {
+    /// End-entity or responder digital signature (`digitalSignature`, bit 0; default).
+    #[default]
+    DigitalSignature,
+    /// Certificate Revocation List issuer signature (`cRLSign`, bit 6).
+    CrlSign,
+    /// Do not enforce a specific `KeyUsage` bit beyond CA path constraints.
+    Any,
+}
+
 /// Caller-supplied fail-closed trust policy mapping `<ds:KeyInfo>` to trusted verification keys.
 pub trait XmlTrustPolicy: fmt::Debug + Send + Sync {
     /// Resolves candidate trusted public keys for signature verification.
@@ -475,6 +487,19 @@ pub trait XmlTrustPolicy: fmt::Debug + Send + Sync {
         &self,
         key_info: &XmlKeyInfo,
     ) -> Result<Vec<XmlPublicKey>, XmlSecurityError>;
+
+    /// Resolves candidate trusted public keys enforcing `required_usage` (e.g., `cRLSign` for
+    /// offline CRL verification vs. `digitalSignature` for XMLDSig / OCSP / TSA verification).
+    ///
+    /// Defaults to [`Self::resolve_verification_keys`] for custom policies that do not inspect
+    /// X.509 `KeyUsage` extensions directly.
+    fn resolve_verification_keys_for_usage(
+        &self,
+        key_info: &XmlKeyInfo,
+        _required_usage: X509RequiredKeyUsage,
+    ) -> Result<Vec<XmlPublicKey>, XmlSecurityError> {
+        self.resolve_verification_keys(key_info)
+    }
 }
 
 /// Trust policy accepting only an explicit static allowlist of [`XmlPublicKey`] values.
@@ -940,5 +965,103 @@ impl AsyncXmlDigestSigner for AwsLcEcdsaSigner {
     ) -> CryptoBoxFuture<'a, Result<Vec<u8>, XmlSecurityError>> {
         let result = self.sign_signed_info(input);
         Box::pin(async move { result })
+    }
+}
+
+/// Shared raw signature verification helper supporting RSA, ECDSA (IEEE P1363 fixed `r || s` or
+/// ASN.1 DER `Ecdsa-Sig-Value`), and post-quantum ML-DSA.
+pub fn verify_raw_signature_with_key(
+    public_key: &XmlPublicKey,
+    algorithm: XmlSignatureAlgorithm,
+    min_rsa_bits: usize,
+    message: &[u8],
+    signature: &[u8],
+    ecdsa_signature_is_der: bool,
+) -> Result<(), XmlSecurityError> {
+    if ecdsa_signature_is_der
+        && let XmlPublicKey::Ecdsa { curve, .. } = public_key
+    {
+        let raw_rs = crate::algorithms::ecdsa_der_to_raw_rs(signature, curve.coord_len())?;
+        return public_key.verify_signature(algorithm, min_rsa_bits, message, &raw_rs);
+    }
+    public_key.verify_signature(algorithm, min_rsa_bits, message, signature)
+}
+
+/// Shared raw signing helper computing the algorithm digest, invoking `signer`, and optionally
+/// encoding ECDSA fixed `r || s` signatures as ASN.1 DER `Ecdsa-Sig-Value`.
+pub fn sign_raw_bytes(
+    signer: &dyn XmlDigestSigner,
+    message: &[u8],
+    encode_ecdsa_as_der: bool,
+) -> Result<Vec<u8>, XmlSecurityError> {
+    let sig_alg = signer.algorithm();
+    let digest = sig_alg.digest_algorithm().digest_bytes(message);
+    let raw_sig = signer.sign_signed_info(XmlSigningInput {
+        algorithm: sig_alg,
+        canonical_signed_info: message,
+        digest: digest.as_slice(),
+    })?;
+    if encode_ecdsa_as_der && EcCurve::for_algorithm(sig_alg).is_some() {
+        ecdsa_raw_rs_to_der(&raw_sig)
+    } else {
+        Ok(raw_sig)
+    }
+}
+
+fn ecdsa_raw_rs_to_der(raw_rs: &[u8]) -> Result<Vec<u8>, XmlSecurityError> {
+    if raw_rs.is_empty() || !raw_rs.len().is_multiple_of(2) {
+        return Err(XmlSecurityError::new(
+            XmlSecurityFailureKind::AuthenticationFailed,
+            "CXML_SEC_SIG_LEN_INVALID",
+        ));
+    }
+    let half = raw_rs.len() / 2;
+    let (Some(r), Some(s)) = (raw_rs.get(..half), raw_rs.get(half..)) else {
+        return Err(XmlSecurityError::new(
+            XmlSecurityFailureKind::AuthenticationFailed,
+            "CXML_SEC_SIG_LEN_INVALID",
+        ));
+    };
+    let r_der = encode_der_unsigned_int(r);
+    let s_der = encode_der_unsigned_int(s);
+    let body_len = r_der.len().saturating_add(s_der.len());
+    let mut seq = Vec::with_capacity(body_len.saturating_add(6));
+    seq.push(0x30);
+    push_der_len(&mut seq, body_len);
+    seq.extend_from_slice(&r_der);
+    seq.extend_from_slice(&s_der);
+    Ok(seq)
+}
+
+fn encode_der_unsigned_int(be: &[u8]) -> Vec<u8> {
+    let first_nz = be.iter().position(|&b| b != 0).unwrap_or(be.len());
+    let trimmed = be.get(first_nz..).unwrap_or(&[]);
+    let body: Vec<u8> = if trimmed.is_empty() {
+        vec![0]
+    } else if trimmed.first().is_some_and(|&b| (b & 0x80) != 0) {
+        let mut v = Vec::with_capacity(trimmed.len().saturating_add(1));
+        v.push(0);
+        v.extend_from_slice(trimmed);
+        v
+    } else {
+        trimmed.to_vec()
+    };
+    let mut out = Vec::with_capacity(body.len().saturating_add(4));
+    out.push(0x02);
+    push_der_len(&mut out, body.len());
+    out.extend_from_slice(&body);
+    out
+}
+
+fn push_der_len(out: &mut Vec<u8>, len: usize) {
+    if len < 0x80 {
+        out.push(len as u8);
+    } else if len <= 0xFF {
+        out.push(0x81);
+        out.push(len as u8);
+    } else {
+        out.push(0x82);
+        out.push(((len >> 8) & 0xFF) as u8);
+        out.push((len & 0xFF) as u8);
     }
 }

@@ -550,7 +550,7 @@ fn emit_fhir_audit(
             .duration_since(UNIX_EPOCH)
             .map(|d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
             .unwrap_or(0);
-        s.record(&FhirDirectoryAuditEvent {
+        let event = FhirDirectoryAuditEvent {
             succeeded,
             direction,
             status_code,
@@ -559,7 +559,10 @@ fn emit_fhir_audit(
             trace_id: None,
             elapsed_micros,
             timestamp_unix,
-        });
+        };
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            s.record(&event);
+        }));
     }
 }
 

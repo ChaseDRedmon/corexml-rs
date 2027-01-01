@@ -268,15 +268,16 @@ impl XuaSamlAssertionValidator {
     ) -> Result<ValidatedXuaAssertion, SoapSecurityError> {
         let started = Instant::now();
         let res = async {
-            let pre = Self::validate_pre_replay(assertion_xml_utf8, signer_trust_policy, options)?;
+            let (validated, replay_expiry) = Self::validate_without_replay(
+                assertion_xml_utf8,
+                signer_trust_policy,
+                proof,
+                options,
+            )?;
             if let Some(cache) = async_replay_cache {
-                let key = compute_replay_key_sha256("xua", &[&pre.assertion.id]);
+                let key = compute_replay_key_sha256("xua", &[&validated.assertion.id]);
                 let outcome = cache
-                    .check_and_record_async(
-                        key,
-                        pre.not_on_or_after.saturating_add(options.clock_skew_secs),
-                        options.evaluation_time_unix,
-                    )
+                    .check_and_record_async(key, replay_expiry, options.evaluation_time_unix)
                     .await?;
                 if outcome == XmlReplayCheckOutcome::Replayed {
                     return Err(SoapSecurityError::new(
@@ -285,14 +286,14 @@ impl XuaSamlAssertionValidator {
                     ));
                 }
             }
-            Self::validate_post_replay(pre, proof, options)
+            Ok(validated)
         }
         .await;
         Self::emit_audit_outcome(audit_sink, options.evaluation_time_unix, started, &res);
         res
     }
 
-    fn emit_audit_outcome(
+    pub(crate) fn emit_audit_outcome(
         audit_sink: Option<&dyn SoapSecurityAuditSink>,
         evaluation_time_unix: i64,
         started: Instant,
@@ -349,6 +350,21 @@ impl XuaSamlAssertionValidator {
         }
     }
 
+    /// Runs full cryptographic, structural, conditions, proof-of-possession, and required-XSPA
+    /// validation without mutating any replay cache, returning the validated assertion alongside
+    /// its replay-cache expiry timestamp (`NotOnOrAfter + clock_skew_secs`).
+    pub(crate) fn validate_without_replay(
+        assertion_xml_utf8: &[u8],
+        signer_trust_policy: &dyn XmlTrustPolicy,
+        proof: &XuaProofOfPossession<'_>,
+        options: &XuaSamlValidationOptions<'_>,
+    ) -> Result<(ValidatedXuaAssertion, i64), SoapSecurityError> {
+        let pre = Self::validate_pre_replay(assertion_xml_utf8, signer_trust_policy, options)?;
+        let replay_expiry = pre.not_on_or_after.saturating_add(options.clock_skew_secs);
+        let validated = Self::validate_post_replay(pre, proof, options)?;
+        Ok((validated, replay_expiry))
+    }
+
     fn validate_inner(
         assertion_xml_utf8: &[u8],
         signer_trust_policy: &dyn XmlTrustPolicy,
@@ -356,18 +372,24 @@ impl XuaSamlAssertionValidator {
         replay_cache: Option<&dyn SoapReplayCache>,
         options: &XuaSamlValidationOptions<'_>,
     ) -> Result<ValidatedXuaAssertion, SoapSecurityError> {
-        let pre = Self::validate_pre_replay(assertion_xml_utf8, signer_trust_policy, options)?;
+        let (validated, replay_expiry) = Self::validate_without_replay(
+            assertion_xml_utf8,
+            signer_trust_policy,
+            proof,
+            options,
+        )?;
 
-        // 4. Atomic replay check on Assertion/@ID.
+        // 4. Atomic replay check on Assertion/@ID ONLY after all signature, conditions,
+        //    proof-of-possession, and required-attribute checks succeed.
         if let Some(cache) = replay_cache {
             cache.check_and_record(
-                &pre.assertion.id,
-                pre.not_on_or_after.saturating_add(options.clock_skew_secs),
+                &validated.assertion.id,
+                replay_expiry,
                 options.evaluation_time_unix,
             )?;
         }
 
-        Self::validate_post_replay(pre, proof, options)
+        Ok(validated)
     }
 
     fn validate_pre_replay(
