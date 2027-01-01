@@ -138,13 +138,15 @@ jobs:
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Run core crate tests on ${{ matrix.os }}
+        shell: bash
         run: |
           cargo test \
             -p corexml-core \
             -p corexml-dom \
             -p corexml-c14n \
             -p corexml-serialization \
-            -p corexml-crypto
+            -p corexml-crypto \
+            -p corexml-niem
 
   package-hygiene:
     name: Package Hygiene & Corpus Exclusion
@@ -171,10 +173,13 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
-      - uses: rustsec/audit-check@69366f33c96575abad1ee0dba8212993eecbe998 # v2.0.0
+      - uses: taiki-e/install-action@3e258e9f8bebcb4a8b78db183a4c155b8469827b # v2.91.15
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+          tool: cargo-deny,cargo-audit
+      - name: Run cargo-deny supply-chain, advisory & license checks
+        run: cargo deny check
+      - name: Run cargo-audit vulnerability check
+        run: cargo audit
       - name: Assert forbidden crates absent from normal dependency tree
         shell: bash
         run: |
