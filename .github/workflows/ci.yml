@@ -1,8 +1,10 @@
 name: CI
 
-# Manual trigger only while the repository is private.
-# Uncomment push/pull_request once the repository is made public.
 on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
     inputs:
       run_w3c_corpus:
@@ -10,10 +12,6 @@ on:
         required: false
         default: false
         type: boolean
-  # push:
-  #   branches: [main]
-  # pull_request:
-  #   branches: [main]
 
 permissions:
   contents: read
@@ -222,3 +220,40 @@ jobs:
       - name: Discard ephemeral W3C corpus
         if: always()
         run: rm -rf corpus
+
+  verify-complete:
+    name: verify-complete
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    needs:
+      - workspace-sanity
+      - test
+      - samples-and-benchmarks
+      - cross-platform-sanity
+      - package-hygiene
+      - supply-chain
+      - fips-check
+    if: always()
+    steps:
+      - name: Evaluate verification results
+        shell: bash
+        env:
+          WORKSPACE_SANITY: ${{ needs.workspace-sanity.result }}
+          TEST_RESULT: ${{ needs.test.result }}
+          SAMPLES_BENCH: ${{ needs.samples-and-benchmarks.result }}
+          CROSS_PLATFORM: ${{ needs.cross-platform-sanity.result }}
+          PACKAGE_HYGIENE: ${{ needs.package-hygiene.result }}
+          SUPPLY_CHAIN: ${{ needs.supply-chain.result }}
+          FIPS_CHECK: ${{ needs.fips-check.result }}
+        run: |
+          set -euo pipefail
+          printf 'workspace-sanity=%s\ntest=%s\nsamples-and-benchmarks=%s\ncross-platform-sanity=%s\npackage-hygiene=%s\nsupply-chain=%s\nfips-check=%s\n' \
+            "$WORKSPACE_SANITY" "$TEST_RESULT" "$SAMPLES_BENCH" "$CROSS_PLATFORM" "$PACKAGE_HYGIENE" "$SUPPLY_CHAIN" "$FIPS_CHECK"
+          for res in "$WORKSPACE_SANITY" "$TEST_RESULT" "$SAMPLES_BENCH" "$CROSS_PLATFORM" "$PACKAGE_HYGIENE" "$SUPPLY_CHAIN" "$FIPS_CHECK"; do
+            if [ "$res" != "success" ]; then
+              echo "ERROR: one or more required verification jobs did not succeed."
+              exit 1
+            fi
+          done
+          echo "VERIFY_COMPLETE_ALL_OK"

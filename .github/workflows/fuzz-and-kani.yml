@@ -1,7 +1,5 @@
 name: Fuzz and Kani Verification
 
-# Manual trigger only while the repository is private.
-# Uncomment the weekly schedule once the repository is made public.
 on:
   workflow_dispatch:
     inputs:
@@ -10,9 +8,9 @@ on:
         required: false
         default: "60"
         type: string
-  # schedule:
-  #   # Run weekly on Sundays at 03:41 UTC
-  #   - cron: "41 3 * * 0"
+  schedule:
+    # Run weekly on Sundays at 03:41 UTC
+    - cron: "41 3 * * 0"
 
 permissions:
   contents: read
