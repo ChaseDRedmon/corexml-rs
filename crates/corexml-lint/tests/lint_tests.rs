@@ -1,4 +1,4 @@
-//! Integration tests for `corexml-lint` covering all 39 security policy rules, inline
+//! Integration tests for `corexml-lint` covering all 40 security policy rules, inline
 //! suppression, safe `--fix` autofixes, SARIF 2.1.0 output, and zero-false-positive workspace
 //! self-audit.
 
@@ -13,7 +13,7 @@ use corexml_lint::{
 };
 
 #[test]
-fn detects_all_39_consumer_security_policy_rules() {
+fn detects_all_40_consumer_security_policy_rules() {
     let bad = r#"
 use corexml_crypto_legacy::LegacyCbcAlgorithm;
 
@@ -65,6 +65,8 @@ fn bad_config(mut w: Writer, untrusted: &str) {
     };
     let _ts = create_synthetic_timestamp_token();
     let _uri = "http://www.w3.org/2000/09/xmldsig#rsa-sha1";
+    let err = "internal";
+    let _msg = format!("bad input: {err}");
 }
 "#;
     let diags = audit_source(
@@ -77,7 +79,7 @@ fn bad_config(mut w: Writer, untrusted: &str) {
     )
     .unwrap();
     let ids: HashSet<&str> = diags.iter().map(|d| d.id).collect();
-    assert_eq!(RULE_CATALOG.len(), 39);
+    assert_eq!(RULE_CATALOG.len(), 40);
     for rule in RULE_CATALOG {
         assert!(
             ids.contains(rule.id),
@@ -222,4 +224,21 @@ fn workspace_crates_have_zero_false_positives() {
         diags.is_empty(),
         "unexpected workspace diagnostics: {diags:#?}"
     );
+}
+
+#[test]
+fn cxml1016_flags_named_and_positional_raw_error_format_and_supports_suppression() {
+    let src = r#"
+fn bad(e: &str, err: &str, ok_name: &str) {
+    let _a = format!("failed: {e}");
+    let _b = format!("failed: {err:?}");
+    let _c = format!("failed: {}", err);
+    let _ok = format!("safe constant for {ok_name}");
+    // corexml-lint: allow(CXML1016)
+    let _sup = format!("suppressed: {e}");
+}
+"#;
+    let diags = audit_source("src/err.rs", src, LintOptions::default()).unwrap();
+    assert_eq!(diags.len(), 3, "unexpected diagnostics: {diags:?}");
+    assert!(diags.iter().all(|d| d.id == "CXML1016"));
 }

@@ -44,7 +44,7 @@ impl FpmlReferenceGraph {
                 LinkingFailureKind::LimitExceeded => FpmlFailureKind::LimitExceeded,
                 _ => FpmlFailureKind::InvalidEnvelope,
             };
-            FpmlError::new(kind, e.code, format!("FpML ID index error: {e}"))
+            FpmlError::new(kind, e.code, "FpML ID index error.".to_owned())
         })?;
 
         let mut adjacency: HashMap<String, Vec<String>> = HashMap::new();
@@ -72,11 +72,11 @@ impl FpmlReferenceGraph {
             let target_id = href.strip_prefix('#').unwrap_or("");
             if fragment_index
                 .resolve_fragment(document, href)
-                .map_err(|e| {
+                .map_err(|_e| {
                     FpmlError::new(
                         FpmlFailureKind::UnresolvedReference,
                         "CXML_FPML_UNRESOLVED_HREF",
-                        format!("Invalid FpML fragment reference: {e}"),
+                        "Invalid FpML fragment reference.".to_owned(),
                     )
                 })?
                 .is_none()
@@ -210,11 +210,11 @@ impl FpmlReferenceGraph {
         }
         self.fragment_index
             .resolve_fragment(document, href)
-            .map_err(|e| {
+            .map_err(|_e| {
                 FpmlError::new(
                     FpmlFailureKind::UnresolvedReference,
                     "CXML_FPML_UNRESOLVED_HREF",
-                    format!("Invalid FpML fragment reference: {e}"),
+                    "Invalid FpML fragment reference.".to_owned(),
                 )
             })?
             .ok_or_else(|| {

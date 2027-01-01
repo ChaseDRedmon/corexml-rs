@@ -108,7 +108,7 @@ pub struct LintError {
     pub message: String,
 }
 
-/// Complete static catalog of all 39 security policy rules implemented in `corexml-lint`.
+/// Complete static catalog of all 40 security policy rules implemented in `corexml-lint`.
 pub const RULE_CATALOG: &[RuleInfo] = &[
     RuleInfo {
         id: "CXML1001",
@@ -145,6 +145,12 @@ pub const RULE_CATALOG: &[RuleInfo] = &[
         default_severity: LintSeverity::Info,
         category: "MemorySafety",
         summary: "Materializing an unzeroed copy from a scrubbed XML buffer (`ScrubbedBuf`/`ScrubbedString`).",
+    },
+    RuleInfo {
+        id: "CXML1016",
+        default_severity: LintSeverity::Warning,
+        category: "ErrorHygiene",
+        summary: "Raw error value interpolated into formatted message string (information disclosure risk).",
     },
     RuleInfo {
         id: "CXML4001",

@@ -154,3 +154,47 @@ fn buf_read_xml_reader_enforces_max_document_bytes_and_rejects_dtd() {
         XmlProcessingFailureKind::DtdProhibited
     );
 }
+
+struct FaultingReader<'a> {
+    data: &'a [u8],
+    pos: usize,
+    fail_after: usize,
+}
+
+impl Read for FaultingReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.pos >= self.fail_after {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "injected mid-stream read fault",
+            ));
+        }
+        let avail = self.fail_after.saturating_sub(self.pos).min(self.data.len().saturating_sub(self.pos));
+        let take = buf.len().min(avail);
+        if take == 0 {
+            return Ok(0);
+        }
+        buf[..take].copy_from_slice(&self.data[self.pos..self.pos + take]);
+        self.pos += take;
+        Ok(take)
+    }
+}
+
+#[test]
+fn parity_1536_buf_read_xml_reader_fails_closed_on_mid_stream_io_fault() {
+    let xml = b"<Envelope><Body><Item>hello world</Item></Body></Envelope>";
+    let fault_io = BufReader::with_capacity(
+        4,
+        FaultingReader {
+            data: xml,
+            pos: 0,
+            fail_after: 15,
+        },
+    );
+    let mut reader = BufReadXmlReader::new(fault_io, Utf8XmlReaderOptions::default());
+    let res = (|| -> Result<(), corexml_core::XmlProcessingError> {
+        while reader.read_event()?.is_some() {}
+        Ok(())
+    })();
+    assert!(res.is_err(), "mid-stream I/O fault must fail closed");
+}

@@ -1,4 +1,4 @@
-//! `syn::visit::Visit` AST analyzer implementing all 39 `corexml-lint` consumer security policy
+//! `syn::visit::Visit` AST analyzer implementing all 40 `corexml-lint` consumer security policy
 //! rules with inline suppression (`// corexml-lint: allow(CXMLxxxx)`) and safe autofix spans.
 
 use std::collections::HashSet;
@@ -27,6 +27,7 @@ pub fn audit_source(
 ) -> Result<Vec<LintDiagnostic>, LintError> {
     let syntax = syn::parse_file(source).map_err(|e| LintError {
         path: file_path.to_owned(),
+        // corexml-lint: allow(CXML1016) -- local CLI parser diagnostic, never exposed on wire
         message: format!("Failed to parse Rust source: {e}"),
     })?;
     let line_starts = compute_line_starts(source);
@@ -80,6 +81,7 @@ pub fn audit_directory(
     for file in files {
         let src = fs::read_to_string(&file).map_err(|e| LintError {
             path: file.display().to_string(),
+            // corexml-lint: allow(CXML1016) -- local CLI filesystem diagnostic, never exposed on wire
             message: format!("Failed to read file: {e}"),
         })?;
         let mut diags = audit_source(&file.display().to_string(), &src, options)?;
@@ -123,6 +125,7 @@ fn walk_collect(
     }
     let entries = fs::read_dir(path).map_err(|e| LintError {
         path: path.display().to_string(),
+        // corexml-lint: allow(CXML1016) -- local CLI filesystem diagnostic, never exposed on wire
         message: format!("Failed to list directory: {e}"),
     })?;
     let mut paths = Vec::new();
@@ -1270,6 +1273,88 @@ impl<'ast> Visit<'ast> for AuditVisitor<'_> {
         }
         visit::visit_expr_lit(self, node);
     }
+
+    fn visit_macro(&mut self, node: &'ast syn::Macro) {
+        if node.path.is_ident("format") && format_macro_interpolates_raw_error(&node.tokens) {
+            self.emit(
+                "CXML1016",
+                LintSeverity::Warning,
+                node.span(),
+                "Raw error value interpolated into `format!` string.",
+                "Emit a constant privacy-safe error message and diagnostic code instead of interpolating inner error text.",
+                None,
+            );
+        }
+        visit::visit_macro(self, node);
+    }
+}
+
+const RAW_ERROR_IDENT_NAMES: &[&str] = &["e", "err", "error", "ex", "io_err", "inner"];
+
+fn format_macro_interpolates_raw_error(tokens: &proc_macro2::TokenStream) -> bool {
+    use syn::parse::Parser;
+    use syn::punctuated::Punctuated;
+
+    let parser = Punctuated::<Expr, syn::Token![,]>::parse_terminated;
+    let Ok(args) = parser.parse2(tokens.clone()) else {
+        return false;
+    };
+    let Some(first) = args.first() else {
+        return false;
+    };
+    let Expr::Lit(ExprLit {
+        lit: Lit::Str(fmt_lit),
+        ..
+    }) = first
+    else {
+        return false;
+    };
+    let fmt = fmt_lit.value();
+    if format_string_names_raw_error(&fmt) {
+        return true;
+    }
+    if fmt.contains("{}") || fmt.contains("{:?}") || fmt.contains("{:#?}") {
+        for arg in args.iter().skip(1) {
+            if let Expr::Path(ExprPath { path, .. }) = arg
+                && let Some(ident) = path.get_ident()
+                && RAW_ERROR_IDENT_NAMES.iter().any(|name| ident == name)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn format_string_names_raw_error(fmt: &str) -> bool {
+    let bytes = fmt.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let Some(&b) = bytes.get(i) else {
+            break;
+        };
+        if b == b'{' {
+            if bytes.get(i.saturating_add(1)) == Some(&b'{') {
+                i = i.saturating_add(2);
+                continue;
+            }
+            let start = i.saturating_add(1);
+            let mut end = start;
+            while end < bytes.len() && bytes.get(end) != Some(&b'}') {
+                end = end.saturating_add(1);
+            }
+            if let Some(placeholder) = fmt.get(start..end) {
+                let ident = placeholder.split(':').next().unwrap_or("");
+                if RAW_ERROR_IDENT_NAMES.contains(&ident) {
+                    return true;
+                }
+            }
+            i = end.saturating_add(1);
+        } else {
+            i = i.saturating_add(1);
+        }
+    }
+    false
 }
 
 fn compute_line_starts(source: &str) -> Vec<usize> {

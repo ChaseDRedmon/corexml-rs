@@ -413,7 +413,7 @@ fn map_reader_error(err: XmlProcessingError) -> FpmlError {
         _ => FpmlError::new(
             FpmlFailureKind::InvalidEnvelope,
             "CXML_FPML_INVALID_XML",
-            format!("Failed to parse FpML document: {err}"),
+            "Failed to parse FpML document.".to_owned(),
         ),
     }
 }

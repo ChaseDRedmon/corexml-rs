@@ -491,11 +491,11 @@ fn extract_text_without_excluded(
 ) -> Result<String, XbrlError> {
     if escape_markup {
         let mut w = Utf8XmlWriter::new(Utf8XmlWriterOptions::default());
-        let map_w = |e: corexml_core::XmlProcessingError| {
+        let map_w = |_e: corexml_core::XmlProcessingError| {
             XbrlError::new(
                 XbrlFailureKind::InvalidXml,
                 "CXML_IXBRL_ESCAPE_WRITE",
-                format!("Failed to serialize escaped iXBRL content: {e}"),
+                "Failed to serialize escaped iXBRL content.".to_owned(),
             )
         };
         let mut estimated_bytes = 0usize;
@@ -537,11 +537,11 @@ fn write_escaped_children(
     estimated_bytes: &mut usize,
     max_bytes: usize,
 ) -> Result<(), XbrlError> {
-    let map_w = |e: corexml_core::XmlProcessingError| {
+    let map_w = |_e: corexml_core::XmlProcessingError| {
         XbrlError::new(
             XbrlFailureKind::InvalidXml,
             "CXML_IXBRL_ESCAPE_WRITE",
-            format!("Failed to serialize escaped iXBRL content: {e}"),
+            "Failed to serialize escaped iXBRL content.".to_owned(),
         )
     };
     for node in el.child_nodes() {

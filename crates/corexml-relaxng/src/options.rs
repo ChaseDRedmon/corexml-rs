@@ -110,10 +110,10 @@ impl RelaxNgResourceResolver for CatalogRelaxNgResolver {
             let (status, _uri, bytes) =
                 self.resolver
                     .resolve_uri_or_system_bytes(href)
-                    .map_err(|err| {
+                    .map_err(|_err| {
                         RelaxNgError::new(
                             RelaxNgErrorCode::UnresolvedResource,
-                            format!("Catalog policy rejected RELAX NG resource: {err}"),
+                            "Catalog policy rejected RELAX NG resource.".to_owned(),
                         )
                     })?;
             return match status {
@@ -130,10 +130,10 @@ impl RelaxNgResourceResolver for CatalogRelaxNgResolver {
         let (status, _uri, bytes) =
             self.resolver
                 .resolve_uri_or_system_bytes(href)
-                .map_err(|err| {
+                .map_err(|_err| {
                     RelaxNgError::new(
                         RelaxNgErrorCode::UnresolvedResource,
-                        format!("Catalog policy rejected RELAX NG resource: {err}"),
+                        "Catalog policy rejected RELAX NG resource.".to_owned(),
                     )
                 })?;
         if status == CatalogResolutionStatus::Resolved {
@@ -145,10 +145,10 @@ impl RelaxNgResourceResolver for CatalogRelaxNgResolver {
             let (s2, _u2, b2) = self
                 .resolver
                 .resolve_uri_or_system_bytes(&candidate)
-                .map_err(|err| {
+                .map_err(|_err| {
                     RelaxNgError::new(
                         RelaxNgErrorCode::UnresolvedResource,
-                        format!("Catalog policy rejected RELAX NG resource: {err}"),
+                        "Catalog policy rejected RELAX NG resource.".to_owned(),
                     )
                 })?;
             if s2 == CatalogResolutionStatus::Resolved {
@@ -164,7 +164,7 @@ impl RelaxNgResourceResolver for CatalogRelaxNgResolver {
                 } else {
                     Err(RelaxNgError::new(
                         RelaxNgErrorCode::UnresolvedResource,
-                        format!("Catalog policy rejected RELAX NG resource: {err}"),
+                        "Catalog policy rejected RELAX NG resource.".to_owned(),
                     ))
                 }
             }

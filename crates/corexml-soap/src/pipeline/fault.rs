@@ -578,7 +578,7 @@ fn parse_fault_dom(xml: &[u8], quotas: &SoapQuotas) -> Result<XmlDocument, SoapF
             ..XmlDocumentOptions::default()
         },
     )
-    .map_err(|err| SoapFault::sender(None, format!("malformed SOAP Fault XML: {err}")))
+    .map_err(|_| SoapFault::sender(None, "malformed SOAP Fault XML"))
 }
 
 fn parse_fault_element(

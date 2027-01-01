@@ -214,11 +214,11 @@ impl OimConverter {
             ("documentInfo".to_owned(), JsonValue::Object(doc_info)),
             ("facts".to_owned(), JsonValue::Object(facts_obj)),
         ]);
-        let buf = write_json(&root, &XmlJsonTranscodeOptions::default()).map_err(|e| {
+        let buf = write_json(&root, &XmlJsonTranscodeOptions::default()).map_err(|_e| {
             XbrlError::new(
                 XbrlFailureKind::OimError,
                 "CXML_OIM_JSON_WRITE",
-                format!("Failed to write xBRL-JSON: {e}"),
+                "Failed to write xBRL-JSON.".to_owned(),
             )
         })?;
         Ok(buf.as_slice().to_vec())
@@ -239,11 +239,11 @@ impl OimConverter {
             max_depth: limits.max_depth,
             ..XmlJsonTranscodeOptions::default()
         };
-        let root = parse_json(utf8_json, &j_opts).map_err(|e| {
+        let root = parse_json(utf8_json, &j_opts).map_err(|_e| {
             XbrlError::new(
                 XbrlFailureKind::OimError,
                 "CXML_OIM_JSON_PARSE",
-                format!("Failed to parse xBRL-JSON: {e}"),
+                "Failed to parse xBRL-JSON.".to_owned(),
             )
         })?;
         let entries = root.as_object().ok_or_else(|| {
@@ -519,11 +519,11 @@ impl OimConverter {
                 ),
             ]),
         )]);
-        let meta_buf = write_json(&meta, &XmlJsonTranscodeOptions::default()).map_err(|e| {
+        let meta_buf = write_json(&meta, &XmlJsonTranscodeOptions::default()).map_err(|_e| {
             XbrlError::new(
                 XbrlFailureKind::OimError,
                 "CXML_OIM_CSV_META",
-                format!("Failed to write xBRL-CSV metadata.json: {e}"),
+                "Failed to write xBRL-CSV metadata.json.".to_owned(),
             )
         })?;
 
@@ -618,11 +618,11 @@ impl OimConverter {
     pub fn from_csv(pkg: &XbrlCsvPackage, limits: &XbrlLimits) -> Result<XbrlInstance, XbrlError> {
         limits.validate()?;
         let meta =
-            parse_json(&pkg.metadata_json, &XmlJsonTranscodeOptions::default()).map_err(|e| {
+            parse_json(&pkg.metadata_json, &XmlJsonTranscodeOptions::default()).map_err(|_e| {
                 XbrlError::new(
                     XbrlFailureKind::OimError,
                     "CXML_OIM_CSV_META",
-                    format!("Invalid xBRL-CSV metadata.json: {e}"),
+                    "Invalid xBRL-CSV metadata.json.".to_owned(),
                 )
             })?;
         let entries = meta.as_object().ok_or_else(|| {

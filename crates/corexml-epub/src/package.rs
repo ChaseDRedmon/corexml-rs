@@ -46,10 +46,10 @@ impl<'a> EpubPackage<'a> {
             })?;
 
         let mut container_diagnostics = Vec::new();
-        if let Err(e) = zip.validate_stored_first_entry(Some(EPUB_MEDIA_TYPE)) {
+        if let Err(_e) = zip.validate_stored_first_entry(Some(EPUB_MEDIA_TYPE)) {
             return Err(EpubError::new(
                 EpubFailureKind::InvalidMimetype,
-                format!("Invalid EPUB OCF mimetype entry: {e}"),
+                "Invalid EPUB OCF mimetype entry.".to_owned(),
                 Some("mimetype".to_owned()),
             ));
         }

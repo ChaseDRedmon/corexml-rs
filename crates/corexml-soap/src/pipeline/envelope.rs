@@ -222,9 +222,9 @@ pub fn parse_soap_envelope(
     };
     let mut reader = Utf8XmlReader::from_str(xml, reader_opts).map_err(|err| {
         if err.kind == XmlProcessingFailureKind::InvalidEncoding {
-            SoapFault::data_encoding_unknown(format!("unsupported XML encoding: {err}"))
+            SoapFault::data_encoding_unknown("unsupported XML encoding")
         } else {
-            SoapFault::sender(None, format!("malformed XML: {err}"))
+            SoapFault::sender(None, "malformed XML")
         }
     })?;
 
@@ -246,13 +246,13 @@ pub fn parse_soap_envelope(
     loop {
         let ev_opt = reader.read_event().map_err(|err| {
             if err.kind == XmlProcessingFailureKind::InvalidEncoding {
-                SoapFault::data_encoding_unknown(format!(
-                    "unsupported XML encoding; only UTF-8 is accepted: {err}"
-                ))
+                SoapFault::data_encoding_unknown(
+                    "unsupported XML encoding; only UTF-8 is accepted",
+                )
             } else if err.kind == XmlProcessingFailureKind::DtdProhibited {
                 SoapFault::sender(None, "XML DTD declarations are forbidden")
             } else {
-                SoapFault::sender(None, format!("malformed XML: {err}"))
+                SoapFault::sender(None, "malformed XML")
             }
         })?;
         let pos_before = bom_offset.saturating_add(reader.last_event_start_offset());

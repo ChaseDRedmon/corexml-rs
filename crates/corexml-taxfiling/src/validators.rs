@@ -392,14 +392,14 @@ impl IrsMefValidator {
         };
         let mut zr = match XmlZipPackageReader::open(zip_bytes, zip_limits) {
             Ok(z) => z,
-            Err(e) => {
+            Err(_e) => {
                 let mut diag = DiagCollector::new(options.max_diagnostics);
                 diag.add(
                     "MEF-ZIP-INVALID",
                     TaxDiagnosticSeverity::Error,
                     0,
                     "/",
-                    format!("Invalid IRS MeF ZIP package: {e}"),
+                    "Invalid IRS MeF ZIP package.".to_owned(),
                 );
                 return TaxFilingValidationResult::build(
                     TaxFilingFormat::IrsMef,
@@ -478,12 +478,12 @@ impl IrsMefValidator {
                             diag.add(d.code, d.severity, d.depth, d.path, d.message);
                         }
                     }
-                    Err(e) => diag.add(
+                    Err(_e) => diag.add(
                         "MEF-MANIFEST-READ",
                         TaxDiagnosticSeverity::Error,
                         0,
                         mname,
-                        format!("Failed to read MeF manifest: {e}"),
+                        "Failed to read MeF manifest.".to_owned(),
                     ),
                 }
             }
@@ -507,12 +507,12 @@ impl IrsMefValidator {
                     total_elems = total_elems.saturating_add(stats.elements_processed);
                     max_depth = max_depth.max(stats.max_depth_observed);
                 }
-                Err(e) => diag.add(
+                Err(_e) => diag.add(
                     "MEF-RETURN-READ",
                     TaxDiagnosticSeverity::Error,
                     0,
                     xname,
-                    format!("Failed to read MeF XML entry: {e}"),
+                    "Failed to read MeF XML entry.".to_owned(),
                 ),
             }
         }
@@ -520,13 +520,13 @@ impl IrsMefValidator {
         // Stream-read non-XML attachments through the zip reader so decompression bombs hidden in
         // attachments (e.g., PDFs or binary blobs) are caught under zip limits.
         for aname in &non_xml_entries {
-            if let Err(e) = zr.read_entry_bytes(aname) {
+            if let Err(_e) = zr.read_entry_bytes(aname) {
                 diag.add(
                     "MEF-ATTACHMENT-READ",
                     TaxDiagnosticSeverity::Error,
                     0,
                     aname,
-                    format!("Failed to verify MeF attachment entry: {e}"),
+                    "Failed to verify MeF attachment entry.".to_owned(),
                 );
             }
         }

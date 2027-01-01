@@ -549,10 +549,10 @@ fn compile_validate_action(
             set.add_bytes(None, None, &bytes);
             let compiled = set
                 .compile(&XmlSchemaCompilationOptions::default())
-                .map_err(|err| {
+                .map_err(|_err| {
                     RelaxNgError::new(
                         RelaxNgErrorCode::SchemaCompileError,
-                        format!("NVDL XSD compilation failed: {err}"),
+                        "NVDL XSD compilation failed.".to_owned(),
                     )
                 })?;
             Ok(CompiledValidator::XmlSchema(compiled))
@@ -560,10 +560,10 @@ fn compile_validate_action(
         NvdlValidatorKind::Schematron => {
             let compiled =
                 SchematronSchema::compile(&bytes, &SchematronCompilationOptions::default())
-                    .map_err(|err| {
+                    .map_err(|_err| {
                         RelaxNgError::new(
                             RelaxNgErrorCode::SchemaCompileError,
-                            format!("NVDL Schematron compilation failed: {err}"),
+                            "NVDL Schematron compilation failed.".to_owned(),
                         )
                     })?;
             Ok(CompiledValidator::Schematron(compiled))

@@ -152,7 +152,7 @@ impl IntoResponse for ProblemXml {
             Ok(xml) => Response::builder()
                 .status(self.status)
                 .header(CONTENT_TYPE, PROBLEM_XML_MEDIA_TYPE)
-                .body(Body::from(xml.as_slice().to_vec()))
+                .body(Body::new(corexml_http::ScrubbedBody::new(xml)))
                 .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response()),
             Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
         }

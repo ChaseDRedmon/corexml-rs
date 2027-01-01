@@ -134,3 +134,129 @@ fn stream_reader_enforces_live_bomb_ratio_and_compressed_cap_ignoring_inflated_h
         assert_eq!(e.code, "CXML_ZSTD_LIMIT_COMPRESSED");
     }
 }
+
+struct FaultingWriter {
+    fail_after: usize,
+    written: usize,
+}
+
+impl std::io::Write for FaultingWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.written >= self.fail_after {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "injected write fault",
+            ));
+        }
+        let room = self.fail_after.saturating_sub(self.written);
+        let take = buf.len().min(room);
+        self.written = self.written.saturating_add(take);
+        Ok(take)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::BrokenPipe,
+            "injected flush fault",
+        ))
+    }
+}
+
+struct FaultingReader<'a> {
+    data: &'a [u8],
+    pos: usize,
+    fail_after: usize,
+}
+
+impl std::io::Read for FaultingReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.pos >= self.fail_after {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::ConnectionReset,
+                "injected read fault",
+            ));
+        }
+        let avail = self
+            .fail_after
+            .saturating_sub(self.pos)
+            .min(self.data.len().saturating_sub(self.pos));
+        let take = buf.len().min(avail);
+        if take == 0 {
+            return Ok(0);
+        }
+        if let (Some(dst), Some(src)) = (
+            buf.get_mut(..take),
+            self.data.get(self.pos..self.pos + take),
+        ) {
+            dst.copy_from_slice(src);
+        }
+        self.pos = self.pos.saturating_add(take);
+        Ok(take)
+    }
+}
+
+#[test]
+fn parity_1527_1536_zstd_writer_fault_latch_reader_fault_and_directory_staging_cap() {
+    use corexml_compression::{ZstdXmlDirectoryBuilder, ZstdXmlStreamWriter};
+    use std::io::Write as _;
+
+    // 1. ZstdXmlStreamWriter latches faulted state on flush/write error and refuses finish().
+    let limits = ZstdXmlLimits::default();
+    let mut writer = ZstdXmlStreamWriter::new(
+        FaultingWriter {
+            fail_after: 4,
+            written: 0,
+        },
+        None,
+        &limits,
+    )
+    .ok();
+    if let Some(mut w) = writer.take() {
+        let _ = w.write_all(b"<Data>payload</Data>");
+        assert!(w.flush().is_err());
+        assert!(w.is_faulted());
+        assert!(w.write_all(b"<More/>").is_err());
+        let fin = w.finish();
+        assert!(fin.is_err());
+        if let Err(e) = fin {
+            assert_eq!(e.code, "CXML_ZSTD_ENC_FINISH");
+        }
+    }
+
+    // 2. ZstdXmlStreamReader fails closed on mid-stream I/O fault.
+    if let Ok(comp) = compress_zstd_xml(b"<Order><Id>42</Id></Order>", None, &limits)
+        && let Ok(mut rdr) = ZstdXmlStreamReader::new(
+            FaultingReader {
+                data: comp.as_slice(),
+                pos: 0,
+                fail_after: 4,
+            },
+            None,
+            0,
+            limits.clone(),
+        )
+    {
+        assert!(rdr.read_to_scrubbed_buf().is_err());
+    }
+
+    // 3. ZstdXmlDirectoryBuilder enforces total staged compressed byte cap.
+    let tight = ZstdXmlLimits {
+        max_compressed_bytes: 80,
+        ..ZstdXmlLimits::default()
+    };
+    if let Ok(mut builder) =
+        ZstdXmlDirectoryBuilder::<u32>::new(b"<Dir>", b"</Dir>", None, tight)
+    {
+        let mut hit_cap = false;
+        for idx in 0..32u32 {
+            let frag = format!("<Entry id=\"{idx}\">data-{idx:016x}</Entry>");
+            if let Err(e) = builder.add(idx, frag.as_bytes()) {
+                assert_eq!(e.kind, CompressionFailureKind::LimitExceeded);
+                assert_eq!(e.code, "CXML_ZSTD_LIMIT_COMPRESSED");
+                hit_cap = true;
+                break;
+            }
+        }
+        assert!(hit_cap, "expected directory builder staging cap to trigger");
+    }
+}

@@ -12,7 +12,10 @@ use corexml_xades::{
     XadesSigningOptions, inspect_detached_binary_signature, sign_xades_detached,
     verify_xades_detached, verify_xades_detached_binary_prehashed,
 };
-use corexml_zip::{XmlZipPackageLimits, XmlZipPackageReader, XmlZipPackageWriter};
+use corexml_zip::{
+    XmlZipPackageLimits, XmlZipPackageReader, XmlZipPackageWriter, validate_zip_entry_path,
+    zip_collision_key,
+};
 
 use crate::constants::{
     ASIC_E_MEDIA_TYPE, ASIC_S_MEDIA_TYPE, DEFAULT_SIGNATURES_ENTRY_PATH, MANIFEST_ENTRY_PATH,
@@ -505,6 +508,13 @@ pub fn create_asic_s(
     xades_opts: &XadesSigningOptions,
     zip_limits: XmlZipPackageLimits,
 ) -> Result<ScrubbedBuf, AsicError> {
+    zip_limits.validate()?;
+    if zip_limits.max_entries < 3 {
+        return Err(AsicError::new(
+            AsicFailureKind::ZipFailure,
+            "CXML_ZIP_LIMIT_ENTRIES",
+        ));
+    }
     if data_object
         .entry_path
         .eq_ignore_ascii_case(MIMETYPE_ENTRY_PATH)
@@ -516,6 +526,7 @@ pub fn create_asic_s(
         ));
     }
     let _ = validate_entry_path(&data_object.entry_path, zip_limits.max_path_length, false)?;
+    let _ = validate_zip_entry_path(&data_object.entry_path, &zip_limits)?;
     let encoded_uri =
         encode_entry_path_to_reference_uri(&data_object.entry_path, zip_limits.max_path_length)?;
     let detached = vec![XadesDetachedResource {
@@ -543,12 +554,22 @@ pub fn create_asic_e(
     xades_opts: &XadesSigningOptions,
     zip_limits: XmlZipPackageLimits,
 ) -> Result<ScrubbedBuf, AsicError> {
+    zip_limits.validate()?;
     if data_objects.is_empty() {
         return Err(AsicError::new(
             AsicFailureKind::InvalidContainer,
             "CXML_ASIC_E_EMPTY",
         ));
     }
+    // Pre-validate total entry count (`mimetype` + payloads + `manifest.xml` + `signatures.xml`),
+    // nested archive extensions, and case-colliding paths BEFORE signing.
+    if data_objects.len().saturating_add(3) > zip_limits.max_entries {
+        return Err(AsicError::new(
+            AsicFailureKind::ZipFailure,
+            "CXML_ZIP_LIMIT_ENTRIES",
+        ));
+    }
+    let mut seen_keys = HashSet::with_capacity(data_objects.len());
     let mut manifest_entries = Vec::with_capacity(data_objects.len());
     let mut detached = Vec::with_capacity(data_objects.len().saturating_add(1));
     for obj in data_objects {
@@ -561,6 +582,13 @@ pub fn create_asic_e(
             ));
         }
         let _ = validate_entry_path(&obj.entry_path, zip_limits.max_path_length, true)?;
+        let _ = validate_zip_entry_path(&obj.entry_path, &zip_limits)?;
+        if !seen_keys.insert(zip_collision_key(&obj.entry_path)) {
+            return Err(AsicError::new(
+                AsicFailureKind::ZipFailure,
+                "CXML_ZIP_DUP_ENTRY",
+            ));
+        }
         validate_media_type(&obj.media_type)?;
         let encoded_uri =
             encode_entry_path_to_reference_uri(&obj.entry_path, zip_limits.max_path_length)?;

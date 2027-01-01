@@ -29,10 +29,10 @@ impl Iso20022CatalogSchemaCompiler {
     ) -> Result<XmlCompiledSchema, Iso20022Error> {
         let cat_opts = catalog_options.unwrap_or_default();
         let catalog = XmlCatalog::load_from_directory(root_dir, catalog_rel_path, &cat_opts)
-            .map_err(|e| {
+            .map_err(|_e| {
                 Iso20022Error::new(
                     Iso20022ErrorCode::SchemaValidationFailed,
-                    format!("Failed to load OASIS catalog: {e}"),
+                    "Failed to load OASIS catalog.".to_owned(),
                 )
             })?;
         Self::compile_from_catalog(
@@ -55,10 +55,10 @@ impl Iso20022CatalogSchemaCompiler {
     ) -> Result<XmlCompiledSchema, Iso20022Error> {
         let cat_opts = catalog_options.unwrap_or_default();
         let restricted = CatalogRestrictedResolver::from_directory(catalog, root_dir, cat_opts)
-            .map_err(|e| {
+            .map_err(|_e| {
                 Iso20022Error::new(
                     Iso20022ErrorCode::SchemaValidationFailed,
-                    format!("Failed to initialize catalog resolver: {e}"),
+                    "Failed to initialize catalog resolver.".to_owned(),
                 )
             })?;
         compile_core(&restricted, root_schema_uri, schema_options)
@@ -96,10 +96,10 @@ fn compile_core(
 
     let (status, _, maybe_bytes) = restricted
         .resolve_uri_or_system_bytes(root_schema_uri)
-        .map_err(|e| {
+        .map_err(|_e| {
             Iso20022Error::new(
                 Iso20022ErrorCode::SchemaValidationFailed,
-                format!("Catalog policy rejected root schema URI: {e}"),
+                "Catalog policy rejected root schema URI.".to_owned(),
             )
         })?;
 
@@ -133,10 +133,10 @@ fn compile_core(
 
     let mut opts = schema_options.unwrap_or_default();
     opts.resolver = Some(&resolver);
-    set.compile(&opts).map_err(|e| {
+    set.compile(&opts).map_err(|_e| {
         Iso20022Error::new(
             Iso20022ErrorCode::SchemaValidationFailed,
-            format!("Failed to compile ISO 20022 XSD schema graph: {e}"),
+            "Failed to compile ISO 20022 XSD schema graph.".to_owned(),
         )
     })
 }

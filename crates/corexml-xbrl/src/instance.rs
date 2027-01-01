@@ -953,11 +953,11 @@ pub fn write_xbrl_xml(instance: &XbrlInstance) -> Result<Vec<u8>, XbrlError> {
     };
 
     let mut w = Utf8XmlWriter::new(Utf8XmlWriterOptions::default());
-    let map_w = |e: corexml_core::XmlProcessingError| {
+    let map_w = |_e: corexml_core::XmlProcessingError| {
         XbrlError::new(
             XbrlFailureKind::InvalidXml,
             "CXML_XBRL_WRITE_XML",
-            format!("Failed to serialize XBRL XML: {e}"),
+            "Failed to serialize XBRL XML.".to_owned(),
         )
     };
     w.write_start_element("xbrli:xbrl").map_err(map_w)?;

@@ -30,6 +30,7 @@ pub struct ZstdXmlDirectoryBuilder<K> {
     entries: HashMap<K, ScrubbedBuf>,
     dictionary: Option<ZstdXmlDictionary>,
     limits: ZstdXmlLimits,
+    staged_bytes: u64,
 }
 
 impl<K: Eq + Hash> ZstdXmlDirectoryBuilder<K> {
@@ -43,6 +44,15 @@ impl<K: Eq + Hash> ZstdXmlDirectoryBuilder<K> {
         limits.validate()?;
         let header_frame = compress_raw_fragment(header_utf8, dictionary.as_ref(), &limits)?;
         let footer_frame = compress_raw_fragment(footer_utf8, dictionary.as_ref(), &limits)?;
+        let staged_bytes = u64::try_from(header_frame.len())
+            .unwrap_or(u64::MAX)
+            .saturating_add(u64::try_from(footer_frame.len()).unwrap_or(u64::MAX));
+        if staged_bytes > limits.max_compressed_bytes {
+            return Err(CompressionError::new(
+                CompressionFailureKind::LimitExceeded,
+                "CXML_ZSTD_LIMIT_COMPRESSED",
+            ));
+        }
         Ok(Self {
             header_frame,
             footer_frame,
@@ -50,22 +60,64 @@ impl<K: Eq + Hash> ZstdXmlDirectoryBuilder<K> {
             entries: HashMap::new(),
             dictionary,
             limits,
+            staged_bytes,
         })
     }
 
     /// Sets an exact precompressed empty-document frame returned when no keys are selected.
     pub fn set_empty_document(&mut self, empty_utf8: &[u8]) -> Result<(), CompressionError> {
-        self.empty_frame = Some(compress_raw_fragment(
-            empty_utf8,
-            self.dictionary.as_ref(),
-            &self.limits,
-        )?);
+        let frame = compress_raw_fragment(empty_utf8, self.dictionary.as_ref(), &self.limits)?;
+        let prev_len = self
+            .empty_frame
+            .as_ref()
+            .map_or(0u64, |b| u64::try_from(b.len()).unwrap_or(u64::MAX));
+        let new_len = u64::try_from(frame.len()).unwrap_or(u64::MAX);
+        let next_total = self
+            .staged_bytes
+            .saturating_sub(prev_len)
+            .checked_add(new_len)
+            .ok_or_else(|| {
+                CompressionError::new(
+                    CompressionFailureKind::LimitExceeded,
+                    "CXML_ZSTD_LIMIT_COMPRESSED",
+                )
+            })?;
+        if next_total > self.limits.max_compressed_bytes {
+            return Err(CompressionError::new(
+                CompressionFailureKind::LimitExceeded,
+                "CXML_ZSTD_LIMIT_COMPRESSED",
+            ));
+        }
+        self.staged_bytes = next_total;
+        self.empty_frame = Some(frame);
         Ok(())
     }
 
     /// Compresses and stores an entry or page fragment under `key`.
     pub fn add(&mut self, key: K, fragment_utf8: &[u8]) -> Result<(), CompressionError> {
         let frame = compress_raw_fragment(fragment_utf8, self.dictionary.as_ref(), &self.limits)?;
+        let prev_len = self
+            .entries
+            .get(&key)
+            .map_or(0u64, |b| u64::try_from(b.len()).unwrap_or(u64::MAX));
+        let new_len = u64::try_from(frame.len()).unwrap_or(u64::MAX);
+        let next_total = self
+            .staged_bytes
+            .saturating_sub(prev_len)
+            .checked_add(new_len)
+            .ok_or_else(|| {
+                CompressionError::new(
+                    CompressionFailureKind::LimitExceeded,
+                    "CXML_ZSTD_LIMIT_COMPRESSED",
+                )
+            })?;
+        if next_total > self.limits.max_compressed_bytes {
+            return Err(CompressionError::new(
+                CompressionFailureKind::LimitExceeded,
+                "CXML_ZSTD_LIMIT_COMPRESSED",
+            ));
+        }
+        self.staged_bytes = next_total;
         self.entries.insert(key, frame);
         Ok(())
     }

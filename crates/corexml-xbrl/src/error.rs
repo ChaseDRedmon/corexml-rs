@@ -647,7 +647,7 @@ pub(crate) fn parse_doc_strict(
             XbrlError::new(
                 XbrlFailureKind::InvalidXml,
                 "CXML_XBRL_INVALID_XML",
-                format!("Failed to parse XBRL XML: {err}"),
+                "Failed to parse XBRL XML.".to_owned(),
             )
         }
     })

@@ -73,14 +73,14 @@ impl En16931Validator {
         };
         let xades_res = match verify_xades(signed_utf8_xml, trust_policy, xades_opts) {
             Ok(r) => r,
-            Err(e) => {
+            Err(_e) => {
                 return EInvoicingValidationResult::build(
                     EInvoicingProfile::En16931,
                     vec![EInvoicingFinding::new(
                         "SIG-VERIFY",
                         EInvoicingSeverity::Error,
                         "/",
-                        format!("XAdES signature verification failed: {e}"),
+                        "XAdES signature verification failed.".to_owned(),
                     )],
                     false,
                 );
@@ -126,14 +126,14 @@ impl En16931Validator {
         };
         let asic_res = match verify_asic_container(asic_bytes, &asic_opts) {
             Ok(r) => r,
-            Err(e) => {
+            Err(_e) => {
                 return EInvoicingValidationResult::build(
                     EInvoicingProfile::En16931,
                     vec![EInvoicingFinding::new(
                         "ASIC-VERIFY",
                         EInvoicingSeverity::Error,
                         "/",
-                        format!("ASiC container verification failed: {e}"),
+                        "ASiC container verification failed.".to_owned(),
                     )],
                     false,
                 );
@@ -161,14 +161,14 @@ impl En16931Validator {
 
         let mut zr = match XmlZipPackageReader::open(asic_bytes, options.asic_zip_limits.clone()) {
             Ok(z) => z,
-            Err(e) => {
+            Err(_e) => {
                 let mut r = EInvoicingValidationResult::build(
                     EInvoicingProfile::En16931,
                     vec![EInvoicingFinding::new(
                         "ASIC-READ",
                         EInvoicingSeverity::Error,
                         xml_path,
-                        format!("Failed to reopen verified ASiC container: {e}"),
+                        "Failed to reopen verified ASiC container.".to_owned(),
                     )],
                     false,
                 );
@@ -178,14 +178,14 @@ impl En16931Validator {
         };
         let entry_bytes = match zr.read_entry_bytes(&xml_path) {
             Ok(b) => b,
-            Err(e) => {
+            Err(_e) => {
                 let mut r = EInvoicingValidationResult::build(
                     EInvoicingProfile::En16931,
                     vec![EInvoicingFinding::new(
                         "ASIC-READ",
                         EInvoicingSeverity::Error,
                         xml_path,
-                        format!("Failed to read verified XML entry: {e}"),
+                        "Failed to read verified XML entry.".to_owned(),
                     )],
                     false,
                 );
@@ -1036,12 +1036,12 @@ fn run_schematron(
     };
     let report = match schema.validate_document(doc, &val_opts) {
         Ok(r) => r,
-        Err(e) => {
+        Err(_e) => {
             c.add(
                 "SCH-EVAL",
                 EInvoicingSeverity::Error,
                 "/",
-                format!("Failed to evaluate Schematron rules: {e}"),
+                "Failed to evaluate Schematron rules.".to_owned(),
             );
             return;
         }
