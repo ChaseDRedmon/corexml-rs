@@ -1,11 +1,8 @@
 //! Integration tests for `corexml-niem`.
 
-use std::fs;
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use corexml_niem::{
     CTAS_30_NAMESPACE, CTAS_60_NAMESPACE, CTAS_TARGET_EXT_52, CTAS_TARGET_EXT_60,
-    CTAS_TARGET_REF_60, NiemConformanceTargetValidator, NiemError, NiemIepdOptions, NiemIepdReader,
+    CTAS_TARGET_REF_60, NiemConformanceTargetValidator, NiemIepdOptions, NiemIepdReader,
     NiemVersion,
 };
 use corexml_schema::XmlSchemaValidationOptions;
@@ -202,6 +199,11 @@ fn reads_iepd_zip_compiles_offline_schema_and_validates_instance() {
 #[cfg(unix)]
 #[test]
 fn reads_iepd_directory_and_rejects_symlinks() {
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use corexml_niem::NiemError;
+
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
