@@ -149,8 +149,8 @@ pub(crate) fn expand_deserialize(input: &DeriveInput) -> syn::Result<TokenStream
                                         __child.namespace_uri.as_deref(),
                                     ) {
                                         if #seen_ident && __session.options().reject_duplicate_elements {
-                                            return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                                #krate::XmlSerdeErrorKind::DuplicateMember,
+                                            return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                                #krate::XmlSerializerErrorKind::DuplicateMember,
                                                 "Duplicate XML choice element.",
                                             ));
                                         }
@@ -193,8 +193,8 @@ pub(crate) fn expand_deserialize(input: &DeriveInput) -> syn::Result<TokenStream
                                         __child.namespace_uri.as_deref(),
                                     ) {
                                         if #seen_ident && __session.options().reject_duplicate_elements {
-                                            return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                                #krate::XmlSerdeErrorKind::DuplicateMember,
+                                            return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                                #krate::XmlSerializerErrorKind::DuplicateMember,
                                                 "Duplicate XML choice element.",
                                             ));
                                         }
@@ -213,8 +213,8 @@ pub(crate) fn expand_deserialize(input: &DeriveInput) -> syn::Result<TokenStream
                                         #field_ident: match #var_ident {
                                             ::core::option::Option::Some(__v) => __v,
                                             ::core::option::Option::None => {
-                                                return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                                    #krate::XmlSerdeErrorKind::MissingRequiredMember,
+                                                return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                                    #krate::XmlSerializerErrorKind::MissingRequiredMember,
                                                     "Missing required XML choice element.",
                                                 ));
                                             }
@@ -241,15 +241,15 @@ pub(crate) fn expand_deserialize(input: &DeriveInput) -> syn::Result<TokenStream
                                     child_arms.push(quote! {
                                     if __child.local_name == #wire && #child_ns_cond {
                                         if #seen_ident && __session.options().reject_duplicate_elements {
-                                            return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                                #krate::XmlSerdeErrorKind::DuplicateMember,
+                                            return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                                #krate::XmlSerializerErrorKind::DuplicateMember,
                                                 "Duplicate XML element.",
                                             ));
                                         }
                                         if __child.is_nil {
                                             if !#nillable && __session.options().strict_xsi_nil {
-                                                return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                                    #krate::XmlSerdeErrorKind::NilViolation,
+                                                return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                                    #krate::XmlSerializerErrorKind::NilViolation,
                                                     "xsi:nil='true' is not permitted on non-nillable element.",
                                                 ));
                                             }
@@ -275,14 +275,14 @@ pub(crate) fn expand_deserialize(input: &DeriveInput) -> syn::Result<TokenStream
                                     child_arms.push(quote! {
                                     if __child.local_name == #wire && #child_ns_cond {
                                         if #seen_ident && __session.options().reject_duplicate_elements {
-                                            return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                                #krate::XmlSerdeErrorKind::DuplicateMember,
+                                            return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                                #krate::XmlSerializerErrorKind::DuplicateMember,
                                                 "Duplicate XML element.",
                                             ));
                                         }
                                         if __child.is_nil && !#nillable {
-                                            return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                                #krate::XmlSerdeErrorKind::NilViolation,
+                                            return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                                #krate::XmlSerializerErrorKind::NilViolation,
                                                 "xsi:nil='true' is not permitted on non-nillable element.",
                                             ));
                                         }
@@ -301,8 +301,8 @@ pub(crate) fn expand_deserialize(input: &DeriveInput) -> syn::Result<TokenStream
                                         #field_ident: match #var_ident {
                                             ::core::option::Option::Some(__v) => __v,
                                             ::core::option::Option::None => {
-                                                return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                                    #krate::XmlSerdeErrorKind::MissingRequiredMember,
+                                                return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                                    #krate::XmlSerializerErrorKind::MissingRequiredMember,
                                                     "Missing required XML element.",
                                                 ));
                                             }
@@ -328,8 +328,8 @@ pub(crate) fn expand_deserialize(input: &DeriveInput) -> syn::Result<TokenStream
                                     attr_arms.push(quote! {
                                     if __attr.local_name == #wire && #ns_cond {
                                         if #seen_ident {
-                                            return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                                #krate::XmlSerdeErrorKind::DuplicateMember,
+                                            return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                                #krate::XmlSerializerErrorKind::DuplicateMember,
                                                 "Duplicate XML attribute.",
                                             ));
                                         }
@@ -349,8 +349,8 @@ pub(crate) fn expand_deserialize(input: &DeriveInput) -> syn::Result<TokenStream
                                     attr_arms.push(quote! {
                                     if __attr.local_name == #wire && #ns_cond {
                                         if #seen_ident {
-                                            return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                                #krate::XmlSerdeErrorKind::DuplicateMember,
+                                            return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                                #krate::XmlSerializerErrorKind::DuplicateMember,
                                                 "Duplicate XML attribute.",
                                             ));
                                         }
@@ -372,8 +372,8 @@ pub(crate) fn expand_deserialize(input: &DeriveInput) -> syn::Result<TokenStream
                                         #field_ident: match #var_ident {
                                             ::core::option::Option::Some(__v) => __v,
                                             ::core::option::Option::None => {
-                                                return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                                    #krate::XmlSerdeErrorKind::MissingRequiredMember,
+                                                return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                                    #krate::XmlSerializerErrorKind::MissingRequiredMember,
                                                     "Missing required XML attribute.",
                                                 ));
                                             }
@@ -396,8 +396,8 @@ pub(crate) fn expand_deserialize(input: &DeriveInput) -> syn::Result<TokenStream
                                 text_arm = Some(quote! {
                                     let __next_len = #var_ident.len().saturating_add(__text.len());
                                     if __next_len > __session.options().max_text_bytes {
-                                        return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                            #krate::XmlSerdeErrorKind::LimitExceeded,
+                                        return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                            #krate::XmlSerializerErrorKind::LimitExceeded,
                                             "Element text exceeds max_text_bytes.",
                                         ));
                                     }
@@ -455,15 +455,15 @@ pub(crate) fn expand_deserialize(input: &DeriveInput) -> syn::Result<TokenStream
                                     child_arms.push(quote! {
                                     if __child.local_name == #wire && #child_ns_cond {
                                         if #seen_ident && __session.options().reject_duplicate_elements {
-                                            return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                                #krate::XmlSerdeErrorKind::DuplicateMember,
+                                            return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                                #krate::XmlSerializerErrorKind::DuplicateMember,
                                                 "Duplicate XML element.",
                                             ));
                                         }
                                         if __child.is_nil {
                                             if !#nillable && __session.options().strict_xsi_nil {
-                                                return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                                    #krate::XmlSerdeErrorKind::NilViolation,
+                                                return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                                    #krate::XmlSerializerErrorKind::NilViolation,
                                                     "xsi:nil='true' is not permitted on non-nillable element.",
                                                 ));
                                             }
@@ -489,14 +489,14 @@ pub(crate) fn expand_deserialize(input: &DeriveInput) -> syn::Result<TokenStream
                                         child_arms.push(quote! {
                                         if __child.local_name == #wire && #child_ns_cond {
                                             if #seen_ident && __session.options().reject_duplicate_elements {
-                                                return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                                    #krate::XmlSerdeErrorKind::DuplicateMember,
+                                                return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                                    #krate::XmlSerializerErrorKind::DuplicateMember,
                                                     "Duplicate XML wrapper element.",
                                                 ));
                                             }
                                             if __child.is_nil {
-                                                return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                                    #krate::XmlSerdeErrorKind::NilViolation,
+                                                return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                                    #krate::XmlSerializerErrorKind::NilViolation,
                                                     "xsi:nil='true' is not permitted on non-nillable element.",
                                                 ));
                                             }
@@ -504,8 +504,8 @@ pub(crate) fn expand_deserialize(input: &DeriveInput) -> syn::Result<TokenStream
                                                 match __ev {
                                                     #krate::ChildEvent::StartElement(__inner) => {
                                                         if __inner.local_name != #item_name {
-                                                            return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                                                #krate::XmlSerdeErrorKind::UnexpectedElement,
+                                                            return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                                                #krate::XmlSerializerErrorKind::UnexpectedElement,
                                                                 "Unexpected item element inside wrapped XML collection.",
                                                             ));
                                                         }
@@ -516,8 +516,8 @@ pub(crate) fn expand_deserialize(input: &DeriveInput) -> syn::Result<TokenStream
                                                     }
                                                     #krate::ChildEvent::Text(__t) => {
                                                         if !#krate::is_only_xml_whitespace(__t.as_str()) {
-                                                            return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                                                #krate::XmlSerdeErrorKind::InvalidScalar,
+                                                            return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                                                #krate::XmlSerializerErrorKind::InvalidScalar,
                                                                 "Unexpected character data inside wrapped XML collection.",
                                                             ));
                                                         }
@@ -536,8 +536,8 @@ pub(crate) fn expand_deserialize(input: &DeriveInput) -> syn::Result<TokenStream
                                         child_arms.push(quote! {
                                         if __child.local_name == #wire && #child_ns_cond {
                                             if __child.is_nil {
-                                                return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                                    #krate::XmlSerdeErrorKind::NilViolation,
+                                                return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                                    #krate::XmlSerializerErrorKind::NilViolation,
                                                     "xsi:nil='true' is not permitted on non-nillable element.",
                                                 ));
                                             }
@@ -561,14 +561,14 @@ pub(crate) fn expand_deserialize(input: &DeriveInput) -> syn::Result<TokenStream
                                     child_arms.push(quote! {
                                     if __child.local_name == #wire && #child_ns_cond {
                                         if #seen_ident && __session.options().reject_duplicate_elements {
-                                            return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                                #krate::XmlSerdeErrorKind::DuplicateMember,
+                                            return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                                #krate::XmlSerializerErrorKind::DuplicateMember,
                                                 "Duplicate XML element.",
                                             ));
                                         }
                                         if __child.is_nil && !#nillable {
-                                            return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                                #krate::XmlSerdeErrorKind::NilViolation,
+                                            return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                                #krate::XmlSerializerErrorKind::NilViolation,
                                                 "xsi:nil='true' is not permitted on non-nillable element.",
                                             ));
                                         }
@@ -587,8 +587,8 @@ pub(crate) fn expand_deserialize(input: &DeriveInput) -> syn::Result<TokenStream
                                         #field_ident: match #var_ident {
                                             ::core::option::Option::Some(__v) => __v,
                                             ::core::option::Option::None => {
-                                                return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                                    #krate::XmlSerdeErrorKind::MissingRequiredMember,
+                                                return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                                    #krate::XmlSerializerErrorKind::MissingRequiredMember,
                                                     "Missing required XML element.",
                                                 ));
                                             }
@@ -613,8 +613,8 @@ pub(crate) fn expand_deserialize(input: &DeriveInput) -> syn::Result<TokenStream
                         Some(t) => t,
                         None => quote! {
                             if !#krate::is_only_xml_whitespace(__text.as_str()) {
-                                return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                    #krate::XmlSerdeErrorKind::InvalidScalar,
+                                return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                    #krate::XmlSerializerErrorKind::InvalidScalar,
                                     "Unexpected non-whitespace character data.",
                                 ));
                             }
@@ -634,8 +634,8 @@ pub(crate) fn expand_deserialize(input: &DeriveInput) -> syn::Result<TokenStream
                         },
                         None => quote! {
                             if __reject_unknown {
-                                return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                    #krate::XmlSerdeErrorKind::UnexpectedAttribute,
+                                return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                    #krate::XmlSerializerErrorKind::UnexpectedAttribute,
                                     "Unexpected XML attribute.",
                                 ));
                             }
@@ -651,8 +651,8 @@ pub(crate) fn expand_deserialize(input: &DeriveInput) -> syn::Result<TokenStream
                         },
                         None => quote! {
                             if __reject_unknown {
-                                return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                    #krate::XmlSerdeErrorKind::UnexpectedElement,
+                                return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                    #krate::XmlSerializerErrorKind::UnexpectedElement,
                                     "Unexpected XML element.",
                                 ));
                             }
@@ -678,10 +678,10 @@ pub(crate) fn expand_deserialize(input: &DeriveInput) -> syn::Result<TokenStream
                             fn deserialize_xml_element(
                                 __session: &mut #krate::XmlReadSession<'_>,
                                 __start: &#krate::StartTagInfo,
-                            ) -> ::core::result::Result<Self, #krate::XmlSerdeError> {
+                            ) -> ::core::result::Result<Self, #krate::XmlSerializerError> {
                                 if __start.is_nil {
-                                    return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                        #krate::XmlSerdeErrorKind::NilViolation,
+                                    return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                        #krate::XmlSerializerErrorKind::NilViolation,
                                         "xsi:nil='true' is not permitted on non-nillable element.",
                                     ));
                                 }
@@ -749,7 +749,7 @@ pub(crate) fn expand_deserialize(input: &DeriveInput) -> syn::Result<TokenStream
                             fn deserialize_xml_element(
                                 __session: &mut #krate::XmlReadSession<'_>,
                                 __start: &#krate::StartTagInfo,
-                            ) -> ::core::result::Result<Self, #krate::XmlSerdeError> {
+                            ) -> ::core::result::Result<Self, #krate::XmlSerializerError> {
                                 let __inner = <#inner_ty as #krate::XmlDeserialize>::deserialize_xml_element(__session, __start)?;
                                 ::core::result::Result::Ok(Self(__inner))
                             }
@@ -805,12 +805,12 @@ pub(crate) fn expand_deserialize(input: &DeriveInput) -> syn::Result<TokenStream
                     impl #impl_generics #krate::XmlScalarDeserialize for #ident #ty_generics #where_clause {
                         fn from_xml_scalar(
                             __value: &str,
-                            _options: &#krate::XmlSerdeOptions,
-                        ) -> ::core::result::Result<Self, #krate::XmlSerdeError> {
+                            _options: &#krate::XmlSerializerOptions,
+                        ) -> ::core::result::Result<Self, #krate::XmlSerializerError> {
                             match __value {
                                 #(#arms)*
-                                _ => ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                    #krate::XmlSerdeErrorKind::InvalidEnumVariant,
+                                _ => ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                    #krate::XmlSerializerErrorKind::InvalidEnumVariant,
                                     "Unknown XML enum variant.",
                                 )),
                             }
@@ -829,10 +829,10 @@ pub(crate) fn expand_deserialize(input: &DeriveInput) -> syn::Result<TokenStream
                         fn deserialize_xml_element(
                             __session: &mut #krate::XmlReadSession<'_>,
                             __start: &#krate::StartTagInfo,
-                        ) -> ::core::result::Result<Self, #krate::XmlSerdeError> {
+                        ) -> ::core::result::Result<Self, #krate::XmlSerializerError> {
                             if __start.is_nil {
-                                return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                    #krate::XmlSerdeErrorKind::NilViolation,
+                                return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                    #krate::XmlSerializerErrorKind::NilViolation,
                                     "xsi:nil='true' is not permitted on non-nillable enum.",
                                 ));
                             }
@@ -915,16 +915,16 @@ pub(crate) fn expand_deserialize(input: &DeriveInput) -> syn::Result<TokenStream
                         fn deserialize_xml_element(
                             __session: &mut #krate::XmlReadSession<'_>,
                             __start: &#krate::StartTagInfo,
-                        ) -> ::core::result::Result<Self, #krate::XmlSerdeError> {
+                        ) -> ::core::result::Result<Self, #krate::XmlSerializerError> {
                             if __start.is_nil {
-                                return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                    #krate::XmlSerdeErrorKind::NilViolation,
+                                return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                    #krate::XmlSerializerErrorKind::NilViolation,
                                     "xsi:nil='true' is not permitted on non-nillable polymorphic element.",
                                 ));
                             }
                             let __disc_attr = #extract_disc.ok_or_else(|| {
-                                #krate::XmlSerdeError::new(
-                                    #krate::XmlSerdeErrorKind::UnknownPolymorphicType,
+                                #krate::XmlSerializerError::new(
+                                    #krate::XmlSerializerErrorKind::UnknownPolymorphicType,
                                     "Missing required polymorphic discriminator attribute.",
                                 )
                             })?;
@@ -935,8 +935,8 @@ pub(crate) fn expand_deserialize(input: &DeriveInput) -> syn::Result<TokenStream
                             };
                             match __local {
                                 #(#arms)*
-                                _ => ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                    #krate::XmlSerdeErrorKind::UnknownPolymorphicType,
+                                _ => ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                    #krate::XmlSerializerErrorKind::UnknownPolymorphicType,
                                     "Disallowed or unknown polymorphic XML type discriminator.",
                                 )),
                             }
@@ -1027,16 +1027,16 @@ pub(crate) fn expand_deserialize(input: &DeriveInput) -> syn::Result<TokenStream
                         fn deserialize_xml_choice(
                             __session: &mut #krate::XmlReadSession<'_>,
                             __child: &#krate::StartTagInfo,
-                        ) -> ::core::result::Result<Self, #krate::XmlSerdeError> {
+                        ) -> ::core::result::Result<Self, #krate::XmlSerializerError> {
                             if __child.is_nil {
-                                return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                    #krate::XmlSerdeErrorKind::NilViolation,
+                                return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                    #krate::XmlSerializerErrorKind::NilViolation,
                                     "xsi:nil='true' is not permitted on non-nillable choice element.",
                                 ));
                             }
                             #(#choice_decode_arms)*
-                            ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                #krate::XmlSerdeErrorKind::InvalidEnumVariant,
+                            ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                #krate::XmlSerializerErrorKind::InvalidEnumVariant,
                                 "Unknown XML choice variant element.",
                             ))
                         }
@@ -1061,10 +1061,10 @@ pub(crate) fn expand_deserialize(input: &DeriveInput) -> syn::Result<TokenStream
                     fn deserialize_xml_element(
                         __session: &mut #krate::XmlReadSession<'_>,
                         __start: &#krate::StartTagInfo,
-                    ) -> ::core::result::Result<Self, #krate::XmlSerdeError> {
+                    ) -> ::core::result::Result<Self, #krate::XmlSerializerError> {
                         if __start.is_nil {
-                            return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                #krate::XmlSerdeErrorKind::NilViolation,
+                            return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                #krate::XmlSerializerErrorKind::NilViolation,
                                 "xsi:nil='true' is not permitted on non-nillable union element.",
                             ));
                         }
@@ -1073,24 +1073,24 @@ pub(crate) fn expand_deserialize(input: &DeriveInput) -> syn::Result<TokenStream
                             match __ev {
                                 #krate::ChildEvent::StartElement(__child) => {
                                     if __result.is_some() {
-                                        return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                            #krate::XmlSerdeErrorKind::DuplicateMember,
+                                        return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                            #krate::XmlSerializerErrorKind::DuplicateMember,
                                             "Expected exactly one variant element inside XML union.",
                                         ));
                                     }
                                     let mut __matched = false;
                                     #(#arms)*
                                     if !__matched {
-                                        return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                            #krate::XmlSerdeErrorKind::InvalidEnumVariant,
+                                        return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                            #krate::XmlSerializerErrorKind::InvalidEnumVariant,
                                             "Unknown XML union variant element.",
                                         ));
                                     }
                                 }
                                 #krate::ChildEvent::Text(__t) => {
                                     if !#krate::is_only_xml_whitespace(__t.as_str()) {
-                                        return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                            #krate::XmlSerdeErrorKind::InvalidScalar,
+                                        return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                            #krate::XmlSerializerErrorKind::InvalidScalar,
                                             "Unexpected character data inside XML union element.",
                                         ));
                                     }
@@ -1100,8 +1100,8 @@ pub(crate) fn expand_deserialize(input: &DeriveInput) -> syn::Result<TokenStream
                         }
                         match __result {
                             ::core::option::Option::Some(__v) => ::core::result::Result::Ok(__v),
-                            ::core::option::Option::None => ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                #krate::XmlSerdeErrorKind::MissingRequiredMember,
+                            ::core::option::Option::None => ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                #krate::XmlSerializerErrorKind::MissingRequiredMember,
                                 "Missing variant element inside XML union.",
                             )),
                         }
@@ -1188,8 +1188,8 @@ fn build_fast_deserialize_methods(
                     attr_arms.push(quote! {
                         #wire => {
                             if #seen_ident {
-                                return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                    #krate::XmlSerdeErrorKind::DuplicateMember,
+                                return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                    #krate::XmlSerializerErrorKind::DuplicateMember,
                                     "Duplicate XML attribute.",
                                 ));
                             }
@@ -1210,8 +1210,8 @@ fn build_fast_deserialize_methods(
                     attr_arms.push(quote! {
                         #wire => {
                             if #seen_ident {
-                                return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                    #krate::XmlSerdeErrorKind::DuplicateMember,
+                                return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                    #krate::XmlSerializerErrorKind::DuplicateMember,
                                     "Duplicate XML attribute.",
                                 ));
                             }
@@ -1234,8 +1234,8 @@ fn build_fast_deserialize_methods(
                             #field_ident: match #var_ident {
                                 ::core::option::Option::Some(__v) => __v,
                                 ::core::option::Option::None => {
-                                    return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                        #krate::XmlSerdeErrorKind::MissingRequiredMember,
+                                    return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                        #krate::XmlSerializerErrorKind::MissingRequiredMember,
                                         "Missing required XML attribute.",
                                     ));
                                 }
@@ -1254,8 +1254,8 @@ fn build_fast_deserialize_methods(
                     let __tstr = __reader.normalize_text(__raw, __esc)?;
                     let __next_len = #var_ident.len().saturating_add(__tstr.len());
                     if __next_len > __opts.max_text_bytes {
-                        return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                            #krate::XmlSerdeErrorKind::LimitExceeded,
+                        return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                            #krate::XmlSerializerErrorKind::LimitExceeded,
                             "Element text exceeds max_text_bytes.",
                         ));
                     }
@@ -1305,15 +1305,15 @@ fn build_fast_deserialize_methods(
                     child_arms.push(quote! {
                         #wire if #child_ns_cond => {
                             if #seen_ident && __reader.options().reject_duplicate_elements {
-                                return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                    #krate::XmlSerdeErrorKind::DuplicateMember,
+                                return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                    #krate::XmlSerializerErrorKind::DuplicateMember,
                                     "Duplicate XML element.",
                                 ));
                             }
                             if __child.is_nil {
                                 if !#nillable && __reader.options().strict_xsi_nil {
-                                    return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                        #krate::XmlSerdeErrorKind::NilViolation,
+                                    return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                        #krate::XmlSerializerErrorKind::NilViolation,
                                         "xsi:nil='true' is not permitted on non-nillable element.",
                                     ));
                                 }
@@ -1350,14 +1350,14 @@ fn build_fast_deserialize_methods(
                         child_arms.push(quote! {
                             #wire if #child_ns_cond => {
                                 if #seen_ident && __reader.options().reject_duplicate_elements {
-                                    return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                        #krate::XmlSerdeErrorKind::DuplicateMember,
+                                    return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                        #krate::XmlSerializerErrorKind::DuplicateMember,
                                         "Duplicate XML wrapper element.",
                                     ));
                                 }
                                 if __child.is_nil {
-                                    return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                        #krate::XmlSerdeErrorKind::NilViolation,
+                                    return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                        #krate::XmlSerializerErrorKind::NilViolation,
                                         "xsi:nil='true' is not permitted on non-nillable element.",
                                     ));
                                 }
@@ -1372,14 +1372,14 @@ fn build_fast_deserialize_methods(
                                         )? {
                                             #krate::FastChildOutcome::StartElement(__inner) => {
                                                 if __inner.local_name != #item_name {
-                                                    return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                                        #krate::XmlSerdeErrorKind::UnexpectedElement,
+                                                    return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                                        #krate::XmlSerializerErrorKind::UnexpectedElement,
                                                         "Unexpected item element inside wrapped XML collection.",
                                                     ));
                                                 }
                                                 if #var_ident.len().saturating_add(1) > __reader.options().max_collection_items {
-                                                    return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                                        #krate::XmlSerdeErrorKind::LimitExceeded,
+                                                    return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                                        #krate::XmlSerializerErrorKind::LimitExceeded,
                                                         "XML collection exceeds max_collection_items.",
                                                     ));
                                                 }
@@ -1399,8 +1399,8 @@ fn build_fast_deserialize_methods(
                                             #krate::FastChildOutcome::Text { raw: __tr, is_escaped: __te } => {
                                                 let __ts = __reader.normalize_text(__tr, __te)?;
                                                 if !#krate::is_only_xml_whitespace(__ts) {
-                                                    return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                                        #krate::XmlSerdeErrorKind::InvalidScalar,
+                                                    return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                                        #krate::XmlSerializerErrorKind::InvalidScalar,
                                                         "Unexpected character data inside wrapped XML collection.",
                                                     ));
                                                 }
@@ -1420,14 +1420,14 @@ fn build_fast_deserialize_methods(
                         child_arms.push(quote! {
                             #wire if #child_ns_cond => {
                                 if __child.is_nil {
-                                    return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                        #krate::XmlSerdeErrorKind::NilViolation,
+                                    return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                        #krate::XmlSerializerErrorKind::NilViolation,
                                         "xsi:nil='true' is not permitted on non-nillable element.",
                                     ));
                                 }
                                 if #var_ident.len().saturating_add(1) > __reader.options().max_collection_items {
-                                    return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                        #krate::XmlSerdeErrorKind::LimitExceeded,
+                                    return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                        #krate::XmlSerializerErrorKind::LimitExceeded,
                                         "XML collection exceeds max_collection_items.",
                                     ));
                                 }
@@ -1487,14 +1487,14 @@ fn build_fast_deserialize_methods(
                     child_arms.push(quote! {
                         #wire if #child_ns_cond => {
                             if #seen_ident && __reader.options().reject_duplicate_elements {
-                                return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                    #krate::XmlSerdeErrorKind::DuplicateMember,
+                                return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                    #krate::XmlSerializerErrorKind::DuplicateMember,
                                     "Duplicate XML element.",
                                 ));
                             }
                             if __child.is_nil && !#nillable {
-                                return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                    #krate::XmlSerdeErrorKind::NilViolation,
+                                return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                    #krate::XmlSerializerErrorKind::NilViolation,
                                     "xsi:nil='true' is not permitted on non-nillable element.",
                                 ));
                             }
@@ -1512,8 +1512,8 @@ fn build_fast_deserialize_methods(
                             #field_ident: match #var_ident {
                                 ::core::option::Option::Some(__v) => __v,
                                 ::core::option::Option::None => {
-                                    return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                        #krate::XmlSerdeErrorKind::MissingRequiredMember,
+                                    return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                        #krate::XmlSerializerErrorKind::MissingRequiredMember,
                                         "Missing required XML element.",
                                     ));
                                 }
@@ -1550,8 +1550,8 @@ fn build_fast_deserialize_methods(
                     #(#attr_arms)*
                     _ => {
                         if __reject_unknown {
-                            return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                #krate::XmlSerdeErrorKind::UnexpectedAttribute,
+                            return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                #krate::XmlSerializerErrorKind::UnexpectedAttribute,
                                 "Unexpected XML attribute.",
                             ));
                         }
@@ -1562,8 +1562,8 @@ fn build_fast_deserialize_methods(
     } else {
         quote! {
             if __reject_unknown && !__reader.attrs().is_empty() {
-                return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                    #krate::XmlSerdeErrorKind::UnexpectedAttribute,
+                return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                    #krate::XmlSerializerErrorKind::UnexpectedAttribute,
                     "Unexpected XML attribute.",
                 ));
             }
@@ -1575,8 +1575,8 @@ fn build_fast_deserialize_methods(
         None => quote! {
             let __ts = __reader.normalize_text(__raw, __esc)?;
             if !#krate::is_only_xml_whitespace(__ts) {
-                return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                    #krate::XmlSerdeErrorKind::InvalidScalar,
+                return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                    #krate::XmlSerializerErrorKind::InvalidScalar,
                     "Unexpected non-whitespace character data.",
                 ));
             }
@@ -1589,7 +1589,7 @@ fn build_fast_deserialize_methods(
             __reader: &mut #krate::FastXmlReader<'__xml>,
             __expected_root: ::core::option::Option<&str>,
             __expected_ns: ::core::option::Option<&str>,
-        ) -> ::core::result::Result<::core::option::Option<Self>, #krate::XmlSerdeError> {
+        ) -> ::core::result::Result<::core::option::Option<Self>, #krate::XmlSerializerError> {
             if !__reader.skip_prolog_to_root()? {
                 return ::core::result::Result::Ok(::core::option::Option::None);
             }
@@ -1600,16 +1600,16 @@ fn build_fast_deserialize_methods(
             if let ::core::option::Option::Some(__exp) = __expected_root
                 && __tag.local_name != __exp
             {
-                return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                    #krate::XmlSerdeErrorKind::UnexpectedElement,
+                return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                    #krate::XmlSerializerErrorKind::UnexpectedElement,
                     "Root XML element local name does not match expected type.",
                 ));
             }
             if let ::core::option::Option::Some(__ens) = __expected_ns
                 && __tag.default_ns_in_scope != ::core::option::Option::Some(__ens)
             {
-                return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                    #krate::XmlSerdeErrorKind::UnexpectedElement,
+                return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                    #krate::XmlSerializerErrorKind::UnexpectedElement,
                     "Root XML element namespace does not match expected type.",
                 ));
             }
@@ -1638,10 +1638,10 @@ fn build_fast_deserialize_methods(
             __is_nil: bool,
             __default_ns: ::core::option::Option<&'__xml str>,
             __xsi_bound: bool,
-        ) -> ::core::result::Result<::core::option::Option<Self>, #krate::XmlSerdeError> {
+        ) -> ::core::result::Result<::core::option::Option<Self>, #krate::XmlSerializerError> {
             if __is_nil {
-                return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                    #krate::XmlSerdeErrorKind::NilViolation,
+                return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                    #krate::XmlSerializerErrorKind::NilViolation,
                     "xsi:nil='true' is not permitted on non-nillable element.",
                 ));
             }
@@ -1659,8 +1659,8 @@ fn build_fast_deserialize_methods(
                                 #(#child_arms)*
                                 _ => {
                                     if __reject_unknown {
-                                        return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                            #krate::XmlSerdeErrorKind::UnexpectedElement,
+                                        return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                            #krate::XmlSerializerErrorKind::UnexpectedElement,
                                             "Unexpected XML element.",
                                         ));
                                     }
@@ -1743,8 +1743,8 @@ fn build_session_deserialize_methods(
                     attr_arms.push(quote! {
                         #wire if #attr_ns_cond => {
                             if #seen_ident {
-                                return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                    #krate::XmlSerdeErrorKind::DuplicateMember,
+                                return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                    #krate::XmlSerializerErrorKind::DuplicateMember,
                                     "Duplicate XML attribute.",
                                 ));
                             }
@@ -1763,8 +1763,8 @@ fn build_session_deserialize_methods(
                     attr_arms.push(quote! {
                         #wire if #attr_ns_cond => {
                             if #seen_ident {
-                                return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                    #krate::XmlSerdeErrorKind::DuplicateMember,
+                                return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                    #krate::XmlSerializerErrorKind::DuplicateMember,
                                     "Duplicate XML attribute.",
                                 ));
                             }
@@ -1785,8 +1785,8 @@ fn build_session_deserialize_methods(
                             #field_ident: match #var_ident {
                                 ::core::option::Option::Some(__v) => __v,
                                 ::core::option::Option::None => {
-                                    return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                        #krate::XmlSerdeErrorKind::MissingRequiredMember,
+                                    return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                        #krate::XmlSerializerErrorKind::MissingRequiredMember,
                                         "Missing required XML attribute.",
                                     ));
                                 }
@@ -1803,8 +1803,8 @@ fn build_session_deserialize_methods(
                 text_arm = Some(quote! {
                     let __next_len = #var_ident.len().saturating_add(__ts.len());
                     if __next_len > __session.options().max_text_bytes {
-                        return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                            #krate::XmlSerdeErrorKind::LimitExceeded,
+                        return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                            #krate::XmlSerializerErrorKind::LimitExceeded,
                             "Element text exceeds max_text_bytes.",
                         ));
                     }
@@ -1854,15 +1854,15 @@ fn build_session_deserialize_methods(
                     child_arms.push(quote! {
                         #wire if #child_ns_cond => {
                             if #seen_ident && __session.options().reject_duplicate_elements {
-                                return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                    #krate::XmlSerdeErrorKind::DuplicateMember,
+                                return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                    #krate::XmlSerializerErrorKind::DuplicateMember,
                                     "Duplicate XML element.",
                                 ));
                             }
                             if __child.is_nil {
                                 if !#nillable && __session.options().strict_xsi_nil {
-                                    return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                        #krate::XmlSerdeErrorKind::NilViolation,
+                                    return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                        #krate::XmlSerializerErrorKind::NilViolation,
                                         "xsi:nil='true' is not permitted on non-nillable element.",
                                     ));
                                 }
@@ -1893,14 +1893,14 @@ fn build_session_deserialize_methods(
                         child_arms.push(quote! {
                             #wire if #child_ns_cond => {
                                 if #seen_ident && __session.options().reject_duplicate_elements {
-                                    return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                        #krate::XmlSerdeErrorKind::DuplicateMember,
+                                    return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                        #krate::XmlSerializerErrorKind::DuplicateMember,
                                         "Duplicate XML wrapper element.",
                                     ));
                                 }
                                 if __child.is_nil {
-                                    return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                        #krate::XmlSerdeErrorKind::NilViolation,
+                                    return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                        #krate::XmlSerializerErrorKind::NilViolation,
                                         "xsi:nil='true' is not permitted on non-nillable element.",
                                     ));
                                 }
@@ -1908,8 +1908,8 @@ fn build_session_deserialize_methods(
                                     match __ev2 {
                                         #krate::SessionChildEvent::StartElement(__inner) => {
                                             if __inner.local_name != #item_name {
-                                                return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                                    #krate::XmlSerdeErrorKind::UnexpectedElement,
+                                                return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                                    #krate::XmlSerializerErrorKind::UnexpectedElement,
                                                     "Unexpected item element inside wrapped XML collection.",
                                                 ));
                                             }
@@ -1926,16 +1926,16 @@ fn build_session_deserialize_methods(
                                         }
                                         #krate::SessionChildEvent::TextBorrowed(__tr) => {
                                             if !#krate::is_only_xml_whitespace(__tr) {
-                                                return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                                    #krate::XmlSerdeErrorKind::InvalidScalar,
+                                                return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                                    #krate::XmlSerializerErrorKind::InvalidScalar,
                                                     "Unexpected character data inside wrapped XML collection.",
                                                 ));
                                             }
                                         }
                                         #krate::SessionChildEvent::TextInScratch => {
                                             if !#krate::is_only_xml_whitespace(__session.scratch_text()) {
-                                                return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                                    #krate::XmlSerdeErrorKind::InvalidScalar,
+                                                return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                                    #krate::XmlSerializerErrorKind::InvalidScalar,
                                                     "Unexpected character data inside wrapped XML collection.",
                                                 ));
                                             }
@@ -1953,8 +1953,8 @@ fn build_session_deserialize_methods(
                         child_arms.push(quote! {
                             #wire if #child_ns_cond => {
                                 if __child.is_nil {
-                                    return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                        #krate::XmlSerdeErrorKind::NilViolation,
+                                    return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                        #krate::XmlSerializerErrorKind::NilViolation,
                                         "xsi:nil='true' is not permitted on non-nillable element.",
                                     ));
                                 }
@@ -1998,14 +1998,14 @@ fn build_session_deserialize_methods(
                     child_arms.push(quote! {
                         #wire if #child_ns_cond => {
                             if #seen_ident && __session.options().reject_duplicate_elements {
-                                return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                    #krate::XmlSerdeErrorKind::DuplicateMember,
+                                return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                    #krate::XmlSerializerErrorKind::DuplicateMember,
                                     "Duplicate XML element.",
                                 ));
                             }
                             if __child.is_nil && !#nillable {
-                                return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                    #krate::XmlSerdeErrorKind::NilViolation,
+                                return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                    #krate::XmlSerializerErrorKind::NilViolation,
                                     "xsi:nil='true' is not permitted on non-nillable element.",
                                 ));
                             }
@@ -2023,8 +2023,8 @@ fn build_session_deserialize_methods(
                             #field_ident: match #var_ident {
                                 ::core::option::Option::Some(__v) => __v,
                                 ::core::option::Option::None => {
-                                    return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                        #krate::XmlSerdeErrorKind::MissingRequiredMember,
+                                    return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                        #krate::XmlSerializerErrorKind::MissingRequiredMember,
                                         "Missing required XML element.",
                                     ));
                                 }
@@ -2048,8 +2048,8 @@ fn build_session_deserialize_methods(
         Some(t) => t,
         None => quote! {
             if !#krate::is_only_xml_whitespace(__ts) {
-                return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                    #krate::XmlSerdeErrorKind::InvalidScalar,
+                return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                    #krate::XmlSerializerErrorKind::InvalidScalar,
                     "Unexpected non-whitespace character data.",
                 ));
             }
@@ -2064,21 +2064,21 @@ fn build_session_deserialize_methods(
             __session: &mut #krate::XmlReadSession<'_>,
             __expected_root: ::core::option::Option<&str>,
             __expected_ns: ::core::option::Option<&str>,
-        ) -> ::core::result::Result<::core::option::Option<Self>, #krate::XmlSerdeError> {
+        ) -> ::core::result::Result<::core::option::Option<Self>, #krate::XmlSerializerError> {
             let __header = __session.read_root_start_borrowed()?;
             if let ::core::option::Option::Some(__exp) = __expected_root
                 && __header.local_name != __exp
             {
-                return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                    #krate::XmlSerdeErrorKind::UnexpectedElement,
+                return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                    #krate::XmlSerializerErrorKind::UnexpectedElement,
                     "Root XML element local name does not match expected type.",
                 ));
             }
             if let ::core::option::Option::Some(__ens) = __expected_ns
                 && __session.current_namespace_uri() != ::core::option::Option::Some(__ens)
             {
-                return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                    #krate::XmlSerdeErrorKind::UnexpectedElement,
+                return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                    #krate::XmlSerializerErrorKind::UnexpectedElement,
                     "Root XML element namespace does not match expected type.",
                 ));
             }
@@ -2089,10 +2089,10 @@ fn build_session_deserialize_methods(
         fn deserialize_xml_session_body(
             __session: &mut #krate::XmlReadSession<'_>,
             __is_nil: bool,
-        ) -> ::core::result::Result<::core::option::Option<Self>, #krate::XmlSerdeError> {
+        ) -> ::core::result::Result<::core::option::Option<Self>, #krate::XmlSerializerError> {
             if __is_nil {
-                return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                    #krate::XmlSerdeErrorKind::NilViolation,
+                return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                    #krate::XmlSerializerErrorKind::NilViolation,
                     "xsi:nil='true' is not permitted on non-nillable element.",
                 ));
             }
@@ -2114,8 +2114,8 @@ fn build_session_deserialize_methods(
                     #(#attr_arms)*
                     _ => {
                         if __reject_unknown {
-                            return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                #krate::XmlSerdeErrorKind::UnexpectedAttribute,
+                            return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                #krate::XmlSerializerErrorKind::UnexpectedAttribute,
                                 "Unexpected XML attribute.",
                             ));
                         }
@@ -2130,8 +2130,8 @@ fn build_session_deserialize_methods(
                             #(#child_arms)*
                             _ => {
                                 if __reject_unknown {
-                                    return ::core::result::Result::Err(#krate::XmlSerdeError::new(
-                                        #krate::XmlSerdeErrorKind::UnexpectedElement,
+                                    return ::core::result::Result::Err(#krate::XmlSerializerError::new(
+                                        #krate::XmlSerializerErrorKind::UnexpectedElement,
                                         "Unexpected XML element.",
                                     ));
                                 }

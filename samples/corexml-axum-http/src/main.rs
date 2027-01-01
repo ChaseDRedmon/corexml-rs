@@ -9,7 +9,7 @@ use axum::http::StatusCode;
 use axum::http::header::{ACCEPT, CONTENT_TYPE};
 use axum::routing::post;
 use corexml_axum::{CoreXml, FhirBridgeOptions, FhirDirectoryBridge, PROBLEM_XML_MEDIA_TYPE};
-use corexml_serde::{XmlDeserialize, XmlSerialize};
+use corexml_serialization::{XmlDeserialize, XmlSerialize};
 use http_body_util::BodyExt as _;
 use tower::ServiceExt as _;
 

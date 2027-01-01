@@ -112,7 +112,7 @@ impl ContainerAttrs {
     pub(crate) fn krate(&self) -> syn::Path {
         self.crate_path
             .clone()
-            .unwrap_or_else(|| syn::parse_quote!(::corexml_serde))
+            .unwrap_or_else(|| syn::parse_quote!(::corexml_serialization))
     }
 }
 
@@ -368,7 +368,7 @@ fn is_xml_name_char(ch: char) -> bool {
         )
 }
 
-/// Returns `true` if `ty` is syntactically one of `corexml-serde`'s known built-in scalar types
+/// Returns `true` if `ty` is syntactically one of `corexml-serialization`'s known built-in scalar types
 /// whose fast text/attr formatters write directly to `FastXmlWriter` without fallback.
 pub(crate) fn is_known_scalar_type(ty: &Type) -> bool {
     let Type::Path(tp) = ty else {

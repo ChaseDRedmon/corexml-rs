@@ -10,7 +10,7 @@ Start with **Core Tier** crates (13 crates prioritized for API stability, perfor
 | --- | --- |
 | Low-level streaming XML (`Utf8TokenReader`, `Utf8XmlReader`, `Utf8XmlWriter`, `ScrubbedBuf`, XInclude) | `corexml-core` |
 | Read-only flat row-arena DOM (`XmlDocument`) or mutable `XmlDocumentNode` | `corexml-dom` |
-| Fastest zero-reflection typed XML serialization (`#[derive(XmlSerialize, XmlDeserialize)]`) | `corexml-serde = { version = "0.1", features = ["derive"] }` |
+| Fastest zero-reflection typed XML serialization (`#[derive(XmlSerialize, XmlDeserialize)]`) | `corexml-serialization = { version = "0.1", features = ["derive"] }` |
 | Static security policy auditing (`cargo-corexml-audit`, `--fix`, SARIF) | `corexml-lint` |
 | Streaming Exc-C14N / C14N 1.0 & 1.1 canonicalization | `corexml-c14n` |
 | XMLDSig 1.1, XML Encryption 1.1, X.509/CRL trust, Post-Quantum (`post-quantum`), or FIPS (`fips`) | `corexml-crypto` |
@@ -29,7 +29,7 @@ Opt-in **Preview Platform & Protocol Companions** (17 crates) and **Preview Doma
 [dependencies]
 corexml-core = "0.1"
 corexml-dom = "0.1"
-corexml-serde = { version = "0.1", features = ["derive"] }
+corexml-serialization = { version = "0.1", features = ["derive"] }
 ```
 
 *(Before `0.1.0` is published to crates.io, point to a local checkout with `path = "../corexml-rs/crates/<crate>"`.)*
@@ -37,7 +37,7 @@ corexml-serde = { version = "0.1", features = ["derive"] }
 ## 2. Your First Tier-1 Derived Contract
 
 ```rust
-use corexml_serde::{XmlDeserialize, XmlSerdeOptions, XmlSerialize, from_xml_bytes, to_xml_bytes};
+use corexml_serialization::{XmlDeserialize, XmlSerializerOptions, XmlSerialize, from_xml_bytes, to_xml_bytes};
 
 #[derive(Debug, Clone, PartialEq, Eq, XmlSerialize, XmlDeserialize)]
 #[xml(root = "Order", namespace = "urn:orders")]
@@ -50,7 +50,7 @@ struct Order {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let order = Order { id: 42, product: "Tea & Coffee".into() };
-    let opts = XmlSerdeOptions::default();
+    let opts = XmlSerializerOptions::default();
 
     let xml = to_xml_bytes(&order, &opts)?;
     let copy: Order = from_xml_bytes(xml.as_slice(), &opts)?;

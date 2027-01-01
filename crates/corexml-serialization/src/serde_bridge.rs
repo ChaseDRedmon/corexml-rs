@@ -14,8 +14,8 @@ use serde::de::{
 };
 use serde::ser::{self, Serialize};
 
-use crate::error::{XmlSerdeError, XmlSerdeErrorKind};
-use crate::options::{XmlSerdeOptions, XmlUnmappedMemberHandling};
+use crate::error::{XmlSerializerError, XmlSerializerErrorKind};
+use crate::options::{XmlSerializerOptions, XmlUnmappedMemberHandling};
 use crate::session::{XSI_NS_URI, XmlWriteSession, is_only_xml_whitespace, scrubbed_string};
 
 const XML_NS_URI: &str = "http://www.w3.org/XML/1998/namespace";
@@ -23,8 +23,8 @@ const XML_NS_URI: &str = "http://www.w3.org/XML/1998/namespace";
 /// Serializes any `serde::Serialize` value into a zero-on-drop UTF-8 XML [`ScrubbedBuf`].
 pub fn serde_to_xml_bytes<T: Serialize>(
     value: &T,
-    options: &XmlSerdeOptions,
-) -> Result<ScrubbedBuf, XmlSerdeError> {
+    options: &XmlSerializerOptions,
+) -> Result<ScrubbedBuf, XmlSerializerError> {
     let root = options.root_name.as_deref().unwrap_or("root");
     let mut node = value.serialize(NodeBuilderSerializer {
         options,
@@ -48,12 +48,12 @@ pub fn serde_to_xml_bytes<T: Serialize>(
 /// Serializes any `serde::Serialize` value into a UTF-8 XML [`ScrubbedString`].
 pub fn serde_to_xml_string<T: Serialize>(
     value: &T,
-    options: &XmlSerdeOptions,
-) -> Result<ScrubbedString, XmlSerdeError> {
+    options: &XmlSerializerOptions,
+) -> Result<ScrubbedString, XmlSerializerError> {
     let bytes = serde_to_xml_bytes(value, options)?;
     let s = std::str::from_utf8(bytes.as_slice()).map_err(|_| {
-        XmlSerdeError::new(
-            XmlSerdeErrorKind::XmlProcessing,
+        XmlSerializerError::new(
+            XmlSerializerErrorKind::XmlProcessing,
             "Serialized XML is not valid UTF-8.",
         )
     })?;
@@ -63,12 +63,12 @@ pub fn serde_to_xml_string<T: Serialize>(
 /// Deserializes any `serde::DeserializeOwned` value from UTF-8 XML bytes using strict bounded rules.
 pub fn serde_from_xml_bytes<T: DeserializeOwned>(
     utf8_xml: &[u8],
-    options: &XmlSerdeOptions,
-) -> Result<T, XmlSerdeError> {
+    options: &XmlSerializerOptions,
+) -> Result<T, XmlSerializerError> {
     let arena = SerdeNodeArena::parse(utf8_xml, options)?;
     let root_idx = arena.root_idx.ok_or_else(|| {
-        XmlSerdeError::new(
-            XmlSerdeErrorKind::MissingRequiredMember,
+        XmlSerializerError::new(
+            XmlSerializerErrorKind::MissingRequiredMember,
             "XML document has no root element.",
         )
     })?;
@@ -76,8 +76,8 @@ pub fn serde_from_xml_bytes<T: DeserializeOwned>(
         && let Some(root_node) = arena.nodes.get(root_idx)
         && root_node.name != expected_root
     {
-        return Err(XmlSerdeError::new(
-            XmlSerdeErrorKind::UnexpectedElement,
+        return Err(XmlSerializerError::new(
+            XmlSerializerErrorKind::UnexpectedElement,
             "Root XML element name does not match expected root_name.",
         ));
     }
@@ -92,8 +92,8 @@ pub fn serde_from_xml_bytes<T: DeserializeOwned>(
 /// Deserializes any `serde::DeserializeOwned` value from a UTF-8 XML string slice.
 pub fn serde_from_xml_str<T: DeserializeOwned>(
     xml: &str,
-    options: &XmlSerdeOptions,
-) -> Result<T, XmlSerdeError> {
+    options: &XmlSerializerOptions,
+) -> Result<T, XmlSerializerError> {
     serde_from_xml_bytes(xml.as_bytes(), options)
 }
 
@@ -140,11 +140,11 @@ fn emit_node(
     name: &str,
     namespace: Option<&str>,
     depth: usize,
-) -> Result<(), XmlSerdeError> {
+) -> Result<(), XmlSerializerError> {
     let next_depth = depth.saturating_add(1);
     if next_depth > writer.options().max_depth {
-        return Err(XmlSerdeError::new(
-            XmlSerdeErrorKind::LimitExceeded,
+        return Err(XmlSerializerError::new(
+            XmlSerializerErrorKind::LimitExceeded,
             "XML nesting depth exceeds max_depth.",
         ));
     }
@@ -165,7 +165,7 @@ fn emit_node(
 }
 
 struct NodeBuilderSerializer<'a> {
-    options: &'a XmlSerdeOptions,
+    options: &'a XmlSerializerOptions,
     depth: usize,
     field_name: Option<Cow<'static, str>>,
 }
@@ -177,10 +177,10 @@ impl<'a> NodeBuilderSerializer<'a> {
     }
 
     #[inline]
-    fn scalar(&self, value: &str) -> Result<BuildNode, XmlSerdeError> {
+    fn scalar(&self, value: &str) -> Result<BuildNode, XmlSerializerError> {
         if value.len() > self.options.max_text_bytes {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::LimitExceeded,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::LimitExceeded,
                 "Text value exceeds max_text_bytes.",
             ));
         }
@@ -190,25 +190,25 @@ impl<'a> NodeBuilderSerializer<'a> {
     }
 
     #[inline]
-    fn scalar_i128(&self, v: i128) -> Result<BuildNode, XmlSerdeError> {
+    fn scalar_i128(&self, v: i128) -> Result<BuildNode, XmlSerializerError> {
         let mut tmp = [0u8; 40];
         let s = std::str::from_utf8(format_i128_stack(v, &mut tmp)).unwrap_or("0");
         self.scalar(s)
     }
 
     #[inline]
-    fn scalar_u128(&self, v: u128) -> Result<BuildNode, XmlSerdeError> {
+    fn scalar_u128(&self, v: u128) -> Result<BuildNode, XmlSerializerError> {
         let mut tmp = [0u8; 40];
         let s = std::str::from_utf8(format_u128_stack(v, &mut tmp)).unwrap_or("0");
         self.scalar(s)
     }
 
     #[inline]
-    fn next_depth(&self) -> Result<usize, XmlSerdeError> {
+    fn next_depth(&self) -> Result<usize, XmlSerializerError> {
         let d = self.depth.saturating_add(1);
         if d > self.options.max_depth {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::LimitExceeded,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::LimitExceeded,
                 "XML nesting depth exceeds max_depth.",
             ));
         }
@@ -218,7 +218,7 @@ impl<'a> NodeBuilderSerializer<'a> {
 
 impl<'a> ser::Serializer for NodeBuilderSerializer<'a> {
     type Ok = BuildNode;
-    type Error = XmlSerdeError;
+    type Error = XmlSerializerError;
     type SerializeSeq = SeqBuilder<'a>;
     type SerializeTuple = SeqBuilder<'a>;
     type SerializeTupleStruct = SeqBuilder<'a>;
@@ -262,8 +262,8 @@ impl<'a> ser::Serializer for NodeBuilderSerializer<'a> {
     }
     fn serialize_f32(self, v: f32) -> Result<Self::Ok, Self::Error> {
         if !v.is_finite() && !self.options.allow_non_finite_floats {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::NonFiniteFloat,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::NonFiniteFloat,
                 "Non-finite floating-point value is disallowed.",
             ));
         }
@@ -273,8 +273,8 @@ impl<'a> ser::Serializer for NodeBuilderSerializer<'a> {
     }
     fn serialize_f64(self, v: f64) -> Result<Self::Ok, Self::Error> {
         if !v.is_finite() && !self.options.allow_non_finite_floats {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::NonFiniteFloat,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::NonFiniteFloat,
                 "Non-finite floating-point value is disallowed.",
             ));
         }
@@ -291,8 +291,8 @@ impl<'a> ser::Serializer for NodeBuilderSerializer<'a> {
     }
     fn serialize_bytes(self, v: &[u8]) -> Result<Self::Ok, Self::Error> {
         if v.len() > self.options.max_decoded_binary_bytes {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::LimitExceeded,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::LimitExceeded,
                 "Binary payload exceeds max_decoded_binary_bytes.",
             ));
         }
@@ -419,18 +419,18 @@ impl<'a> ser::Serializer for NodeBuilderSerializer<'a> {
 }
 
 struct SeqBuilder<'a> {
-    options: &'a XmlSerdeOptions,
+    options: &'a XmlSerializerOptions,
     depth: usize,
     name: Cow<'static, str>,
     items: Vec<BuildNode>,
 }
 
 impl<'a> SeqBuilder<'a> {
-    fn push<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), XmlSerdeError> {
+    fn push<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), XmlSerializerError> {
         let next_len = self.items.len().saturating_add(1);
         if next_len > self.options.max_collection_items {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::LimitExceeded,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::LimitExceeded,
                 "Serialized sequence exceeds max_collection_items.",
             ));
         }
@@ -452,7 +452,7 @@ impl<'a> SeqBuilder<'a> {
 
 impl ser::SerializeSeq for SeqBuilder<'_> {
     type Ok = BuildNode;
-    type Error = XmlSerdeError;
+    type Error = XmlSerializerError;
     fn serialize_element<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), Self::Error> {
         self.push(value)
     }
@@ -463,7 +463,7 @@ impl ser::SerializeSeq for SeqBuilder<'_> {
 
 impl ser::SerializeTuple for SeqBuilder<'_> {
     type Ok = BuildNode;
-    type Error = XmlSerdeError;
+    type Error = XmlSerializerError;
     fn serialize_element<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), Self::Error> {
         self.push(value)
     }
@@ -474,7 +474,7 @@ impl ser::SerializeTuple for SeqBuilder<'_> {
 
 impl ser::SerializeTupleStruct for SeqBuilder<'_> {
     type Ok = BuildNode;
-    type Error = XmlSerdeError;
+    type Error = XmlSerializerError;
     fn serialize_field<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), Self::Error> {
         self.push(value)
     }
@@ -484,7 +484,7 @@ impl ser::SerializeTupleStruct for SeqBuilder<'_> {
 }
 
 struct VariantSeqBuilder<'a> {
-    options: &'a XmlSerdeOptions,
+    options: &'a XmlSerializerOptions,
     depth: usize,
     outer_name: Cow<'static, str>,
     variant_name: Cow<'static, str>,
@@ -493,12 +493,12 @@ struct VariantSeqBuilder<'a> {
 
 impl ser::SerializeTupleVariant for VariantSeqBuilder<'_> {
     type Ok = BuildNode;
-    type Error = XmlSerdeError;
+    type Error = XmlSerializerError;
     fn serialize_field<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), Self::Error> {
         let next_len = self.items.len().saturating_add(1);
         if next_len > self.options.max_collection_items {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::LimitExceeded,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::LimitExceeded,
                 "Serialized tuple variant exceeds max_collection_items.",
             ));
         }
@@ -524,15 +524,15 @@ fn attach_field(
     key: &str,
     static_key: Option<&'static str>,
     mut val: BuildNode,
-    options: &XmlSerdeOptions,
-) -> Result<(), XmlSerdeError> {
+    options: &XmlSerializerOptions,
+) -> Result<(), XmlSerializerError> {
     if let Some(attr_name) = key.strip_prefix('@') {
         if val.is_nil {
             return Ok(());
         }
         if !val.children.is_empty() || !val.attrs.is_empty() {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::UnsupportedShape,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::UnsupportedShape,
                 "XML attribute field must serialize as a scalar.",
             ));
         }
@@ -566,8 +566,8 @@ fn attach_field(
     }
     let next_len = parent.children.len().saturating_add(1);
     if next_len > options.max_collection_items {
-        return Err(XmlSerdeError::new(
-            XmlSerdeErrorKind::LimitExceeded,
+        return Err(XmlSerializerError::new(
+            XmlSerializerErrorKind::LimitExceeded,
             "XML child element count exceeds max_collection_items.",
         ));
     }
@@ -576,7 +576,7 @@ fn attach_field(
 }
 
 struct MapBuilder<'a> {
-    options: &'a XmlSerdeOptions,
+    options: &'a XmlSerializerOptions,
     depth: usize,
     node: BuildNode,
     pending_key: Option<String>,
@@ -584,7 +584,7 @@ struct MapBuilder<'a> {
 
 impl ser::SerializeMap for MapBuilder<'_> {
     type Ok = BuildNode;
-    type Error = XmlSerdeError;
+    type Error = XmlSerializerError;
     fn serialize_key<T: ?Sized + Serialize>(&mut self, key: &T) -> Result<(), Self::Error> {
         let k = key.serialize(NodeBuilderSerializer {
             options: self.options,
@@ -593,8 +593,8 @@ impl ser::SerializeMap for MapBuilder<'_> {
         })?;
         let text = k.text.as_ref().map_or("", ScrubbedString::as_str);
         if text.is_empty() {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::UnsupportedShape,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::UnsupportedShape,
                 "XML map key must serialize as a non-empty scalar string.",
             ));
         }
@@ -603,8 +603,8 @@ impl ser::SerializeMap for MapBuilder<'_> {
     }
     fn serialize_value<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), Self::Error> {
         let key = self.pending_key.take().ok_or_else(|| {
-            XmlSerdeError::new(
-                XmlSerdeErrorKind::UnsupportedShape,
+            XmlSerializerError::new(
+                XmlSerializerErrorKind::UnsupportedShape,
                 "serialize_value called without serialize_key.",
             )
         })?;
@@ -621,14 +621,14 @@ impl ser::SerializeMap for MapBuilder<'_> {
 }
 
 struct StructBuilder<'a> {
-    options: &'a XmlSerdeOptions,
+    options: &'a XmlSerializerOptions,
     depth: usize,
     node: BuildNode,
 }
 
 impl ser::SerializeStruct for StructBuilder<'_> {
     type Ok = BuildNode;
-    type Error = XmlSerdeError;
+    type Error = XmlSerializerError;
     fn serialize_field<T: ?Sized + Serialize>(
         &mut self,
         key: &'static str,
@@ -647,7 +647,7 @@ impl ser::SerializeStruct for StructBuilder<'_> {
 }
 
 struct StructVariantBuilder<'a> {
-    options: &'a XmlSerdeOptions,
+    options: &'a XmlSerializerOptions,
     depth: usize,
     outer_name: Cow<'static, str>,
     inner: BuildNode,
@@ -655,7 +655,7 @@ struct StructVariantBuilder<'a> {
 
 impl ser::SerializeStructVariant for StructVariantBuilder<'_> {
     type Ok = BuildNode;
-    type Error = XmlSerdeError;
+    type Error = XmlSerializerError;
     fn serialize_field<T: ?Sized + Serialize>(
         &mut self,
         key: &'static str,
@@ -729,10 +729,13 @@ struct SerdeNodeArena<'a> {
 }
 
 impl<'a> SerdeNodeArena<'a> {
-    fn parse(utf8_xml: &'a [u8], options: &XmlSerdeOptions) -> Result<Self, XmlSerdeError> {
+    fn parse(
+        utf8_xml: &'a [u8],
+        options: &XmlSerializerOptions,
+    ) -> Result<Self, XmlSerializerError> {
         if utf8_xml.len() > options.max_document_bytes {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::LimitExceeded,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::LimitExceeded,
                 "XML input exceeds max_document_bytes.",
             ));
         }
@@ -749,8 +752,8 @@ impl<'a> SerdeNodeArena<'a> {
                 XmlToken::XmlDeclaration { .. } | XmlToken::Comment { .. } => {}
                 XmlToken::ProcessingInstruction { .. } => {
                     if options.reject_processing_instructions {
-                        return Err(XmlSerdeError::new(
-                            XmlSerdeErrorKind::ProcessingInstructionProhibited,
+                        return Err(XmlSerializerError::new(
+                            XmlSerializerErrorKind::ProcessingInstructionProhibited,
                             "XML processing instructions are prohibited.",
                         ));
                     }
@@ -758,8 +761,8 @@ impl<'a> SerdeNodeArena<'a> {
                 XmlToken::StartElement { local_name, .. } => {
                     let next_count = nodes.len().saturating_add(1);
                     if next_count > options.max_elements {
-                        return Err(XmlSerdeError::new(
-                            XmlSerdeErrorKind::LimitExceeded,
+                        return Err(XmlSerializerError::new(
+                            XmlSerializerErrorKind::LimitExceeded,
                             "XML element count exceeds max_elements.",
                         ));
                     }
@@ -793,8 +796,8 @@ impl<'a> SerdeNodeArena<'a> {
                         };
                         if attr_ns == Some(XSI_NS_URI) && al == "nil" {
                             is_nil = parse_xsi_nil(val.as_str()).map_err(|_| {
-                                XmlSerdeError::new(
-                                    XmlSerdeErrorKind::NilViolation,
+                                XmlSerializerError::new(
+                                    XmlSerializerErrorKind::NilViolation,
                                     "Invalid xsi:nil lexical value.",
                                 )
                             })?;
@@ -816,8 +819,8 @@ impl<'a> SerdeNodeArena<'a> {
                     if let Some(&parent_idx) = stack.last() {
                         if let Some(parent) = nodes.get_mut(parent_idx) {
                             if parent.is_nil && options.strict_xsi_nil {
-                                return Err(XmlSerdeError::new(
-                                    XmlSerdeErrorKind::NilViolation,
+                                return Err(XmlSerializerError::new(
+                                    XmlSerializerErrorKind::NilViolation,
                                     "Nilled element (xsi:nil='true') cannot contain child elements.",
                                 ));
                             }
@@ -841,8 +844,8 @@ impl<'a> SerdeNodeArena<'a> {
                                 is_only_xml_whitespace(s.as_str())
                             };
                             if !ws {
-                                return Err(XmlSerdeError::new(
-                                    XmlSerdeErrorKind::NilViolation,
+                                return Err(XmlSerializerError::new(
+                                    XmlSerializerErrorKind::NilViolation,
                                     "Nilled element (xsi:nil='true') cannot contain non-whitespace text.",
                                 ));
                             }
@@ -850,8 +853,8 @@ impl<'a> SerdeNodeArena<'a> {
                         }
                         if node.text.is_empty() && !is_escaped {
                             if raw.len() > options.max_text_bytes {
-                                return Err(XmlSerdeError::new(
-                                    XmlSerdeErrorKind::LimitExceeded,
+                                return Err(XmlSerializerError::new(
+                                    XmlSerializerErrorKind::LimitExceeded,
                                     "Element text exceeds max_text_bytes.",
                                 ));
                             }
@@ -867,16 +870,16 @@ impl<'a> SerdeNodeArena<'a> {
                                 combined.push_str(raw);
                             }
                             if combined.len() > options.max_text_bytes {
-                                return Err(XmlSerdeError::new(
-                                    XmlSerdeErrorKind::LimitExceeded,
+                                return Err(XmlSerializerError::new(
+                                    XmlSerializerErrorKind::LimitExceeded,
                                     "Element text exceeds max_text_bytes.",
                                 ));
                             }
                             node.text = StrSlice::Owned(combined);
                         }
                     } else if !is_escaped && !is_only_xml_whitespace(raw) {
-                        return Err(XmlSerdeError::new(
-                            XmlSerdeErrorKind::XmlProcessing,
+                        return Err(XmlSerializerError::new(
+                            XmlSerializerErrorKind::XmlProcessing,
                             "Unexpected non-whitespace text outside root element.",
                         ));
                     }
@@ -886,15 +889,15 @@ impl<'a> SerdeNodeArena<'a> {
                         && let Some(node) = nodes.get_mut(cur_idx)
                     {
                         if node.is_nil && options.strict_xsi_nil && !is_only_xml_whitespace(raw) {
-                            return Err(XmlSerdeError::new(
-                                XmlSerdeErrorKind::NilViolation,
+                            return Err(XmlSerializerError::new(
+                                XmlSerializerErrorKind::NilViolation,
                                 "Nilled element (xsi:nil='true') cannot contain non-whitespace text.",
                             ));
                         }
                         if node.text.is_empty() && !is_escaped {
                             if raw.len() > options.max_text_bytes {
-                                return Err(XmlSerdeError::new(
-                                    XmlSerdeErrorKind::LimitExceeded,
+                                return Err(XmlSerializerError::new(
+                                    XmlSerializerErrorKind::LimitExceeded,
                                     "Element text exceeds max_text_bytes.",
                                 ));
                             }
@@ -910,8 +913,8 @@ impl<'a> SerdeNodeArena<'a> {
                                 combined.push_str(raw);
                             }
                             if combined.len() > options.max_text_bytes {
-                                return Err(XmlSerdeError::new(
-                                    XmlSerdeErrorKind::LimitExceeded,
+                                return Err(XmlSerializerError::new(
+                                    XmlSerializerErrorKind::LimitExceeded,
                                     "Element text exceeds max_text_bytes.",
                                 ));
                             }
@@ -934,35 +937,35 @@ struct ArenaNodeDeserializer<'a, 'b> {
     arena: &'a SerdeNodeArena<'b>,
     node_idx: usize,
     sibling_count: usize,
-    options: &'a XmlSerdeOptions,
+    options: &'a XmlSerializerOptions,
 }
 
 impl<'a, 'b> ArenaNodeDeserializer<'a, 'b> {
-    fn node(&self) -> Result<&'a ArenaNode<'b>, XmlSerdeError> {
+    fn node(&self) -> Result<&'a ArenaNode<'b>, XmlSerializerError> {
         self.arena.nodes.get(self.node_idx).ok_or_else(|| {
-            XmlSerdeError::new(
-                XmlSerdeErrorKind::XmlProcessing,
+            XmlSerializerError::new(
+                XmlSerializerErrorKind::XmlProcessing,
                 "Internal XML arena index missing.",
             )
         })
     }
 
-    fn reject_duplicate(&self) -> Result<(), XmlSerdeError> {
+    fn reject_duplicate(&self) -> Result<(), XmlSerializerError> {
         if self.sibling_count > 1 && self.options.reject_duplicate_elements {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::DuplicateMember,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::DuplicateMember,
                 "Duplicate XML element encountered for non-sequence field.",
             ));
         }
         Ok(())
     }
 
-    fn scalar_str(&self) -> Result<&'a str, XmlSerdeError> {
+    fn scalar_str(&self) -> Result<&'a str, XmlSerializerError> {
         self.reject_duplicate()?;
         let n = self.node()?;
         if !n.children.is_empty() {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::InvalidScalar,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::InvalidScalar,
                 "Expected scalar text, found child elements.",
             ));
         }
@@ -971,7 +974,7 @@ impl<'a, 'b> ArenaNodeDeserializer<'a, 'b> {
 }
 
 impl<'de, 'a, 'b> de::Deserializer<'de> for ArenaNodeDeserializer<'a, 'b> {
-    type Error = XmlSerdeError;
+    type Error = XmlSerializerError;
 
     fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
         self.reject_duplicate()?;
@@ -987,8 +990,8 @@ impl<'de, 'a, 'b> de::Deserializer<'de> for ArenaNodeDeserializer<'a, 'b> {
 
     fn deserialize_bool<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
         let v = parse_xsd_bool(self.scalar_str()?).map_err(|_| {
-            XmlSerdeError::new(
-                XmlSerdeErrorKind::InvalidScalar,
+            XmlSerializerError::new(
+                XmlSerializerErrorKind::InvalidScalar,
                 "Invalid xs:boolean lexical value.",
             )
         })?;
@@ -1028,14 +1031,14 @@ impl<'de, 'a, 'b> de::Deserializer<'de> for ArenaNodeDeserializer<'a, 'b> {
 
     fn deserialize_f32<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
         let v: f32 = self.scalar_str()?.parse().map_err(|_| {
-            XmlSerdeError::new(
-                XmlSerdeErrorKind::InvalidScalar,
+            XmlSerializerError::new(
+                XmlSerializerErrorKind::InvalidScalar,
                 "Invalid f32 lexical value.",
             )
         })?;
         if !v.is_finite() && !self.options.allow_non_finite_floats {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::NonFiniteFloat,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::NonFiniteFloat,
                 "Non-finite floating-point value is disallowed.",
             ));
         }
@@ -1044,14 +1047,14 @@ impl<'de, 'a, 'b> de::Deserializer<'de> for ArenaNodeDeserializer<'a, 'b> {
 
     fn deserialize_f64<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
         let v: f64 = self.scalar_str()?.parse().map_err(|_| {
-            XmlSerdeError::new(
-                XmlSerdeErrorKind::InvalidScalar,
+            XmlSerializerError::new(
+                XmlSerializerErrorKind::InvalidScalar,
                 "Invalid f64 lexical value.",
             )
         })?;
         if !v.is_finite() && !self.options.allow_non_finite_floats {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::NonFiniteFloat,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::NonFiniteFloat,
                 "Non-finite floating-point value is disallowed.",
             ));
         }
@@ -1062,14 +1065,14 @@ impl<'de, 'a, 'b> de::Deserializer<'de> for ArenaNodeDeserializer<'a, 'b> {
         let s = self.scalar_str()?;
         let mut chars = s.chars();
         let ch = chars.next().ok_or_else(|| {
-            XmlSerdeError::new(
-                XmlSerdeErrorKind::InvalidScalar,
+            XmlSerializerError::new(
+                XmlSerializerErrorKind::InvalidScalar,
                 "Expected single character.",
             )
         })?;
         if chars.next().is_some() {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::InvalidScalar,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::InvalidScalar,
                 "Expected single character.",
             ));
         }
@@ -1183,8 +1186,8 @@ impl<'de, 'a, 'b> de::Deserializer<'de> for ArenaNodeDeserializer<'a, 'b> {
         }
         for (name, idxs) in grouped {
             if idxs.len() > self.options.max_collection_items {
-                return Err(XmlSerdeError::new(
-                    XmlSerdeErrorKind::LimitExceeded,
+                return Err(XmlSerializerError::new(
+                    XmlSerializerErrorKind::LimitExceeded,
                     "XML sibling collection exceeds max_collection_items.",
                 ));
             }
@@ -1222,7 +1225,10 @@ impl<'de, 'a, 'b> de::Deserializer<'de> for ArenaNodeDeserializer<'a, 'b> {
             })
         } else if n.children.len() == 1 {
             let child_idx = *n.children.first().ok_or_else(|| {
-                XmlSerdeError::new(XmlSerdeErrorKind::InvalidEnumVariant, "Missing enum child.")
+                XmlSerializerError::new(
+                    XmlSerializerErrorKind::InvalidEnumVariant,
+                    "Missing enum child.",
+                )
             })?;
             let child_name = self
                 .arena
@@ -1237,8 +1243,8 @@ impl<'de, 'a, 'b> de::Deserializer<'de> for ArenaNodeDeserializer<'a, 'b> {
                 options: self.options,
             })
         } else {
-            Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::DuplicateMember,
+            Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::DuplicateMember,
                 "Expected exactly one variant element inside XML enum.",
             ))
         }
@@ -1250,8 +1256,8 @@ impl<'de, 'a, 'b> de::Deserializer<'de> for ArenaNodeDeserializer<'a, 'b> {
 
     fn deserialize_ignored_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
         if self.options.unmapped_member_handling == XmlUnmappedMemberHandling::Disallow {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::UnexpectedElement,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::UnexpectedElement,
                 "Unexpected unmapped XML element.",
             ));
         }
@@ -1270,11 +1276,11 @@ struct ArenaMapAccess<'a, 'b> {
     entries: Vec<MapEntry<'a>>,
     pos: usize,
     current: Option<MapEntry<'a>>,
-    options: &'a XmlSerdeOptions,
+    options: &'a XmlSerializerOptions,
 }
 
 impl<'de, 'a, 'b> MapAccess<'de> for ArenaMapAccess<'a, 'b> {
-    type Error = XmlSerdeError;
+    type Error = XmlSerializerError;
 
     fn next_key_seed<K: de::DeserializeSeed<'de>>(
         &mut self,
@@ -1321,8 +1327,8 @@ impl<'de, 'a, 'b> MapAccess<'de> for ArenaMapAccess<'a, 'b> {
         seed: V,
     ) -> Result<V::Value, Self::Error> {
         let entry = self.current.take().ok_or_else(|| {
-            XmlSerdeError::new(
-                XmlSerdeErrorKind::XmlProcessing,
+            XmlSerializerError::new(
+                XmlSerializerErrorKind::XmlProcessing,
                 "next_value_seed called without next_key_seed.",
             )
         })?;
@@ -1361,11 +1367,11 @@ impl<'de, 'a, 'b> MapAccess<'de> for ArenaMapAccess<'a, 'b> {
 struct MultiElementDeserializer<'a, 'b> {
     arena: &'a SerdeNodeArena<'b>,
     indices: Vec<usize>,
-    options: &'a XmlSerdeOptions,
+    options: &'a XmlSerializerOptions,
 }
 
 impl<'de, 'a, 'b> de::Deserializer<'de> for MultiElementDeserializer<'a, 'b> {
-    type Error = XmlSerdeError;
+    type Error = XmlSerializerError;
 
     fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
         self.deserialize_seq(visitor)
@@ -1380,8 +1386,8 @@ impl<'de, 'a, 'b> de::Deserializer<'de> for MultiElementDeserializer<'a, 'b> {
     }
     fn deserialize_ignored_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
         if self.options.unmapped_member_handling == XmlUnmappedMemberHandling::Disallow {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::UnexpectedElement,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::UnexpectedElement,
                 "Unexpected unmapped XML element.",
             ));
         }
@@ -1501,9 +1507,9 @@ impl<'de, 'a, 'b> de::Deserializer<'de> for MultiElementDeserializer<'a, 'b> {
 }
 
 impl MultiElementDeserializer<'_, '_> {
-    fn dup(&self) -> XmlSerdeError {
-        XmlSerdeError::new(
-            XmlSerdeErrorKind::DuplicateMember,
+    fn dup(&self) -> XmlSerializerError {
+        XmlSerializerError::new(
+            XmlSerializerErrorKind::DuplicateMember,
             "Duplicate XML element encountered for non-sequence field.",
         )
     }
@@ -1513,11 +1519,11 @@ struct SingleNodeSeqAccess<'a, 'b> {
     arena: &'a SerdeNodeArena<'b>,
     indices: Vec<usize>,
     pos: usize,
-    options: &'a XmlSerdeOptions,
+    options: &'a XmlSerializerOptions,
 }
 
 impl<'de, 'a, 'b> SeqAccess<'de> for SingleNodeSeqAccess<'a, 'b> {
-    type Error = XmlSerdeError;
+    type Error = XmlSerializerError;
 
     fn next_element_seed<T: de::DeserializeSeed<'de>>(
         &mut self,
@@ -1540,19 +1546,19 @@ impl<'de, 'a, 'b> SeqAccess<'de> for SingleNodeSeqAccess<'a, 'b> {
 struct ScalarStrDeserializer<'a> {
     value: &'a str,
     is_attr: bool,
-    options: &'a XmlSerdeOptions,
+    options: &'a XmlSerializerOptions,
 }
 
 impl<'de, 'a> de::Deserializer<'de> for ScalarStrDeserializer<'a> {
-    type Error = XmlSerdeError;
+    type Error = XmlSerializerError;
 
     fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
         visitor.visit_str(self.value)
     }
     fn deserialize_bool<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
         let v = parse_xsd_bool(self.value).map_err(|_| {
-            XmlSerdeError::new(
-                XmlSerdeErrorKind::InvalidScalar,
+            XmlSerializerError::new(
+                XmlSerializerErrorKind::InvalidScalar,
                 "Invalid xs:boolean lexical value.",
             )
         })?;
@@ -1590,14 +1596,14 @@ impl<'de, 'a> de::Deserializer<'de> for ScalarStrDeserializer<'a> {
     }
     fn deserialize_f32<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
         let v: f32 = self.value.parse().map_err(|_| {
-            XmlSerdeError::new(
-                XmlSerdeErrorKind::InvalidScalar,
+            XmlSerializerError::new(
+                XmlSerializerErrorKind::InvalidScalar,
                 "Invalid f32 lexical value.",
             )
         })?;
         if !v.is_finite() && !self.options.allow_non_finite_floats {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::NonFiniteFloat,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::NonFiniteFloat,
                 "Non-finite floating-point value is disallowed.",
             ));
         }
@@ -1605,14 +1611,14 @@ impl<'de, 'a> de::Deserializer<'de> for ScalarStrDeserializer<'a> {
     }
     fn deserialize_f64<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
         let v: f64 = self.value.parse().map_err(|_| {
-            XmlSerdeError::new(
-                XmlSerdeErrorKind::InvalidScalar,
+            XmlSerializerError::new(
+                XmlSerializerErrorKind::InvalidScalar,
                 "Invalid f64 lexical value.",
             )
         })?;
         if !v.is_finite() && !self.options.allow_non_finite_floats {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::NonFiniteFloat,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::NonFiniteFloat,
                 "Non-finite floating-point value is disallowed.",
             ));
         }
@@ -1621,14 +1627,14 @@ impl<'de, 'a> de::Deserializer<'de> for ScalarStrDeserializer<'a> {
     fn deserialize_char<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
         let mut chars = self.value.chars();
         let ch = chars.next().ok_or_else(|| {
-            XmlSerdeError::new(
-                XmlSerdeErrorKind::InvalidScalar,
+            XmlSerializerError::new(
+                XmlSerializerErrorKind::InvalidScalar,
                 "Expected single character.",
             )
         })?;
         if chars.next().is_some() {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::InvalidScalar,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::InvalidScalar,
                 "Expected single character.",
             ));
         }
@@ -1658,11 +1664,11 @@ impl<'de, 'a> de::Deserializer<'de> for ScalarStrDeserializer<'a> {
     fn deserialize_ignored_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
         if self.options.unmapped_member_handling == XmlUnmappedMemberHandling::Disallow {
             let kind = if self.is_attr {
-                XmlSerdeErrorKind::UnexpectedAttribute
+                XmlSerializerErrorKind::UnexpectedAttribute
             } else {
-                XmlSerdeErrorKind::UnexpectedElement
+                XmlSerializerErrorKind::UnexpectedElement
             };
-            return Err(XmlSerdeError::new(
+            return Err(XmlSerializerError::new(
                 kind,
                 "Unexpected unmapped XML attribute or text.",
             ));
@@ -1679,7 +1685,7 @@ struct UnitEnumAccess<'a> {
 }
 
 impl<'de, 'a> de::EnumAccess<'de> for UnitEnumAccess<'a> {
-    type Error = XmlSerdeError;
+    type Error = XmlSerializerError;
     type Variant = Self;
     fn variant_seed<V: de::DeserializeSeed<'de>>(
         self,
@@ -1688,14 +1694,14 @@ impl<'de, 'a> de::EnumAccess<'de> for UnitEnumAccess<'a> {
         let val = seed.deserialize(ScalarStrDeserializer {
             value: self.variant,
             is_attr: false,
-            options: &XmlSerdeOptions::default(),
+            options: &XmlSerializerOptions::default(),
         })?;
         Ok((val, self))
     }
 }
 
 impl<'de, 'a> VariantAccess<'de> for UnitEnumAccess<'a> {
-    type Error = XmlSerdeError;
+    type Error = XmlSerializerError;
     fn unit_variant(self) -> Result<(), Self::Error> {
         Ok(())
     }
@@ -1703,8 +1709,8 @@ impl<'de, 'a> VariantAccess<'de> for UnitEnumAccess<'a> {
         self,
         _seed: T,
     ) -> Result<T::Value, Self::Error> {
-        Err(XmlSerdeError::new(
-            XmlSerdeErrorKind::InvalidEnumVariant,
+        Err(XmlSerializerError::new(
+            XmlSerializerErrorKind::InvalidEnumVariant,
             "Expected unit enum variant.",
         ))
     }
@@ -1713,8 +1719,8 @@ impl<'de, 'a> VariantAccess<'de> for UnitEnumAccess<'a> {
         _len: usize,
         _visitor: V,
     ) -> Result<V::Value, Self::Error> {
-        Err(XmlSerdeError::new(
-            XmlSerdeErrorKind::InvalidEnumVariant,
+        Err(XmlSerializerError::new(
+            XmlSerializerErrorKind::InvalidEnumVariant,
             "Expected unit enum variant.",
         ))
     }
@@ -1723,8 +1729,8 @@ impl<'de, 'a> VariantAccess<'de> for UnitEnumAccess<'a> {
         _fields: &'static [&'static str],
         _visitor: V,
     ) -> Result<V::Value, Self::Error> {
-        Err(XmlSerdeError::new(
-            XmlSerdeErrorKind::InvalidEnumVariant,
+        Err(XmlSerializerError::new(
+            XmlSerializerErrorKind::InvalidEnumVariant,
             "Expected unit enum variant.",
         ))
     }
@@ -1734,11 +1740,11 @@ struct ElementEnumAccess<'a, 'b> {
     arena: &'a SerdeNodeArena<'b>,
     variant: &'a str,
     child_idx: usize,
-    options: &'a XmlSerdeOptions,
+    options: &'a XmlSerializerOptions,
 }
 
 impl<'de, 'a, 'b> de::EnumAccess<'de> for ElementEnumAccess<'a, 'b> {
-    type Error = XmlSerdeError;
+    type Error = XmlSerializerError;
     type Variant = Self;
     fn variant_seed<V: de::DeserializeSeed<'de>>(
         self,
@@ -1754,7 +1760,7 @@ impl<'de, 'a, 'b> de::EnumAccess<'de> for ElementEnumAccess<'a, 'b> {
 }
 
 impl<'de, 'a, 'b> VariantAccess<'de> for ElementEnumAccess<'a, 'b> {
-    type Error = XmlSerdeError;
+    type Error = XmlSerializerError;
     fn unit_variant(self) -> Result<(), Self::Error> {
         Ok(())
     }
@@ -1802,10 +1808,10 @@ impl<'de, 'a, 'b> VariantAccess<'de> for ElementEnumAccess<'a, 'b> {
     }
 }
 
-fn parse_int<T: std::str::FromStr>(s: &str) -> Result<T, XmlSerdeError> {
+fn parse_int<T: std::str::FromStr>(s: &str) -> Result<T, XmlSerializerError> {
     s.parse::<T>().map_err(|_| {
-        XmlSerdeError::new(
-            XmlSerdeErrorKind::InvalidScalar,
+        XmlSerializerError::new(
+            XmlSerializerErrorKind::InvalidScalar,
             "Invalid integer lexical value.",
         )
     })

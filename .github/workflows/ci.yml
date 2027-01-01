@@ -74,6 +74,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Run workspace tests
         run: cargo test --workspace
+      - name: Run optional serde bridge feature tests
+        run: |
+          cargo test \
+            -p corexml-serialization \
+            -p corexml-http \
+            -p corexml-axum \
+            --features serde
       - name: Run post-quantum feature tests across all 9 PQ crates
         run: |
           cargo test \
@@ -138,7 +145,7 @@ jobs:
             -p corexml-core \
             -p corexml-dom \
             -p corexml-c14n \
-            -p corexml-serde \
+            -p corexml-serialization \
             -p corexml-crypto
 
   package-hygiene:

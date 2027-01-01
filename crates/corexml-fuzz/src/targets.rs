@@ -53,8 +53,8 @@ use corexml_schema::{XmlCompiledSchema, XmlSchemaCompilationOptions, XmlSchemaVa
 use corexml_schematron::{
     SchematronCompilationOptions, SchematronSchema, SchematronValidationOptions,
 };
-use corexml_serde::{
-    XmlDeserialize, XmlSerdeOptions, XmlSerialize, from_xml_bytes, serde_from_xml_bytes,
+use corexml_serialization::{
+    XmlDeserialize, XmlSerialize, XmlSerializerOptions, from_xml_bytes, serde_from_xml_bytes,
     serde_to_xml_bytes, to_xml_bytes,
 };
 use corexml_soap::{
@@ -440,7 +440,7 @@ pub fn fuzz_serde_bridge(bytes: &[u8]) {
     }
 
     let bounded = bytes.get(..16 * 1024).unwrap_or(bytes);
-    let opts = XmlSerdeOptions {
+    let opts = XmlSerializerOptions {
         max_document_bytes: 16 * 1024,
         max_depth: 16,
         max_elements: 256,
@@ -449,7 +449,7 @@ pub fn fuzz_serde_bridge(bytes: &[u8]) {
         max_text_bytes: 4096,
         max_decoded_binary_bytes: 1024,
         root_name: Some("Fuzz".to_owned()),
-        ..XmlSerdeOptions::default()
+        ..XmlSerializerOptions::default()
     };
     if let Ok(doc) = from_xml_bytes::<FuzzDoc>(bounded, &opts) {
         let _ = to_xml_bytes(&doc, &opts);

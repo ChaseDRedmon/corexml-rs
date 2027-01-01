@@ -325,7 +325,7 @@ dependencies = [
  "corexml-core",
  "corexml-http",
  "corexml-json",
- "corexml-serde",
+ "corexml-serialization",
  "http",
  "http-body",
  "http-body-util",
@@ -393,8 +393,7 @@ dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
  "corexml-core",
- "corexml-serde",
- "serde",
+ "corexml-serialization",
  "thiserror",
  "zeroize",
  "zstd",
@@ -570,7 +569,7 @@ dependencies = [
  "corexml-saml2",
  "corexml-schema",
  "corexml-schematron",
- "corexml-serde",
+ "corexml-serialization",
  "corexml-soap",
  "corexml-svg-sanitizer",
  "corexml-taxfiling",
@@ -627,7 +626,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "corexml-core",
- "corexml-serde",
+ "corexml-serialization",
  "http",
  "http-body",
  "http-body-util",
@@ -849,7 +848,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "corexml-serde"
+name = "corexml-serialization"
 version = "0.1.0"
 dependencies = [
  "corexml-core",

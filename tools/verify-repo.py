@@ -20,7 +20,7 @@ CORE_TIER = {
     "corexml-core",
     "corexml-dom",
     "corexml-derive",
-    "corexml-serde",
+    "corexml-serialization",
     "corexml-lint",
     "corexml-c14n",
     "corexml-crypto",

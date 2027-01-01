@@ -10,25 +10,26 @@ use axum::http::StatusCode;
 use axum::http::header::{ACCEPT, CONTENT_LENGTH, CONTENT_TYPE, VARY};
 use axum::routing::post;
 use corexml_axum::{
-    CoreXmlConfig, FhirBridgeOptions, FhirDirectoryBridge, PROBLEM_XML_MEDIA_TYPE,
-    ProblemValidationError, ProblemXml, SerdeXml, negotiate_fhir_accept,
+    CoreXml, CoreXmlConfig, FhirBridgeOptions, FhirDirectoryBridge, PROBLEM_XML_MEDIA_TYPE,
+    ProblemValidationError, ProblemXml, negotiate_fhir_accept,
 };
 use corexml_http::{HttpXmlOptions, OutputXmlCharset, encode_http_xml_bytes};
+use corexml_serialization::{XmlDeserialize, XmlSerialize};
 use http_body_util::BodyExt as _;
-use serde::{Deserialize, Serialize};
 use tower::ServiceExt as _;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, XmlSerialize, XmlDeserialize)]
+#[xml(root = "PatientNote")]
 struct PatientNote {
     id: String,
     text: String,
 }
 
 #[tokio::test]
-async fn serde_xml_extractor_roundtrip_utf16be_and_problem_xml_errors() {
+async fn core_xml_extractor_roundtrip_utf16be_and_problem_xml_errors() {
     let app = Router::new().route(
         "/notes",
-        post(|SerdeXml(note): SerdeXml<PatientNote>| async move { SerdeXml(note) }),
+        post(|CoreXml(note): CoreXml<PatientNote>| async move { CoreXml(note) }),
     );
 
     let raw = b"<PatientNote><id>P1</id><text>caf\xc3\xa9</text></PatientNote>";
@@ -192,5 +193,49 @@ async fn fhir_directory_bridge_roundtrip_and_accept_negotiation() {
     assert_eq!(
         app.oneshot(req_406).await.unwrap().status(),
         StatusCode::NOT_ACCEPTABLE
+    );
+}
+
+#[cfg(feature = "serde")]
+#[tokio::test]
+async fn serde_xml_extractor_opt_in_roundtrip_and_dtd_rejection() {
+    use corexml_axum::SerdeXml;
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    struct SerdeNote {
+        id: String,
+        text: String,
+    }
+
+    let app = Router::new().route(
+        "/notes",
+        post(|SerdeXml(note): SerdeXml<SerdeNote>| async move { SerdeXml(note) }),
+    );
+
+    let req = Request::builder()
+        .method("POST")
+        .uri("/notes")
+        .header(CONTENT_TYPE, "application/xml")
+        .body(Body::from(
+            "<SerdeNote><id>S1</id><text>ok</text></SerdeNote>",
+        ))
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    assert!(std::str::from_utf8(&body).unwrap().contains("S1"));
+
+    let dtd = Request::builder()
+        .method("POST")
+        .uri("/notes")
+        .header(CONTENT_TYPE, "application/xml")
+        .body(Body::from("<!DOCTYPE SerdeNote><SerdeNote/>"))
+        .unwrap();
+    let dtd_resp = app.oneshot(dtd).await.unwrap();
+    assert_eq!(dtd_resp.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        dtd_resp.headers().get(CONTENT_TYPE).unwrap(),
+        PROBLEM_XML_MEDIA_TYPE
     );
 }

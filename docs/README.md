@@ -28,7 +28,7 @@ Welcome to the documentation index for `corexml-rs` (`0.1.0`, Rust `1.100.1+` / 
 - [corexml-core](../crates/corexml-core/README.md) — `ScrubbedBuf`/`ScrubbedString`, `Utf8TokenReader`, `Utf8XmlReader`, `Utf8XmlWriter`, XML 1.0/1.1, XInclude, XSD projection
 - [corexml-dom](../crates/corexml-dom/README.md) — Flat 28-byte preorder row-arena `XmlDocument` & mutable `XmlDocumentNode`/`XmlElementNode`
 - [corexml-derive](../crates/corexml-derive/README.md) — Zero-reflection `#[derive(XmlSerialize, XmlDeserialize)]` proc macros (`CXMLG006`/`007`/`010`/`011`)
-- [corexml-serde](../crates/corexml-serde/README.md) — Tier-1 `FastXmlReader`/`FastXmlWriter`, Tier-2 sessions, and Tier-3 `serde` bridge
+- [corexml-serialization](../crates/corexml-serialization/README.md) — Tier-1 `FastXmlReader`/`FastXmlWriter`, Tier-2 sessions, and Tier-3 `serde` bridge
 - [corexml-lint](../crates/corexml-lint/README.md) — `cargo-corexml-audit` AST security linter (`CXML1001`–`CXML9009`), `--fix`, and SARIF
 - [corexml-c14n](../crates/corexml-c14n/README.md) — Streaming UTF-8 Exc-C14N 1.0 (`PrefixList`) & Inclusive C14N 1.0/1.1
 - [corexml-crypto](../crates/corexml-crypto/README.md) — XMLDSig 1.1, XMLEnc 1.1, XPath Filter 2.0, X.509/CRL/LAU, `post-quantum` (ML-DSA/ML-KEM), and `fips`

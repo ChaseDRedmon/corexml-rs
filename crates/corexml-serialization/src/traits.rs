@@ -7,27 +7,36 @@ use corexml_core::{
     parse_xsd_bool, parse_xsd_datetime, parse_xsd_duration,
 };
 
-use crate::error::{XmlSerdeError, XmlSerdeErrorKind};
+use crate::error::{XmlSerializerError, XmlSerializerErrorKind};
 use crate::fast_reader::FastXmlReader;
 use crate::fast_writer::FastXmlWriter;
-use crate::options::XmlSerdeOptions;
+use crate::options::XmlSerializerOptions;
 use crate::session::{StartTagInfo, XmlReadSession, XmlWriteSession, scrubbed_string};
 
 /// Scalar value encodable as an XML attribute value or element text.
 pub trait XmlScalarSerialize {
     /// Formats this scalar into a zero-on-drop [`ScrubbedString`].
-    fn to_xml_scalar(&self, options: &XmlSerdeOptions) -> Result<ScrubbedString, XmlSerdeError>;
+    fn to_xml_scalar(
+        &self,
+        options: &XmlSerializerOptions,
+    ) -> Result<ScrubbedString, XmlSerializerError>;
 
     /// Writes this scalar directly as escaped XML element text into a Tier-1 [`FastXmlWriter`].
     #[inline]
-    fn write_xml_scalar_text(&self, writer: &mut FastXmlWriter<'_>) -> Result<(), XmlSerdeError> {
+    fn write_xml_scalar_text(
+        &self,
+        writer: &mut FastXmlWriter<'_>,
+    ) -> Result<(), XmlSerializerError> {
         let s = self.to_xml_scalar(writer.options())?;
         writer.write_text_str(s.as_str())
     }
 
     /// Writes this scalar directly as an escaped XML attribute value into a Tier-1 [`FastXmlWriter`].
     #[inline]
-    fn write_xml_scalar_attr(&self, writer: &mut FastXmlWriter<'_>) -> Result<(), XmlSerdeError> {
+    fn write_xml_scalar_attr(
+        &self,
+        writer: &mut FastXmlWriter<'_>,
+    ) -> Result<(), XmlSerializerError> {
         let s = self.to_xml_scalar(writer.options())?;
         writer.write_attr_str(s.as_str())
     }
@@ -36,7 +45,10 @@ pub trait XmlScalarSerialize {
 /// Scalar value decodable from an XML attribute value or element text.
 pub trait XmlScalarDeserialize: Sized {
     /// Parses this scalar from a normalized XML lexical string.
-    fn from_xml_scalar(value: &str, options: &XmlSerdeOptions) -> Result<Self, XmlSerdeError>;
+    fn from_xml_scalar(
+        value: &str,
+        options: &XmlSerializerOptions,
+    ) -> Result<Self, XmlSerializerError>;
 
     /// Reads and decodes a scalar element directly from a Tier-1 [`FastXmlReader`].
     ///
@@ -46,7 +58,7 @@ pub trait XmlScalarDeserialize: Sized {
         reader: &mut FastXmlReader<'_>,
         close_tag: &str,
         is_empty: bool,
-    ) -> Result<Option<Self>, XmlSerdeError> {
+    ) -> Result<Option<Self>, XmlSerializerError> {
         let opts = reader.options();
         let Some(text) = reader.read_scalar_text_and_close(close_tag, is_empty)? else {
             return Ok(None);
@@ -57,7 +69,7 @@ pub trait XmlScalarDeserialize: Sized {
     /// Reads and decodes a scalar element directly from a Tier-2 [`XmlReadSession`], borrowing
     /// single-chunk unescaped text without heap allocation.
     #[inline]
-    fn read_session_element(session: &mut XmlReadSession<'_>) -> Result<Self, XmlSerdeError> {
+    fn read_session_element(session: &mut XmlReadSession<'_>) -> Result<Self, XmlSerializerError> {
         session.parse_text_to_end(Self::from_xml_scalar)
     }
 }
@@ -85,7 +97,8 @@ pub trait XmlSerialize {
     }
 
     /// Writes attributes and body content inside an already-opened element.
-    fn serialize_xml_content(&self, writer: &mut XmlWriteSession) -> Result<(), XmlSerdeError>;
+    fn serialize_xml_content(&self, writer: &mut XmlWriteSession)
+    -> Result<(), XmlSerializerError>;
 
     /// Opens `name`, writes content via [`Self::serialize_xml_content`], and closes the element.
     fn serialize_xml_element(
@@ -94,7 +107,7 @@ pub trait XmlSerialize {
         name: &str,
         namespace: Option<&str>,
         prefix: Option<&str>,
-    ) -> Result<(), XmlSerdeError> {
+    ) -> Result<(), XmlSerializerError> {
         writer.write_start_element_ns(prefix, name, namespace)?;
         self.serialize_xml_content(writer)?;
         writer.write_end_element()
@@ -110,7 +123,7 @@ pub trait XmlSerialize {
         _name: &str,
         _namespace: Option<&'a str>,
         _prefix: Option<&str>,
-    ) -> Result<bool, XmlSerdeError> {
+    ) -> Result<bool, XmlSerializerError> {
         Ok(false)
     }
 }
@@ -131,7 +144,7 @@ pub trait XmlDeserialize: Sized {
     fn deserialize_xml_element(
         session: &mut XmlReadSession<'_>,
         start: &StartTagInfo,
-    ) -> Result<Self, XmlSerdeError>;
+    ) -> Result<Self, XmlSerializerError>;
 
     /// Tier-1 direct fast-path document deserializer.
     ///
@@ -141,7 +154,7 @@ pub trait XmlDeserialize: Sized {
         _reader: &mut FastXmlReader<'a>,
         _expected_root: Option<&str>,
         _expected_ns: Option<&str>,
-    ) -> Result<Option<Self>, XmlSerdeError> {
+    ) -> Result<Option<Self>, XmlSerializerError> {
         Ok(None)
     }
 
@@ -156,7 +169,7 @@ pub trait XmlDeserialize: Sized {
         _is_nil: bool,
         _default_ns: Option<&'a str>,
         _xsi_bound: bool,
-    ) -> Result<Option<Self>, XmlSerdeError> {
+    ) -> Result<Option<Self>, XmlSerializerError> {
         Ok(None)
     }
 
@@ -168,7 +181,7 @@ pub trait XmlDeserialize: Sized {
         _session: &mut XmlReadSession<'_>,
         _expected_root: Option<&str>,
         _expected_ns: Option<&str>,
-    ) -> Result<Option<Self>, XmlSerdeError> {
+    ) -> Result<Option<Self>, XmlSerializerError> {
         Ok(None)
     }
 
@@ -181,7 +194,7 @@ pub trait XmlDeserialize: Sized {
     fn deserialize_xml_session_body(
         _session: &mut XmlReadSession<'_>,
         _is_nil: bool,
-    ) -> Result<Option<Self>, XmlSerdeError> {
+    ) -> Result<Option<Self>, XmlSerializerError> {
         Ok(None)
     }
 }
@@ -189,16 +202,16 @@ pub trait XmlDeserialize: Sized {
 /// Serializes `value` into a zero-on-drop UTF-8 XML [`ScrubbedBuf`].
 pub fn to_xml_bytes<T: XmlSerialize>(
     value: &T,
-    options: &XmlSerdeOptions,
-) -> Result<ScrubbedBuf, XmlSerdeError> {
+    options: &XmlSerializerOptions,
+) -> Result<ScrubbedBuf, XmlSerializerError> {
     let root = options
         .root_name
         .as_deref()
         .or_else(|| T::xml_root_name())
         .ok_or_else(|| {
-            XmlSerdeError::new(
-                XmlSerdeErrorKind::MissingRequiredMember,
-                "Root XML element name must be specified on the type or XmlSerdeOptions.",
+            XmlSerializerError::new(
+                XmlSerializerErrorKind::MissingRequiredMember,
+                "Root XML element name must be specified on the type or XmlSerializerOptions.",
             )
         })?;
     let ns = options
@@ -226,12 +239,12 @@ pub fn to_xml_bytes<T: XmlSerialize>(
 /// Serializes `value` into a UTF-8 XML [`ScrubbedString`].
 pub fn to_xml_string<T: XmlSerialize>(
     value: &T,
-    options: &XmlSerdeOptions,
-) -> Result<ScrubbedString, XmlSerdeError> {
+    options: &XmlSerializerOptions,
+) -> Result<ScrubbedString, XmlSerializerError> {
     let bytes = to_xml_bytes(value, options)?;
     let s = std::str::from_utf8(bytes.as_slice()).map_err(|_| {
-        XmlSerdeError::new(
-            XmlSerdeErrorKind::XmlProcessing,
+        XmlSerializerError::new(
+            XmlSerializerErrorKind::XmlProcessing,
             "Serialized XML is not valid UTF-8.",
         )
     })?;
@@ -241,8 +254,8 @@ pub fn to_xml_string<T: XmlSerialize>(
 /// Deserializes `T` from UTF-8 XML bytes using strict bounded streaming rules.
 pub fn from_xml_bytes<T: XmlDeserialize>(
     utf8_xml: &[u8],
-    options: &XmlSerdeOptions,
-) -> Result<T, XmlSerdeError> {
+    options: &XmlSerializerOptions,
+) -> Result<T, XmlSerializerError> {
     let expected_root = options.root_name.as_deref().or_else(|| T::xml_root_name());
     let expected_ns = options
         .root_namespace
@@ -264,10 +277,10 @@ pub fn from_xml_bytes<T: XmlDeserialize>(
 #[optimize(size)]
 fn from_xml_bytes_tier2<T: XmlDeserialize>(
     validated: &str,
-    options: &XmlSerdeOptions,
+    options: &XmlSerializerOptions,
     expected_root: Option<&str>,
     expected_ns: Option<&str>,
-) -> Result<T, XmlSerdeError> {
+) -> Result<T, XmlSerializerError> {
     if !options.preserve_references {
         let mut session = XmlReadSession::from_validated_str(validated, options.clone())?;
         if let Some(value) =
@@ -282,16 +295,16 @@ fn from_xml_bytes_tier2<T: XmlDeserialize>(
     if let Some(expected) = expected_root
         && start.local_name != expected
     {
-        return Err(XmlSerdeError::new(
-            XmlSerdeErrorKind::UnexpectedElement,
+        return Err(XmlSerializerError::new(
+            XmlSerializerErrorKind::UnexpectedElement,
             "Root XML element local name does not match expected type.",
         ));
     }
     if let Some(ens) = expected_ns
         && start.namespace_uri.as_deref() != Some(ens)
     {
-        return Err(XmlSerdeError::new(
-            XmlSerdeErrorKind::UnexpectedElement,
+        return Err(XmlSerializerError::new(
+            XmlSerializerErrorKind::UnexpectedElement,
             "Root XML element namespace does not match expected type.",
         ));
     }
@@ -303,18 +316,21 @@ fn from_xml_bytes_tier2<T: XmlDeserialize>(
 /// Deserializes `T` from a UTF-8 XML string slice using strict bounded streaming rules.
 pub fn from_xml_str<T: XmlDeserialize>(
     xml: &str,
-    options: &XmlSerdeOptions,
-) -> Result<T, XmlSerdeError> {
+    options: &XmlSerializerOptions,
+) -> Result<T, XmlSerializerError> {
     from_xml_bytes(xml.as_bytes(), options)
 }
 
 // --- Built-in scalar implementations ---
 
 impl XmlScalarSerialize for String {
-    fn to_xml_scalar(&self, options: &XmlSerdeOptions) -> Result<ScrubbedString, XmlSerdeError> {
+    fn to_xml_scalar(
+        &self,
+        options: &XmlSerializerOptions,
+    ) -> Result<ScrubbedString, XmlSerializerError> {
         if self.len() > options.max_text_bytes {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::LimitExceeded,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::LimitExceeded,
                 "Text value exceeds max_text_bytes.",
             ));
         }
@@ -322,21 +338,30 @@ impl XmlScalarSerialize for String {
     }
 
     #[inline]
-    fn write_xml_scalar_text(&self, writer: &mut FastXmlWriter<'_>) -> Result<(), XmlSerdeError> {
+    fn write_xml_scalar_text(
+        &self,
+        writer: &mut FastXmlWriter<'_>,
+    ) -> Result<(), XmlSerializerError> {
         writer.write_text_str(self.as_str())
     }
 
     #[inline]
-    fn write_xml_scalar_attr(&self, writer: &mut FastXmlWriter<'_>) -> Result<(), XmlSerdeError> {
+    fn write_xml_scalar_attr(
+        &self,
+        writer: &mut FastXmlWriter<'_>,
+    ) -> Result<(), XmlSerializerError> {
         writer.write_attr_str(self.as_str())
     }
 }
 
 impl XmlScalarDeserialize for String {
-    fn from_xml_scalar(value: &str, options: &XmlSerdeOptions) -> Result<Self, XmlSerdeError> {
+    fn from_xml_scalar(
+        value: &str,
+        options: &XmlSerializerOptions,
+    ) -> Result<Self, XmlSerializerError> {
         if value.len() > options.max_text_bytes {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::LimitExceeded,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::LimitExceeded,
                 "Text value exceeds max_text_bytes.",
             ));
         }
@@ -348,21 +373,24 @@ impl XmlScalarDeserialize for String {
         reader: &mut FastXmlReader<'_>,
         close_tag: &str,
         is_empty: bool,
-    ) -> Result<Option<Self>, XmlSerdeError> {
+    ) -> Result<Option<Self>, XmlSerializerError> {
         reader.read_string_and_close(close_tag, is_empty)
     }
 
     #[inline]
-    fn read_session_element(session: &mut XmlReadSession<'_>) -> Result<Self, XmlSerdeError> {
+    fn read_session_element(session: &mut XmlReadSession<'_>) -> Result<Self, XmlSerializerError> {
         session.read_string_to_end()
     }
 }
 
 impl XmlScalarSerialize for &str {
-    fn to_xml_scalar(&self, options: &XmlSerdeOptions) -> Result<ScrubbedString, XmlSerdeError> {
+    fn to_xml_scalar(
+        &self,
+        options: &XmlSerializerOptions,
+    ) -> Result<ScrubbedString, XmlSerializerError> {
         if self.len() > options.max_text_bytes {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::LimitExceeded,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::LimitExceeded,
                 "Text value exceeds max_text_bytes.",
             ));
         }
@@ -370,21 +398,30 @@ impl XmlScalarSerialize for &str {
     }
 
     #[inline]
-    fn write_xml_scalar_text(&self, writer: &mut FastXmlWriter<'_>) -> Result<(), XmlSerdeError> {
+    fn write_xml_scalar_text(
+        &self,
+        writer: &mut FastXmlWriter<'_>,
+    ) -> Result<(), XmlSerializerError> {
         writer.write_text_str(self)
     }
 
     #[inline]
-    fn write_xml_scalar_attr(&self, writer: &mut FastXmlWriter<'_>) -> Result<(), XmlSerdeError> {
+    fn write_xml_scalar_attr(
+        &self,
+        writer: &mut FastXmlWriter<'_>,
+    ) -> Result<(), XmlSerializerError> {
         writer.write_attr_str(self)
     }
 }
 
 impl XmlScalarSerialize for ScrubbedString {
-    fn to_xml_scalar(&self, options: &XmlSerdeOptions) -> Result<ScrubbedString, XmlSerdeError> {
+    fn to_xml_scalar(
+        &self,
+        options: &XmlSerializerOptions,
+    ) -> Result<ScrubbedString, XmlSerializerError> {
         if self.len() > options.max_text_bytes {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::LimitExceeded,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::LimitExceeded,
                 "Text value exceeds max_text_bytes.",
             ));
         }
@@ -392,21 +429,30 @@ impl XmlScalarSerialize for ScrubbedString {
     }
 
     #[inline]
-    fn write_xml_scalar_text(&self, writer: &mut FastXmlWriter<'_>) -> Result<(), XmlSerdeError> {
+    fn write_xml_scalar_text(
+        &self,
+        writer: &mut FastXmlWriter<'_>,
+    ) -> Result<(), XmlSerializerError> {
         writer.write_text_str(self.as_str())
     }
 
     #[inline]
-    fn write_xml_scalar_attr(&self, writer: &mut FastXmlWriter<'_>) -> Result<(), XmlSerdeError> {
+    fn write_xml_scalar_attr(
+        &self,
+        writer: &mut FastXmlWriter<'_>,
+    ) -> Result<(), XmlSerializerError> {
         writer.write_attr_str(self.as_str())
     }
 }
 
 impl XmlScalarDeserialize for ScrubbedString {
-    fn from_xml_scalar(value: &str, options: &XmlSerdeOptions) -> Result<Self, XmlSerdeError> {
+    fn from_xml_scalar(
+        value: &str,
+        options: &XmlSerializerOptions,
+    ) -> Result<Self, XmlSerializerError> {
         if value.len() > options.max_text_bytes {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::LimitExceeded,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::LimitExceeded,
                 "Text value exceeds max_text_bytes.",
             ));
         }
@@ -418,21 +464,24 @@ impl XmlScalarDeserialize for ScrubbedString {
         reader: &mut FastXmlReader<'_>,
         close_tag: &str,
         is_empty: bool,
-    ) -> Result<Option<Self>, XmlSerdeError> {
+    ) -> Result<Option<Self>, XmlSerializerError> {
         reader.read_scrubbed_string_and_close(close_tag, is_empty)
     }
 
     #[inline]
-    fn read_session_element(session: &mut XmlReadSession<'_>) -> Result<Self, XmlSerdeError> {
+    fn read_session_element(session: &mut XmlReadSession<'_>) -> Result<Self, XmlSerializerError> {
         session.read_text_to_end()
     }
 }
 
 impl XmlScalarSerialize for ScrubbedBuf {
-    fn to_xml_scalar(&self, options: &XmlSerdeOptions) -> Result<ScrubbedString, XmlSerdeError> {
+    fn to_xml_scalar(
+        &self,
+        options: &XmlSerializerOptions,
+    ) -> Result<ScrubbedString, XmlSerializerError> {
         if self.len() > options.max_decoded_binary_bytes {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::LimitExceeded,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::LimitExceeded,
                 "Binary value exceeds max_decoded_binary_bytes.",
             ));
         }
@@ -440,45 +489,66 @@ impl XmlScalarSerialize for ScrubbedBuf {
     }
 
     #[inline]
-    fn write_xml_scalar_text(&self, writer: &mut FastXmlWriter<'_>) -> Result<(), XmlSerdeError> {
+    fn write_xml_scalar_text(
+        &self,
+        writer: &mut FastXmlWriter<'_>,
+    ) -> Result<(), XmlSerializerError> {
         writer.write_base64_bytes(self.as_slice())
     }
 
     #[inline]
-    fn write_xml_scalar_attr(&self, writer: &mut FastXmlWriter<'_>) -> Result<(), XmlSerdeError> {
+    fn write_xml_scalar_attr(
+        &self,
+        writer: &mut FastXmlWriter<'_>,
+    ) -> Result<(), XmlSerializerError> {
         writer.write_base64_bytes(self.as_slice())
     }
 }
 
 impl XmlScalarDeserialize for ScrubbedBuf {
-    fn from_xml_scalar(value: &str, options: &XmlSerdeOptions) -> Result<Self, XmlSerdeError> {
-        decode_xsd_base64(value, options.max_decoded_binary_bytes).map_err(XmlSerdeError::from)
+    fn from_xml_scalar(
+        value: &str,
+        options: &XmlSerializerOptions,
+    ) -> Result<Self, XmlSerializerError> {
+        decode_xsd_base64(value, options.max_decoded_binary_bytes).map_err(XmlSerializerError::from)
     }
 }
 
 impl XmlScalarSerialize for bool {
-    fn to_xml_scalar(&self, _options: &XmlSerdeOptions) -> Result<ScrubbedString, XmlSerdeError> {
+    fn to_xml_scalar(
+        &self,
+        _options: &XmlSerializerOptions,
+    ) -> Result<ScrubbedString, XmlSerializerError> {
         Ok(scrubbed_string(if *self { "true" } else { "false" }))
     }
 
     #[inline]
-    fn write_xml_scalar_text(&self, writer: &mut FastXmlWriter<'_>) -> Result<(), XmlSerdeError> {
+    fn write_xml_scalar_text(
+        &self,
+        writer: &mut FastXmlWriter<'_>,
+    ) -> Result<(), XmlSerializerError> {
         writer.write_bool(*self);
         Ok(())
     }
 
     #[inline]
-    fn write_xml_scalar_attr(&self, writer: &mut FastXmlWriter<'_>) -> Result<(), XmlSerdeError> {
+    fn write_xml_scalar_attr(
+        &self,
+        writer: &mut FastXmlWriter<'_>,
+    ) -> Result<(), XmlSerializerError> {
         writer.write_bool(*self);
         Ok(())
     }
 }
 
 impl XmlScalarDeserialize for bool {
-    fn from_xml_scalar(value: &str, _options: &XmlSerdeOptions) -> Result<Self, XmlSerdeError> {
+    fn from_xml_scalar(
+        value: &str,
+        _options: &XmlSerializerOptions,
+    ) -> Result<Self, XmlSerializerError> {
         parse_xsd_bool(value).map_err(|_| {
-            XmlSerdeError::new(
-                XmlSerdeErrorKind::InvalidScalar,
+            XmlSerializerError::new(
+                XmlSerializerErrorKind::InvalidScalar,
                 "Invalid xs:boolean lexical value.",
             )
         })
@@ -486,34 +556,46 @@ impl XmlScalarDeserialize for bool {
 }
 
 impl XmlScalarSerialize for char {
-    fn to_xml_scalar(&self, _options: &XmlSerdeOptions) -> Result<ScrubbedString, XmlSerdeError> {
+    fn to_xml_scalar(
+        &self,
+        _options: &XmlSerializerOptions,
+    ) -> Result<ScrubbedString, XmlSerializerError> {
         let mut buf = [0u8; 4];
         Ok(scrubbed_string(self.encode_utf8(&mut buf)))
     }
 
     #[inline]
-    fn write_xml_scalar_text(&self, writer: &mut FastXmlWriter<'_>) -> Result<(), XmlSerdeError> {
+    fn write_xml_scalar_text(
+        &self,
+        writer: &mut FastXmlWriter<'_>,
+    ) -> Result<(), XmlSerializerError> {
         writer.write_char(*self, false)
     }
 
     #[inline]
-    fn write_xml_scalar_attr(&self, writer: &mut FastXmlWriter<'_>) -> Result<(), XmlSerdeError> {
+    fn write_xml_scalar_attr(
+        &self,
+        writer: &mut FastXmlWriter<'_>,
+    ) -> Result<(), XmlSerializerError> {
         writer.write_char(*self, true)
     }
 }
 
 impl XmlScalarDeserialize for char {
-    fn from_xml_scalar(value: &str, _options: &XmlSerdeOptions) -> Result<Self, XmlSerdeError> {
+    fn from_xml_scalar(
+        value: &str,
+        _options: &XmlSerializerOptions,
+    ) -> Result<Self, XmlSerializerError> {
         let mut chars = value.chars();
         let ch = chars.next().ok_or_else(|| {
-            XmlSerdeError::new(
-                XmlSerdeErrorKind::InvalidScalar,
+            XmlSerializerError::new(
+                XmlSerializerErrorKind::InvalidScalar,
                 "Expected single character.",
             )
         })?;
         if chars.next().is_some() {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::InvalidScalar,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::InvalidScalar,
                 "Expected single character.",
             ));
         }
@@ -525,18 +607,18 @@ macro_rules! impl_signed_scalar {
     ($($ty:ty),* $(,)?) => {
         $(
             impl XmlScalarSerialize for $ty {
-                fn to_xml_scalar(&self, _options: &XmlSerdeOptions) -> Result<ScrubbedString, XmlSerdeError> {
+                fn to_xml_scalar(&self, _options: &XmlSerializerOptions) -> Result<ScrubbedString, XmlSerializerError> {
                     Ok(scrubbed_string(&self.to_string()))
                 }
 
                 #[inline]
-                fn write_xml_scalar_text(&self, writer: &mut FastXmlWriter<'_>) -> Result<(), XmlSerdeError> {
+                fn write_xml_scalar_text(&self, writer: &mut FastXmlWriter<'_>) -> Result<(), XmlSerializerError> {
                     writer.write_i128(i128::from(*self));
                     Ok(())
                 }
 
                 #[inline]
-                fn write_xml_scalar_attr(&self, writer: &mut FastXmlWriter<'_>) -> Result<(), XmlSerdeError> {
+                fn write_xml_scalar_attr(&self, writer: &mut FastXmlWriter<'_>) -> Result<(), XmlSerializerError> {
                     writer.write_i128(i128::from(*self));
                     Ok(())
                 }
@@ -549,18 +631,18 @@ macro_rules! impl_unsigned_scalar {
     ($($ty:ty),* $(,)?) => {
         $(
             impl XmlScalarSerialize for $ty {
-                fn to_xml_scalar(&self, _options: &XmlSerdeOptions) -> Result<ScrubbedString, XmlSerdeError> {
+                fn to_xml_scalar(&self, _options: &XmlSerializerOptions) -> Result<ScrubbedString, XmlSerializerError> {
                     Ok(scrubbed_string(&self.to_string()))
                 }
 
                 #[inline]
-                fn write_xml_scalar_text(&self, writer: &mut FastXmlWriter<'_>) -> Result<(), XmlSerdeError> {
+                fn write_xml_scalar_text(&self, writer: &mut FastXmlWriter<'_>) -> Result<(), XmlSerializerError> {
                     writer.write_u128(u128::from(*self));
                     Ok(())
                 }
 
                 #[inline]
-                fn write_xml_scalar_attr(&self, writer: &mut FastXmlWriter<'_>) -> Result<(), XmlSerdeError> {
+                fn write_xml_scalar_attr(&self, writer: &mut FastXmlWriter<'_>) -> Result<(), XmlSerializerError> {
                     writer.write_u128(u128::from(*self));
                     Ok(())
                 }
@@ -573,32 +655,50 @@ impl_signed_scalar!(i8, i16, i32, i64, i128);
 impl_unsigned_scalar!(u8, u16, u32, u64, u128);
 
 impl XmlScalarSerialize for isize {
-    fn to_xml_scalar(&self, _options: &XmlSerdeOptions) -> Result<ScrubbedString, XmlSerdeError> {
+    fn to_xml_scalar(
+        &self,
+        _options: &XmlSerializerOptions,
+    ) -> Result<ScrubbedString, XmlSerializerError> {
         Ok(scrubbed_string(&self.to_string()))
     }
     #[inline]
-    fn write_xml_scalar_text(&self, writer: &mut FastXmlWriter<'_>) -> Result<(), XmlSerdeError> {
+    fn write_xml_scalar_text(
+        &self,
+        writer: &mut FastXmlWriter<'_>,
+    ) -> Result<(), XmlSerializerError> {
         writer.write_i128(*self as i128);
         Ok(())
     }
     #[inline]
-    fn write_xml_scalar_attr(&self, writer: &mut FastXmlWriter<'_>) -> Result<(), XmlSerdeError> {
+    fn write_xml_scalar_attr(
+        &self,
+        writer: &mut FastXmlWriter<'_>,
+    ) -> Result<(), XmlSerializerError> {
         writer.write_i128(*self as i128);
         Ok(())
     }
 }
 
 impl XmlScalarSerialize for usize {
-    fn to_xml_scalar(&self, _options: &XmlSerdeOptions) -> Result<ScrubbedString, XmlSerdeError> {
+    fn to_xml_scalar(
+        &self,
+        _options: &XmlSerializerOptions,
+    ) -> Result<ScrubbedString, XmlSerializerError> {
         Ok(scrubbed_string(&self.to_string()))
     }
     #[inline]
-    fn write_xml_scalar_text(&self, writer: &mut FastXmlWriter<'_>) -> Result<(), XmlSerdeError> {
+    fn write_xml_scalar_text(
+        &self,
+        writer: &mut FastXmlWriter<'_>,
+    ) -> Result<(), XmlSerializerError> {
         writer.write_u128(*self as u128);
         Ok(())
     }
     #[inline]
-    fn write_xml_scalar_attr(&self, writer: &mut FastXmlWriter<'_>) -> Result<(), XmlSerdeError> {
+    fn write_xml_scalar_attr(
+        &self,
+        writer: &mut FastXmlWriter<'_>,
+    ) -> Result<(), XmlSerializerError> {
         writer.write_u128(*self as u128);
         Ok(())
     }
@@ -608,10 +708,10 @@ macro_rules! impl_int_de_default {
     ($($ty:ty),* $(,)?) => {
         $(
             impl XmlScalarDeserialize for $ty {
-                fn from_xml_scalar(value: &str, _options: &XmlSerdeOptions) -> Result<Self, XmlSerdeError> {
+                fn from_xml_scalar(value: &str, _options: &XmlSerializerOptions) -> Result<Self, XmlSerializerError> {
                     value.parse::<$ty>().map_err(|_| {
-                        XmlSerdeError::new(
-                            XmlSerdeErrorKind::InvalidScalar,
+                        XmlSerializerError::new(
+                            XmlSerializerErrorKind::InvalidScalar,
                             "Invalid integer lexical value.",
                         )
                     })
@@ -625,10 +725,13 @@ impl_int_de_default!(u8, u16, u128, usize, i8, i16, i128, isize);
 
 impl XmlScalarDeserialize for i32 {
     #[inline]
-    fn from_xml_scalar(value: &str, _options: &XmlSerdeOptions) -> Result<Self, XmlSerdeError> {
+    fn from_xml_scalar(
+        value: &str,
+        _options: &XmlSerializerOptions,
+    ) -> Result<Self, XmlSerializerError> {
         parse_i32_str(value).ok_or_else(|| {
-            XmlSerdeError::new(
-                XmlSerdeErrorKind::InvalidScalar,
+            XmlSerializerError::new(
+                XmlSerializerErrorKind::InvalidScalar,
                 "Invalid integer lexical value.",
             )
         })
@@ -637,10 +740,13 @@ impl XmlScalarDeserialize for i32 {
 
 impl XmlScalarDeserialize for u32 {
     #[inline]
-    fn from_xml_scalar(value: &str, _options: &XmlSerdeOptions) -> Result<Self, XmlSerdeError> {
+    fn from_xml_scalar(
+        value: &str,
+        _options: &XmlSerializerOptions,
+    ) -> Result<Self, XmlSerializerError> {
         parse_u32_str(value).ok_or_else(|| {
-            XmlSerdeError::new(
-                XmlSerdeErrorKind::InvalidScalar,
+            XmlSerializerError::new(
+                XmlSerializerErrorKind::InvalidScalar,
                 "Invalid integer lexical value.",
             )
         })
@@ -649,10 +755,13 @@ impl XmlScalarDeserialize for u32 {
 
 impl XmlScalarDeserialize for i64 {
     #[inline]
-    fn from_xml_scalar(value: &str, _options: &XmlSerdeOptions) -> Result<Self, XmlSerdeError> {
+    fn from_xml_scalar(
+        value: &str,
+        _options: &XmlSerializerOptions,
+    ) -> Result<Self, XmlSerializerError> {
         parse_i64_str(value).ok_or_else(|| {
-            XmlSerdeError::new(
-                XmlSerdeErrorKind::InvalidScalar,
+            XmlSerializerError::new(
+                XmlSerializerErrorKind::InvalidScalar,
                 "Invalid integer lexical value.",
             )
         })
@@ -661,10 +770,13 @@ impl XmlScalarDeserialize for i64 {
 
 impl XmlScalarDeserialize for u64 {
     #[inline]
-    fn from_xml_scalar(value: &str, _options: &XmlSerdeOptions) -> Result<Self, XmlSerdeError> {
+    fn from_xml_scalar(
+        value: &str,
+        _options: &XmlSerializerOptions,
+    ) -> Result<Self, XmlSerializerError> {
         parse_u64_str(value).ok_or_else(|| {
-            XmlSerdeError::new(
-                XmlSerdeErrorKind::InvalidScalar,
+            XmlSerializerError::new(
+                XmlSerializerErrorKind::InvalidScalar,
                 "Invalid integer lexical value.",
             )
         })
@@ -672,10 +784,13 @@ impl XmlScalarDeserialize for u64 {
 }
 
 impl XmlScalarSerialize for f32 {
-    fn to_xml_scalar(&self, options: &XmlSerdeOptions) -> Result<ScrubbedString, XmlSerdeError> {
+    fn to_xml_scalar(
+        &self,
+        options: &XmlSerializerOptions,
+    ) -> Result<ScrubbedString, XmlSerializerError> {
         if !self.is_finite() && !options.allow_non_finite_floats {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::NonFiniteFloat,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::NonFiniteFloat,
                 "Non-finite floating-point value is disallowed.",
             ));
         }
@@ -683,27 +798,36 @@ impl XmlScalarSerialize for f32 {
     }
 
     #[inline]
-    fn write_xml_scalar_text(&self, writer: &mut FastXmlWriter<'_>) -> Result<(), XmlSerdeError> {
+    fn write_xml_scalar_text(
+        &self,
+        writer: &mut FastXmlWriter<'_>,
+    ) -> Result<(), XmlSerializerError> {
         writer.write_f32(*self)
     }
 
     #[inline]
-    fn write_xml_scalar_attr(&self, writer: &mut FastXmlWriter<'_>) -> Result<(), XmlSerdeError> {
+    fn write_xml_scalar_attr(
+        &self,
+        writer: &mut FastXmlWriter<'_>,
+    ) -> Result<(), XmlSerializerError> {
         writer.write_f32(*self)
     }
 }
 
 impl XmlScalarDeserialize for f32 {
-    fn from_xml_scalar(value: &str, options: &XmlSerdeOptions) -> Result<Self, XmlSerdeError> {
+    fn from_xml_scalar(
+        value: &str,
+        options: &XmlSerializerOptions,
+    ) -> Result<Self, XmlSerializerError> {
         let parsed = value.parse::<Self>().map_err(|_| {
-            XmlSerdeError::new(
-                XmlSerdeErrorKind::InvalidScalar,
+            XmlSerializerError::new(
+                XmlSerializerErrorKind::InvalidScalar,
                 "Invalid f32 lexical value.",
             )
         })?;
         if !parsed.is_finite() && !options.allow_non_finite_floats {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::NonFiniteFloat,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::NonFiniteFloat,
                 "Non-finite floating-point value is disallowed.",
             ));
         }
@@ -712,10 +836,13 @@ impl XmlScalarDeserialize for f32 {
 }
 
 impl XmlScalarSerialize for f64 {
-    fn to_xml_scalar(&self, options: &XmlSerdeOptions) -> Result<ScrubbedString, XmlSerdeError> {
+    fn to_xml_scalar(
+        &self,
+        options: &XmlSerializerOptions,
+    ) -> Result<ScrubbedString, XmlSerializerError> {
         if !self.is_finite() && !options.allow_non_finite_floats {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::NonFiniteFloat,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::NonFiniteFloat,
                 "Non-finite floating-point value is disallowed.",
             ));
         }
@@ -723,27 +850,36 @@ impl XmlScalarSerialize for f64 {
     }
 
     #[inline]
-    fn write_xml_scalar_text(&self, writer: &mut FastXmlWriter<'_>) -> Result<(), XmlSerdeError> {
+    fn write_xml_scalar_text(
+        &self,
+        writer: &mut FastXmlWriter<'_>,
+    ) -> Result<(), XmlSerializerError> {
         writer.write_f64(*self)
     }
 
     #[inline]
-    fn write_xml_scalar_attr(&self, writer: &mut FastXmlWriter<'_>) -> Result<(), XmlSerdeError> {
+    fn write_xml_scalar_attr(
+        &self,
+        writer: &mut FastXmlWriter<'_>,
+    ) -> Result<(), XmlSerializerError> {
         writer.write_f64(*self)
     }
 }
 
 impl XmlScalarDeserialize for f64 {
-    fn from_xml_scalar(value: &str, options: &XmlSerdeOptions) -> Result<Self, XmlSerdeError> {
+    fn from_xml_scalar(
+        value: &str,
+        options: &XmlSerializerOptions,
+    ) -> Result<Self, XmlSerializerError> {
         let parsed = value.parse::<Self>().map_err(|_| {
-            XmlSerdeError::new(
-                XmlSerdeErrorKind::InvalidScalar,
+            XmlSerializerError::new(
+                XmlSerializerErrorKind::InvalidScalar,
                 "Invalid f64 lexical value.",
             )
         })?;
         if !parsed.is_finite() && !options.allow_non_finite_floats {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::NonFiniteFloat,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::NonFiniteFloat,
                 "Non-finite floating-point value is disallowed.",
             ));
         }
@@ -752,7 +888,10 @@ impl XmlScalarDeserialize for f64 {
 }
 
 impl XmlScalarSerialize for XsdDateTime {
-    fn to_xml_scalar(&self, _options: &XmlSerdeOptions) -> Result<ScrubbedString, XmlSerdeError> {
+    fn to_xml_scalar(
+        &self,
+        _options: &XmlSerializerOptions,
+    ) -> Result<ScrubbedString, XmlSerializerError> {
         let mut s = format!(
             "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}",
             self.year, self.month, self.day, self.hour, self.minute, self.second
@@ -777,23 +916,32 @@ impl XmlScalarSerialize for XsdDateTime {
     }
 
     #[inline]
-    fn write_xml_scalar_text(&self, writer: &mut FastXmlWriter<'_>) -> Result<(), XmlSerdeError> {
+    fn write_xml_scalar_text(
+        &self,
+        writer: &mut FastXmlWriter<'_>,
+    ) -> Result<(), XmlSerializerError> {
         writer.write_xsd_datetime(self);
         Ok(())
     }
 
     #[inline]
-    fn write_xml_scalar_attr(&self, writer: &mut FastXmlWriter<'_>) -> Result<(), XmlSerdeError> {
+    fn write_xml_scalar_attr(
+        &self,
+        writer: &mut FastXmlWriter<'_>,
+    ) -> Result<(), XmlSerializerError> {
         writer.write_xsd_datetime(self);
         Ok(())
     }
 }
 
 impl XmlScalarDeserialize for XsdDateTime {
-    fn from_xml_scalar(value: &str, _options: &XmlSerdeOptions) -> Result<Self, XmlSerdeError> {
+    fn from_xml_scalar(
+        value: &str,
+        _options: &XmlSerializerOptions,
+    ) -> Result<Self, XmlSerializerError> {
         parse_xsd_datetime(value).map_err(|_| {
-            XmlSerdeError::new(
-                XmlSerdeErrorKind::InvalidScalar,
+            XmlSerializerError::new(
+                XmlSerializerErrorKind::InvalidScalar,
                 "Invalid xs:dateTime lexical value.",
             )
         })
@@ -801,7 +949,10 @@ impl XmlScalarDeserialize for XsdDateTime {
 }
 
 impl XmlScalarSerialize for XsdDuration {
-    fn to_xml_scalar(&self, _options: &XmlSerdeOptions) -> Result<ScrubbedString, XmlSerdeError> {
+    fn to_xml_scalar(
+        &self,
+        _options: &XmlSerializerOptions,
+    ) -> Result<ScrubbedString, XmlSerializerError> {
         let mut s = String::new();
         if self.negative {
             s.push('-');
@@ -842,23 +993,32 @@ impl XmlScalarSerialize for XsdDuration {
     }
 
     #[inline]
-    fn write_xml_scalar_text(&self, writer: &mut FastXmlWriter<'_>) -> Result<(), XmlSerdeError> {
+    fn write_xml_scalar_text(
+        &self,
+        writer: &mut FastXmlWriter<'_>,
+    ) -> Result<(), XmlSerializerError> {
         writer.write_xsd_duration(self);
         Ok(())
     }
 
     #[inline]
-    fn write_xml_scalar_attr(&self, writer: &mut FastXmlWriter<'_>) -> Result<(), XmlSerdeError> {
+    fn write_xml_scalar_attr(
+        &self,
+        writer: &mut FastXmlWriter<'_>,
+    ) -> Result<(), XmlSerializerError> {
         writer.write_xsd_duration(self);
         Ok(())
     }
 }
 
 impl XmlScalarDeserialize for XsdDuration {
-    fn from_xml_scalar(value: &str, _options: &XmlSerdeOptions) -> Result<Self, XmlSerdeError> {
+    fn from_xml_scalar(
+        value: &str,
+        _options: &XmlSerializerOptions,
+    ) -> Result<Self, XmlSerializerError> {
         parse_xsd_duration(value).map_err(|_| {
-            XmlSerdeError::new(
-                XmlSerdeErrorKind::InvalidScalar,
+            XmlSerializerError::new(
+                XmlSerializerErrorKind::InvalidScalar,
                 "Invalid xs:duration lexical value.",
             )
         })
@@ -870,7 +1030,7 @@ macro_rules! impl_scalar_as_element {
     ($($ty:ty),* $(,)?) => {
         $(
             impl XmlSerialize for $ty {
-                fn serialize_xml_content(&self, writer: &mut XmlWriteSession) -> Result<(), XmlSerdeError> {
+                fn serialize_xml_content(&self, writer: &mut XmlWriteSession) -> Result<(), XmlSerializerError> {
                     let s = self.to_xml_scalar(writer.options())?;
                     writer.write_text(s.as_str())
                 }
@@ -882,7 +1042,7 @@ macro_rules! impl_scalar_as_element {
                     name: &str,
                     namespace: Option<&'a str>,
                     prefix: Option<&str>,
-                ) -> Result<bool, XmlSerdeError> {
+                ) -> Result<bool, XmlSerializerError> {
                     if prefix.is_some() {
                         return Ok(false);
                     }
@@ -904,10 +1064,10 @@ macro_rules! impl_scalar_as_element {
                 fn deserialize_xml_element(
                     session: &mut XmlReadSession<'_>,
                     start: &StartTagInfo,
-                ) -> Result<Self, XmlSerdeError> {
+                ) -> Result<Self, XmlSerializerError> {
                     if start.is_nil {
-                        return Err(XmlSerdeError::new(
-                            XmlSerdeErrorKind::NilViolation,
+                        return Err(XmlSerializerError::new(
+                            XmlSerializerErrorKind::NilViolation,
                             "xsi:nil='true' is not permitted on non-nillable scalar element.",
                         ));
                     }
@@ -918,10 +1078,10 @@ macro_rules! impl_scalar_as_element {
                 fn deserialize_xml_session_body(
                     session: &mut XmlReadSession<'_>,
                     is_nil: bool,
-                ) -> Result<Option<Self>, XmlSerdeError> {
+                ) -> Result<Option<Self>, XmlSerializerError> {
                     if is_nil {
-                        return Err(XmlSerdeError::new(
-                            XmlSerdeErrorKind::NilViolation,
+                        return Err(XmlSerializerError::new(
+                            XmlSerializerErrorKind::NilViolation,
                             "xsi:nil='true' is not permitted on non-nillable scalar element.",
                         ));
                     }
@@ -936,10 +1096,10 @@ macro_rules! impl_scalar_as_element {
                     is_nil: bool,
                     _default_ns: Option<&'a str>,
                     _xsi_bound: bool,
-                ) -> Result<Option<Self>, XmlSerdeError> {
+                ) -> Result<Option<Self>, XmlSerializerError> {
                     if is_nil {
-                        return Err(XmlSerdeError::new(
-                            XmlSerdeErrorKind::NilViolation,
+                        return Err(XmlSerializerError::new(
+                            XmlSerializerErrorKind::NilViolation,
                             "xsi:nil='true' is not permitted on non-nillable scalar element.",
                         ));
                     }
@@ -978,7 +1138,10 @@ impl_scalar_as_element!(
 );
 
 impl XmlSerialize for &str {
-    fn serialize_xml_content(&self, writer: &mut XmlWriteSession) -> Result<(), XmlSerdeError> {
+    fn serialize_xml_content(
+        &self,
+        writer: &mut XmlWriteSession,
+    ) -> Result<(), XmlSerializerError> {
         let s = self.to_xml_scalar(writer.options())?;
         writer.write_text(s.as_str())
     }
@@ -1001,7 +1164,10 @@ impl<T: XmlSerialize> XmlSerialize for Box<T> {
         (**self).xml_size_hint()
     }
 
-    fn serialize_xml_content(&self, writer: &mut XmlWriteSession) -> Result<(), XmlSerdeError> {
+    fn serialize_xml_content(
+        &self,
+        writer: &mut XmlWriteSession,
+    ) -> Result<(), XmlSerializerError> {
         (**self).serialize_xml_content(writer)
     }
 
@@ -1011,7 +1177,7 @@ impl<T: XmlSerialize> XmlSerialize for Box<T> {
         name: &str,
         namespace: Option<&'a str>,
         prefix: Option<&str>,
-    ) -> Result<bool, XmlSerdeError> {
+    ) -> Result<bool, XmlSerializerError> {
         (**self).serialize_xml_fast(writer, name, namespace, prefix)
     }
 }
@@ -1028,7 +1194,7 @@ impl<T: XmlDeserialize> XmlDeserialize for Box<T> {
     fn deserialize_xml_element(
         session: &mut XmlReadSession<'_>,
         start: &StartTagInfo,
-    ) -> Result<Self, XmlSerdeError> {
+    ) -> Result<Self, XmlSerializerError> {
         T::deserialize_xml_element(session, start).map(Self::new)
     }
 
@@ -1036,7 +1202,7 @@ impl<T: XmlDeserialize> XmlDeserialize for Box<T> {
         reader: &mut FastXmlReader<'a>,
         expected_root: Option<&str>,
         expected_ns: Option<&str>,
-    ) -> Result<Option<Self>, XmlSerdeError> {
+    ) -> Result<Option<Self>, XmlSerializerError> {
         Ok(T::deserialize_xml_fast(reader, expected_root, expected_ns)?.map(Self::new))
     }
 
@@ -1047,7 +1213,7 @@ impl<T: XmlDeserialize> XmlDeserialize for Box<T> {
         is_nil: bool,
         default_ns: Option<&'a str>,
         xsi_bound: bool,
-    ) -> Result<Option<Self>, XmlSerdeError> {
+    ) -> Result<Option<Self>, XmlSerializerError> {
         Ok(
             T::deserialize_xml_fast_body(
                 reader, tag_name, is_empty, is_nil, default_ns, xsi_bound,

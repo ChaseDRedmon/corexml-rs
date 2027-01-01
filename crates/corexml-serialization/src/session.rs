@@ -10,9 +10,9 @@ use corexml_core::{
     parse_xsi_nil, unescape_attr_into, unescape_text_into, unescape_text_to_string,
 };
 
-use crate::error::{XmlSerdeError, XmlSerdeErrorKind};
+use crate::error::{XmlSerializerError, XmlSerializerErrorKind};
 use crate::extensions::{RefLookup, XmlAnyAttribute, XmlAnyElement, XmlAnyNode, XmlNamespaceEntry};
-use crate::options::XmlSerdeOptions;
+use crate::options::XmlSerializerOptions;
 
 /// W3C XML Schema Instance namespace URI.
 pub const XSI_NS_URI: &str = "http://www.w3.org/2001/XMLSchema-instance";
@@ -128,7 +128,7 @@ const SESSION_INLINE_ATTR_CAP: usize = 4;
 #[derive(Debug)]
 pub struct XmlReadSession<'a> {
     reader: Utf8TokenReader<'a>,
-    options: XmlSerdeOptions,
+    options: XmlSerializerOptions,
     elements_seen: usize,
     scratch: ScrubbedString,
     cur_prefix: Option<&'a str>,
@@ -144,10 +144,13 @@ pub struct XmlReadSession<'a> {
 
 impl<'a> XmlReadSession<'a> {
     /// Opens a new bounded streaming read session over UTF-8 XML bytes.
-    pub fn new(utf8_xml: &'a [u8], options: XmlSerdeOptions) -> Result<Self, XmlSerdeError> {
+    pub fn new(
+        utf8_xml: &'a [u8],
+        options: XmlSerializerOptions,
+    ) -> Result<Self, XmlSerializerError> {
         if utf8_xml.len() > options.max_document_bytes {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::LimitExceeded,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::LimitExceeded,
                 "XML input exceeds max_document_bytes.",
             ));
         }
@@ -157,13 +160,13 @@ impl<'a> XmlReadSession<'a> {
 
     pub(crate) fn from_validated_str(
         validated: &'a str,
-        options: XmlSerdeOptions,
-    ) -> Result<Self, XmlSerdeError> {
+        options: XmlSerializerOptions,
+    ) -> Result<Self, XmlSerializerError> {
         let reader = Utf8TokenReader::from_str(validated, options.reader_options())?;
         Ok(Self::from_reader(reader, options))
     }
 
-    fn from_reader(reader: Utf8TokenReader<'a>, options: XmlSerdeOptions) -> Self {
+    fn from_reader(reader: Utf8TokenReader<'a>, options: XmlSerializerOptions) -> Self {
         Self {
             reader,
             options,
@@ -181,17 +184,17 @@ impl<'a> XmlReadSession<'a> {
         }
     }
 
-    /// Returns the active [`XmlSerdeOptions`].
+    /// Returns the active [`XmlSerializerOptions`].
     #[must_use]
-    pub const fn options(&self) -> &XmlSerdeOptions {
+    pub const fn options(&self) -> &XmlSerializerOptions {
         &self.options
     }
 
     /// Checks a prospective collection length against `max_collection_items`.
-    pub fn check_collection_len(&self, len: usize) -> Result<(), XmlSerdeError> {
+    pub fn check_collection_len(&self, len: usize) -> Result<(), XmlSerializerError> {
         if len > self.options.max_collection_items {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::LimitExceeded,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::LimitExceeded,
                 "XML collection exceeds max_collection_items.",
             ));
         }
@@ -199,11 +202,11 @@ impl<'a> XmlReadSession<'a> {
     }
 
     /// Reads the root element start tag, rejecting DTDs and (by default) processing instructions.
-    pub fn read_root_start(&mut self) -> Result<StartTagInfo, XmlSerdeError> {
+    pub fn read_root_start(&mut self) -> Result<StartTagInfo, XmlSerializerError> {
         loop {
             let Some(tok) = self.reader.read_token()? else {
-                return Err(XmlSerdeError::new(
-                    XmlSerdeErrorKind::MissingRequiredMember,
+                return Err(XmlSerializerError::new(
+                    XmlSerializerErrorKind::MissingRequiredMember,
                     "Unexpected end of XML input before root element.",
                 ));
             };
@@ -211,8 +214,8 @@ impl<'a> XmlReadSession<'a> {
                 XmlToken::XmlDeclaration { .. } | XmlToken::Comment { .. } => {}
                 XmlToken::ProcessingInstruction { .. } => {
                     if self.options.reject_processing_instructions {
-                        return Err(XmlSerdeError::new(
-                            XmlSerdeErrorKind::ProcessingInstructionProhibited,
+                        return Err(XmlSerializerError::new(
+                            XmlSerializerErrorKind::ProcessingInstructionProhibited,
                             "XML processing instructions are prohibited.",
                         ));
                     }
@@ -226,8 +229,8 @@ impl<'a> XmlReadSession<'a> {
                 XmlToken::Text { raw, is_escaped }
                     if !is_escaped && is_only_xml_whitespace(raw) => {}
                 _ => {
-                    return Err(XmlSerdeError::new(
-                        XmlSerdeErrorKind::XmlProcessing,
+                    return Err(XmlSerializerError::new(
+                        XmlSerializerErrorKind::XmlProcessing,
                         "Unexpected event before root XML element.",
                     ));
                 }
@@ -236,14 +239,14 @@ impl<'a> XmlReadSession<'a> {
     }
 
     /// Verifies that no disallowed trailing events follow the root element.
-    pub fn finish(&mut self) -> Result<(), XmlSerdeError> {
+    pub fn finish(&mut self) -> Result<(), XmlSerializerError> {
         while let Some(tok) = self.reader.read_token()? {
             match tok {
                 XmlToken::Comment { .. } => {}
                 XmlToken::ProcessingInstruction { .. } => {
                     if self.options.reject_processing_instructions {
-                        return Err(XmlSerdeError::new(
-                            XmlSerdeErrorKind::ProcessingInstructionProhibited,
+                        return Err(XmlSerializerError::new(
+                            XmlSerializerErrorKind::ProcessingInstructionProhibited,
                             "XML processing instructions are prohibited.",
                         ));
                     }
@@ -251,8 +254,8 @@ impl<'a> XmlReadSession<'a> {
                 XmlToken::Text { raw, is_escaped }
                     if !is_escaped && is_only_xml_whitespace(raw) => {}
                 _ => {
-                    return Err(XmlSerdeError::new(
-                        XmlSerdeErrorKind::XmlProcessing,
+                    return Err(XmlSerializerError::new(
+                        XmlSerializerErrorKind::XmlProcessing,
                         "Unexpected trailing data after root XML element.",
                     ));
                 }
@@ -262,7 +265,7 @@ impl<'a> XmlReadSession<'a> {
     }
 
     /// Reads the next child element start, text chunk, or matching end tag.
-    pub fn next_child_or_text(&mut self) -> Result<Option<ChildEvent>, XmlSerdeError> {
+    pub fn next_child_or_text(&mut self) -> Result<Option<ChildEvent>, XmlSerializerError> {
         let version = self.reader.options().version;
         loop {
             let Some(tok) = self.reader.read_token()? else {
@@ -272,8 +275,8 @@ impl<'a> XmlReadSession<'a> {
                 XmlToken::Comment { .. } | XmlToken::XmlDeclaration { .. } => {}
                 XmlToken::ProcessingInstruction { .. } => {
                     if self.options.reject_processing_instructions {
-                        return Err(XmlSerdeError::new(
-                            XmlSerdeErrorKind::ProcessingInstructionProhibited,
+                        return Err(XmlSerializerError::new(
+                            XmlSerializerErrorKind::ProcessingInstructionProhibited,
                             "XML processing instructions are prohibited.",
                         ));
                     }
@@ -293,8 +296,8 @@ impl<'a> XmlReadSession<'a> {
                         out.push_str(raw);
                     }
                     if out.len() > self.options.max_text_bytes {
-                        return Err(XmlSerdeError::new(
-                            XmlSerdeErrorKind::LimitExceeded,
+                        return Err(XmlSerializerError::new(
+                            XmlSerializerErrorKind::LimitExceeded,
                             "Element text exceeds max_text_bytes.",
                         ));
                     }
@@ -308,8 +311,8 @@ impl<'a> XmlReadSession<'a> {
                         out.push_str(raw);
                     }
                     if out.len() > self.options.max_text_bytes {
-                        return Err(XmlSerdeError::new(
-                            XmlSerdeErrorKind::LimitExceeded,
+                        return Err(XmlSerializerError::new(
+                            XmlSerializerErrorKind::LimitExceeded,
                             "Element text exceeds max_text_bytes.",
                         ));
                     }
@@ -322,7 +325,7 @@ impl<'a> XmlReadSession<'a> {
     }
 
     /// Reads all character data inside the current element until its matching close tag.
-    pub fn read_text_to_end(&mut self) -> Result<ScrubbedString, XmlSerdeError> {
+    pub fn read_text_to_end(&mut self) -> Result<ScrubbedString, XmlSerializerError> {
         let version = self.reader.options().version;
         let max_bytes = self.options.max_text_bytes;
         let mut out = ScrubbedString::new();
@@ -331,8 +334,8 @@ impl<'a> XmlReadSession<'a> {
                 XmlToken::Comment { .. } | XmlToken::XmlDeclaration { .. } => {}
                 XmlToken::ProcessingInstruction { .. } => {
                     if self.options.reject_processing_instructions {
-                        return Err(XmlSerdeError::new(
-                            XmlSerdeErrorKind::ProcessingInstructionProhibited,
+                        return Err(XmlSerializerError::new(
+                            XmlSerializerErrorKind::ProcessingInstructionProhibited,
                             "XML processing instructions are prohibited.",
                         ));
                     }
@@ -343,8 +346,8 @@ impl<'a> XmlReadSession<'a> {
                         unescape_text_into(raw, version, &mut self.scratch)?;
                         let next_len = out.len().saturating_add(self.scratch.len());
                         if next_len > max_bytes {
-                            return Err(XmlSerdeError::new(
-                                XmlSerdeErrorKind::LimitExceeded,
+                            return Err(XmlSerializerError::new(
+                                XmlSerializerErrorKind::LimitExceeded,
                                 "Element text exceeds max_text_bytes.",
                             ));
                         }
@@ -352,8 +355,8 @@ impl<'a> XmlReadSession<'a> {
                     } else {
                         let next_len = out.len().saturating_add(raw.len());
                         if next_len > max_bytes {
-                            return Err(XmlSerdeError::new(
-                                XmlSerdeErrorKind::LimitExceeded,
+                            return Err(XmlSerializerError::new(
+                                XmlSerializerErrorKind::LimitExceeded,
                                 "Element text exceeds max_text_bytes.",
                             ));
                         }
@@ -366,8 +369,8 @@ impl<'a> XmlReadSession<'a> {
                         normalize_eol_into(raw, version, &mut self.scratch);
                         let next_len = out.len().saturating_add(self.scratch.len());
                         if next_len > max_bytes {
-                            return Err(XmlSerdeError::new(
-                                XmlSerdeErrorKind::LimitExceeded,
+                            return Err(XmlSerializerError::new(
+                                XmlSerializerErrorKind::LimitExceeded,
                                 "Element text exceeds max_text_bytes.",
                             ));
                         }
@@ -375,8 +378,8 @@ impl<'a> XmlReadSession<'a> {
                     } else {
                         let next_len = out.len().saturating_add(raw.len());
                         if next_len > max_bytes {
-                            return Err(XmlSerdeError::new(
-                                XmlSerdeErrorKind::LimitExceeded,
+                            return Err(XmlSerializerError::new(
+                                XmlSerializerErrorKind::LimitExceeded,
                                 "Element text exceeds max_text_bytes.",
                             ));
                         }
@@ -384,8 +387,8 @@ impl<'a> XmlReadSession<'a> {
                     }
                 }
                 XmlToken::StartElement { .. } => {
-                    return Err(XmlSerdeError::new(
-                        XmlSerdeErrorKind::InvalidScalar,
+                    return Err(XmlSerializerError::new(
+                        XmlSerializerErrorKind::InvalidScalar,
                         "Unexpected child element inside scalar XML element.",
                     ));
                 }
@@ -393,8 +396,8 @@ impl<'a> XmlReadSession<'a> {
                 XmlToken::NamespaceDecl { .. } | XmlToken::Attribute { .. } => {}
             }
         }
-        Err(XmlSerdeError::new(
-            XmlSerdeErrorKind::XmlProcessing,
+        Err(XmlSerializerError::new(
+            XmlSerializerErrorKind::XmlProcessing,
             "Unexpected EOF while reading scalar XML element.",
         ))
     }
@@ -403,8 +406,8 @@ impl<'a> XmlReadSession<'a> {
     /// allocation when a single unescaped text chunk is present.
     pub fn parse_text_to_end<T>(
         &mut self,
-        parse: impl FnOnce(&str, &XmlSerdeOptions) -> Result<T, XmlSerdeError>,
-    ) -> Result<T, XmlSerdeError> {
+        parse: impl FnOnce(&str, &XmlSerializerOptions) -> Result<T, XmlSerializerError>,
+    ) -> Result<T, XmlSerializerError> {
         let version = self.reader.options().version;
         let max_bytes = self.options.max_text_bytes;
         let mut first_borrowed: Option<&'a str> = None;
@@ -415,8 +418,8 @@ impl<'a> XmlReadSession<'a> {
                 XmlToken::Comment { .. } | XmlToken::XmlDeclaration { .. } => {}
                 XmlToken::ProcessingInstruction { .. } => {
                     if self.options.reject_processing_instructions {
-                        return Err(XmlSerdeError::new(
-                            XmlSerdeErrorKind::ProcessingInstructionProhibited,
+                        return Err(XmlSerializerError::new(
+                            XmlSerializerErrorKind::ProcessingInstructionProhibited,
                             "XML processing instructions are prohibited.",
                         ));
                     }
@@ -424,8 +427,8 @@ impl<'a> XmlReadSession<'a> {
                 XmlToken::Text { raw, is_escaped } => {
                     if !is_escaped && !using_scratch && first_borrowed.is_none() {
                         if raw.len() > max_bytes {
-                            return Err(XmlSerdeError::new(
-                                XmlSerdeErrorKind::LimitExceeded,
+                            return Err(XmlSerializerError::new(
+                                XmlSerializerErrorKind::LimitExceeded,
                                 "Element text exceeds max_text_bytes.",
                             ));
                         }
@@ -445,8 +448,8 @@ impl<'a> XmlReadSession<'a> {
                         self.scratch.push_str(raw);
                     }
                     if self.scratch.len() > max_bytes {
-                        return Err(XmlSerdeError::new(
-                            XmlSerdeErrorKind::LimitExceeded,
+                        return Err(XmlSerializerError::new(
+                            XmlSerializerErrorKind::LimitExceeded,
                             "Element text exceeds max_text_bytes.",
                         ));
                     }
@@ -454,8 +457,8 @@ impl<'a> XmlReadSession<'a> {
                 XmlToken::CData { raw, is_escaped } => {
                     if !is_escaped && !using_scratch && first_borrowed.is_none() {
                         if raw.len() > max_bytes {
-                            return Err(XmlSerdeError::new(
-                                XmlSerdeErrorKind::LimitExceeded,
+                            return Err(XmlSerializerError::new(
+                                XmlSerializerErrorKind::LimitExceeded,
                                 "Element text exceeds max_text_bytes.",
                             ));
                         }
@@ -475,15 +478,15 @@ impl<'a> XmlReadSession<'a> {
                         self.scratch.push_str(raw);
                     }
                     if self.scratch.len() > max_bytes {
-                        return Err(XmlSerdeError::new(
-                            XmlSerdeErrorKind::LimitExceeded,
+                        return Err(XmlSerializerError::new(
+                            XmlSerializerErrorKind::LimitExceeded,
                             "Element text exceeds max_text_bytes.",
                         ));
                     }
                 }
                 XmlToken::StartElement { .. } => {
-                    return Err(XmlSerdeError::new(
-                        XmlSerdeErrorKind::InvalidScalar,
+                    return Err(XmlSerializerError::new(
+                        XmlSerializerErrorKind::InvalidScalar,
                         "Unexpected child element inside scalar XML element.",
                     ));
                 }
@@ -498,15 +501,15 @@ impl<'a> XmlReadSession<'a> {
                 XmlToken::NamespaceDecl { .. } | XmlToken::Attribute { .. } => {}
             }
         }
-        Err(XmlSerdeError::new(
-            XmlSerdeErrorKind::XmlProcessing,
+        Err(XmlSerializerError::new(
+            XmlSerializerErrorKind::XmlProcessing,
             "Unexpected EOF while reading scalar XML element.",
         ))
     }
 
     /// Reads character data to the matching close tag directly into an owned `String` (single
     /// allocation for the common single-chunk case).
-    pub fn read_string_to_end(&mut self) -> Result<String, XmlSerdeError> {
+    pub fn read_string_to_end(&mut self) -> Result<String, XmlSerializerError> {
         let version = self.reader.options().version;
         let max_bytes = self.options.max_text_bytes;
         let mut out: Option<String> = None;
@@ -516,8 +519,8 @@ impl<'a> XmlReadSession<'a> {
                 XmlToken::Comment { .. } | XmlToken::XmlDeclaration { .. } => {}
                 XmlToken::ProcessingInstruction { .. } => {
                     if self.options.reject_processing_instructions {
-                        return Err(XmlSerdeError::new(
-                            XmlSerdeErrorKind::ProcessingInstructionProhibited,
+                        return Err(XmlSerializerError::new(
+                            XmlSerializerErrorKind::ProcessingInstructionProhibited,
                             "XML processing instructions are prohibited.",
                         ));
                     }
@@ -530,8 +533,8 @@ impl<'a> XmlReadSession<'a> {
                             buf.push_str(raw);
                         }
                         if buf.len() > max_bytes {
-                            return Err(XmlSerdeError::new(
-                                XmlSerdeErrorKind::LimitExceeded,
+                            return Err(XmlSerializerError::new(
+                                XmlSerializerErrorKind::LimitExceeded,
                                 "Element text exceeds max_text_bytes.",
                             ));
                         }
@@ -539,16 +542,16 @@ impl<'a> XmlReadSession<'a> {
                         let mut buf = String::with_capacity(raw.len());
                         unescape_text_to_string(raw, version, &mut buf)?;
                         if buf.len() > max_bytes {
-                            return Err(XmlSerdeError::new(
-                                XmlSerdeErrorKind::LimitExceeded,
+                            return Err(XmlSerializerError::new(
+                                XmlSerializerErrorKind::LimitExceeded,
                                 "Element text exceeds max_text_bytes.",
                             ));
                         }
                         out = Some(buf);
                     } else {
                         if raw.len() > max_bytes {
-                            return Err(XmlSerdeError::new(
-                                XmlSerdeErrorKind::LimitExceeded,
+                            return Err(XmlSerializerError::new(
+                                XmlSerializerErrorKind::LimitExceeded,
                                 "Element text exceeds max_text_bytes.",
                             ));
                         }
@@ -565,15 +568,15 @@ impl<'a> XmlReadSession<'a> {
                         buf.push_str(raw);
                     }
                     if buf.len() > max_bytes {
-                        return Err(XmlSerdeError::new(
-                            XmlSerdeErrorKind::LimitExceeded,
+                        return Err(XmlSerializerError::new(
+                            XmlSerializerErrorKind::LimitExceeded,
                             "Element text exceeds max_text_bytes.",
                         ));
                     }
                 }
                 XmlToken::StartElement { .. } => {
-                    return Err(XmlSerdeError::new(
-                        XmlSerdeErrorKind::InvalidScalar,
+                    return Err(XmlSerializerError::new(
+                        XmlSerializerErrorKind::InvalidScalar,
                         "Unexpected child element inside scalar XML element.",
                     ));
                 }
@@ -581,19 +584,21 @@ impl<'a> XmlReadSession<'a> {
                 XmlToken::NamespaceDecl { .. } | XmlToken::Attribute { .. } => {}
             }
         }
-        Err(XmlSerdeError::new(
-            XmlSerdeErrorKind::XmlProcessing,
+        Err(XmlSerializerError::new(
+            XmlSerializerErrorKind::XmlProcessing,
             "Unexpected EOF while reading scalar XML element.",
         ))
     }
 
     /// Reads the root element start tag into reusable session storage without heap-allocating
     /// element/attribute/namespace `String`s.
-    pub fn read_root_start_borrowed(&mut self) -> Result<SessionStartHeader<'a>, XmlSerdeError> {
+    pub fn read_root_start_borrowed(
+        &mut self,
+    ) -> Result<SessionStartHeader<'a>, XmlSerializerError> {
         loop {
             let Some(tok) = self.reader.read_token()? else {
-                return Err(XmlSerdeError::new(
-                    XmlSerdeErrorKind::MissingRequiredMember,
+                return Err(XmlSerializerError::new(
+                    XmlSerializerErrorKind::MissingRequiredMember,
                     "Unexpected end of XML input before root element.",
                 ));
             };
@@ -601,8 +606,8 @@ impl<'a> XmlReadSession<'a> {
                 XmlToken::XmlDeclaration { .. } | XmlToken::Comment { .. } => {}
                 XmlToken::ProcessingInstruction { .. } => {
                     if self.options.reject_processing_instructions {
-                        return Err(XmlSerdeError::new(
-                            XmlSerdeErrorKind::ProcessingInstructionProhibited,
+                        return Err(XmlSerializerError::new(
+                            XmlSerializerErrorKind::ProcessingInstructionProhibited,
                             "XML processing instructions are prohibited.",
                         ));
                     }
@@ -616,8 +621,8 @@ impl<'a> XmlReadSession<'a> {
                 XmlToken::Text { raw, is_escaped }
                     if !is_escaped && is_only_xml_whitespace(raw) => {}
                 _ => {
-                    return Err(XmlSerdeError::new(
-                        XmlSerdeErrorKind::XmlProcessing,
+                    return Err(XmlSerializerError::new(
+                        XmlSerializerErrorKind::XmlProcessing,
                         "Unexpected event before root XML element.",
                     ));
                 }
@@ -629,7 +634,7 @@ impl<'a> XmlReadSession<'a> {
     /// session storage.
     pub fn next_child_or_end_borrowed(
         &mut self,
-    ) -> Result<Option<SessionChildEvent<'a>>, XmlSerdeError> {
+    ) -> Result<Option<SessionChildEvent<'a>>, XmlSerializerError> {
         let version = self.reader.options().version;
         let max_bytes = self.options.max_text_bytes;
         loop {
@@ -640,8 +645,8 @@ impl<'a> XmlReadSession<'a> {
                 XmlToken::Comment { .. } | XmlToken::XmlDeclaration { .. } => {}
                 XmlToken::ProcessingInstruction { .. } => {
                     if self.options.reject_processing_instructions {
-                        return Err(XmlSerdeError::new(
-                            XmlSerdeErrorKind::ProcessingInstructionProhibited,
+                        return Err(XmlSerializerError::new(
+                            XmlSerializerErrorKind::ProcessingInstructionProhibited,
                             "XML processing instructions are prohibited.",
                         ));
                     }
@@ -656,8 +661,8 @@ impl<'a> XmlReadSession<'a> {
                 XmlToken::Text { raw, is_escaped } => {
                     if !is_escaped {
                         if raw.len() > max_bytes {
-                            return Err(XmlSerdeError::new(
-                                XmlSerdeErrorKind::LimitExceeded,
+                            return Err(XmlSerializerError::new(
+                                XmlSerializerErrorKind::LimitExceeded,
                                 "Element text exceeds max_text_bytes.",
                             ));
                         }
@@ -666,8 +671,8 @@ impl<'a> XmlReadSession<'a> {
                     self.scratch.scrub_clear();
                     unescape_text_into(raw, version, &mut self.scratch)?;
                     if self.scratch.len() > max_bytes {
-                        return Err(XmlSerdeError::new(
-                            XmlSerdeErrorKind::LimitExceeded,
+                        return Err(XmlSerializerError::new(
+                            XmlSerializerErrorKind::LimitExceeded,
                             "Element text exceeds max_text_bytes.",
                         ));
                     }
@@ -676,8 +681,8 @@ impl<'a> XmlReadSession<'a> {
                 XmlToken::CData { raw, is_escaped } => {
                     if !is_escaped {
                         if raw.len() > max_bytes {
-                            return Err(XmlSerdeError::new(
-                                XmlSerdeErrorKind::LimitExceeded,
+                            return Err(XmlSerializerError::new(
+                                XmlSerializerErrorKind::LimitExceeded,
                                 "Element text exceeds max_text_bytes.",
                             ));
                         }
@@ -686,8 +691,8 @@ impl<'a> XmlReadSession<'a> {
                     self.scratch.scrub_clear();
                     normalize_eol_into(raw, version, &mut self.scratch);
                     if self.scratch.len() > max_bytes {
-                        return Err(XmlSerdeError::new(
-                            XmlSerdeErrorKind::LimitExceeded,
+                        return Err(XmlSerializerError::new(
+                            XmlSerializerErrorKind::LimitExceeded,
                             "Element text exceeds max_text_bytes.",
                         ));
                     }
@@ -781,7 +786,7 @@ impl<'a> XmlReadSession<'a> {
         &mut self,
         prefix: Option<&'a str>,
         local_name: &'a str,
-    ) -> Result<SessionStartHeader<'a>, XmlSerdeError> {
+    ) -> Result<SessionStartHeader<'a>, XmlSerializerError> {
         let version = self.reader.options().version;
         self.cur_attrs_len = 0;
         if !self.cur_attrs_overflow.is_empty() {
@@ -894,8 +899,8 @@ impl<'a> XmlReadSession<'a> {
                 if slot.local_name == "nil" {
                     let val = resolve_session_slice(slot.value, self.cur_attr_arena.as_str());
                     is_nil = parse_xsi_nil(val).map_err(|_| {
-                        XmlSerdeError::new(
-                            XmlSerdeErrorKind::NilViolation,
+                        XmlSerializerError::new(
+                            XmlSerializerErrorKind::NilViolation,
                             "Invalid xsi:nil lexical value.",
                         )
                     })?;
@@ -912,13 +917,13 @@ impl<'a> XmlReadSession<'a> {
     }
 
     /// Verifies that an element marked `xsi:nil="true"` contains no children or non-whitespace text.
-    pub fn verify_nil_empty(&mut self) -> Result<(), XmlSerdeError> {
+    pub fn verify_nil_empty(&mut self) -> Result<(), XmlSerializerError> {
         while let Some(ev) = self.next_child_or_text()? {
             match ev {
                 ChildEvent::Text(t) if is_only_xml_whitespace(t.as_str()) => {}
                 ChildEvent::Text(_) | ChildEvent::StartElement(_) => {
-                    return Err(XmlSerdeError::new(
-                        XmlSerdeErrorKind::NilViolation,
+                    return Err(XmlSerializerError::new(
+                        XmlSerializerErrorKind::NilViolation,
                         "Nilled element (xsi:nil='true') must not contain child elements or non-whitespace text.",
                     ));
                 }
@@ -929,13 +934,13 @@ impl<'a> XmlReadSession<'a> {
     }
 
     /// Verifies that an element carrying `z:Ref` contains no child elements or non-whitespace text.
-    pub fn verify_ref_empty(&mut self) -> Result<(), XmlSerdeError> {
+    pub fn verify_ref_empty(&mut self) -> Result<(), XmlSerializerError> {
         while let Some(ev) = self.next_child_or_text()? {
             match ev {
                 ChildEvent::Text(t) if is_only_xml_whitespace(t.as_str()) => {}
                 ChildEvent::Text(_) | ChildEvent::StartElement(_) => {
-                    return Err(XmlSerdeError::new(
-                        XmlSerdeErrorKind::ReferenceError,
+                    return Err(XmlSerializerError::new(
+                        XmlSerializerErrorKind::ReferenceError,
                         "Element with z:Ref must not contain child elements or non-whitespace text.",
                     ));
                 }
@@ -946,22 +951,26 @@ impl<'a> XmlReadSession<'a> {
     }
 
     /// Registers a deserialized object under `z:Id`, enforcing uniqueness and `max_references`.
-    pub fn store_ref<T: 'static>(&mut self, id: &str, value: Arc<T>) -> Result<(), XmlSerdeError> {
+    pub fn store_ref<T: 'static>(
+        &mut self,
+        id: &str,
+        value: Arc<T>,
+    ) -> Result<(), XmlSerializerError> {
         if id.is_empty() {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::ReferenceError,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::ReferenceError,
                 "z:Id attribute value must not be empty.",
             ));
         }
         if self.ref_store.contains_key(id) {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::ReferenceError,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::ReferenceError,
                 "Duplicate z:Id reference encountered.",
             ));
         }
         if self.ref_store.len() >= self.options.max_references {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::LimitExceeded,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::LimitExceeded,
                 "Tracked XML object references exceed max_references.",
             ));
         }
@@ -970,16 +979,16 @@ impl<'a> XmlReadSession<'a> {
     }
 
     /// Resolves a previously stored object under `z:Ref` and verifies exact runtime type `T`.
-    pub fn resolve_ref<T: 'static>(&self, id: &str) -> Result<Arc<T>, XmlSerdeError> {
+    pub fn resolve_ref<T: 'static>(&self, id: &str) -> Result<Arc<T>, XmlSerializerError> {
         let Some(boxed) = self.ref_store.get(id) else {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::ReferenceError,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::ReferenceError,
                 "Unresolved z:Ref identifier.",
             ));
         };
         let Some(arc) = boxed.downcast_ref::<Arc<T>>() else {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::ReferenceError,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::ReferenceError,
                 "Resolved z:Ref object type does not match expected field type.",
             ));
         };
@@ -990,7 +999,7 @@ impl<'a> XmlReadSession<'a> {
     pub fn read_any_element(
         &mut self,
         start: &StartTagInfo,
-    ) -> Result<XmlAnyElement, XmlSerdeError> {
+    ) -> Result<XmlAnyElement, XmlSerializerError> {
         fn start_to_any(s: &StartTagInfo) -> XmlAnyElement {
             XmlAnyElement {
                 prefix: s.prefix.clone(),
@@ -1016,16 +1025,16 @@ impl<'a> XmlReadSession<'a> {
 
         while !stack.is_empty() {
             let Some(ev) = self.next_child_or_text()? else {
-                return Err(XmlSerdeError::new(
-                    XmlSerdeErrorKind::XmlProcessing,
+                return Err(XmlSerializerError::new(
+                    XmlSerializerErrorKind::XmlProcessing,
                     "Unexpected EOF while reading wildcard XML element.",
                 ));
             };
             match ev {
                 ChildEvent::StartElement(child) => {
                     if stack.len() >= self.options.max_depth {
-                        return Err(XmlSerdeError::new(
-                            XmlSerdeErrorKind::LimitExceeded,
+                        return Err(XmlSerializerError::new(
+                            XmlSerializerErrorKind::LimitExceeded,
                             "Wildcard XML element nesting exceeds max_depth.",
                         ));
                     }
@@ -1034,8 +1043,8 @@ impl<'a> XmlReadSession<'a> {
                 ChildEvent::Text(text) => {
                     text_bytes = text_bytes.saturating_add(text.len());
                     if text_bytes > self.options.max_text_bytes {
-                        return Err(XmlSerdeError::new(
-                            XmlSerdeErrorKind::LimitExceeded,
+                        return Err(XmlSerializerError::new(
+                            XmlSerializerErrorKind::LimitExceeded,
                             "Wildcard XML element text exceeds max_text_bytes.",
                         ));
                     }
@@ -1060,19 +1069,19 @@ impl<'a> XmlReadSession<'a> {
             }
         }
 
-        Err(XmlSerdeError::new(
-            XmlSerdeErrorKind::XmlProcessing,
+        Err(XmlSerializerError::new(
+            XmlSerializerErrorKind::XmlProcessing,
             "Unexpected end of wildcard XML element.",
         ))
     }
 
     /// Skips the body of the currently open element while still enforcing depth, element, and PI caps.
-    pub fn skip_element(&mut self) -> Result<(), XmlSerdeError> {
+    pub fn skip_element(&mut self) -> Result<(), XmlSerializerError> {
         let mut depth = 1usize;
         while depth > 0 {
             let Some(ev) = self.next_child_or_text()? else {
-                return Err(XmlSerdeError::new(
-                    XmlSerdeErrorKind::XmlProcessing,
+                return Err(XmlSerializerError::new(
+                    XmlSerializerErrorKind::XmlProcessing,
                     "Unexpected EOF while skipping unknown XML element.",
                 ));
             };
@@ -1080,8 +1089,8 @@ impl<'a> XmlReadSession<'a> {
                 ChildEvent::StartElement(_) => {
                     depth = depth.saturating_add(1);
                     if depth > self.options.max_depth {
-                        return Err(XmlSerdeError::new(
-                            XmlSerdeErrorKind::LimitExceeded,
+                        return Err(XmlSerializerError::new(
+                            XmlSerializerErrorKind::LimitExceeded,
                             "XML nesting depth exceeds max_depth while skipping element.",
                         ));
                     }
@@ -1099,7 +1108,7 @@ impl<'a> XmlReadSession<'a> {
         &mut self,
         prefix: Option<&'a str>,
         local_name: &'a str,
-    ) -> Result<StartTagInfo, XmlSerdeError> {
+    ) -> Result<StartTagInfo, XmlSerializerError> {
         let version = self.reader.options().version;
         let mut raw_attrs: Vec<(Option<&'a str>, &'a str, ScrubbedString)> = Vec::new();
         let mut namespaces: Vec<XmlNamespaceEntry> = Vec::new();
@@ -1155,8 +1164,8 @@ impl<'a> XmlReadSession<'a> {
             };
             if attr_ns.as_deref() == Some(XSI_NS_URI) && al == "nil" {
                 is_nil = parse_xsi_nil(val.as_str()).map_err(|_| {
-                    XmlSerdeError::new(
-                        XmlSerdeErrorKind::NilViolation,
+                    XmlSerializerError::new(
+                        XmlSerializerErrorKind::NilViolation,
                         "Invalid xsi:nil lexical value.",
                     )
                 })?;
@@ -1179,11 +1188,11 @@ impl<'a> XmlReadSession<'a> {
         })
     }
 
-    fn charge_element(&mut self) -> Result<(), XmlSerdeError> {
+    fn charge_element(&mut self) -> Result<(), XmlSerializerError> {
         let next = self.elements_seen.saturating_add(1);
         if next > self.options.max_elements {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::LimitExceeded,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::LimitExceeded,
                 "XML element count exceeds max_elements.",
             ));
         }
@@ -1204,14 +1213,14 @@ fn resolve_session_slice<'a>(slice: SessionSlice<'a>, arena: &'a str) -> &'a str
 #[derive(Debug)]
 pub struct XmlWriteSession {
     writer: Utf8XmlWriter,
-    options: XmlSerdeOptions,
+    options: XmlSerializerOptions,
     ref_ids: HashMap<usize, String>,
     next_ref_id: usize,
 }
 
 impl XmlWriteSession {
     /// Creates a new write session configured from `options`.
-    pub fn new(options: XmlSerdeOptions) -> Result<Self, XmlSerdeError> {
+    pub fn new(options: XmlSerializerOptions) -> Result<Self, XmlSerializerError> {
         let mut writer = Utf8XmlWriter::with_capacity(256, options.writer_options());
         if options.emit_xml_declaration {
             writer.write_xml_declaration(Some("UTF-8"), None)?;
@@ -1225,13 +1234,16 @@ impl XmlWriteSession {
     }
 
     /// Registers `ptr_key` on first visit or returns its previously assigned `z:Id` string.
-    pub fn register_or_lookup_ref(&mut self, ptr_key: usize) -> Result<RefLookup, XmlSerdeError> {
+    pub fn register_or_lookup_ref(
+        &mut self,
+        ptr_key: usize,
+    ) -> Result<RefLookup, XmlSerializerError> {
         if let Some(existing) = self.ref_ids.get(&ptr_key) {
             return Ok(RefLookup::AlreadySeen(existing.clone()));
         }
         if self.ref_ids.len() >= self.options.max_references {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::LimitExceeded,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::LimitExceeded,
                 "Tracked XML object references exceed max_references.",
             ));
         }
@@ -1241,17 +1253,17 @@ impl XmlWriteSession {
         Ok(RefLookup::FirstVisit(id))
     }
 
-    /// Returns the active [`XmlSerdeOptions`].
+    /// Returns the active [`XmlSerializerOptions`].
     #[must_use]
-    pub const fn options(&self) -> &XmlSerdeOptions {
+    pub const fn options(&self) -> &XmlSerializerOptions {
         &self.options
     }
 
     /// Checks a collection length against `max_collection_items`.
-    pub fn check_collection_len(&self, len: usize) -> Result<(), XmlSerdeError> {
+    pub fn check_collection_len(&self, len: usize) -> Result<(), XmlSerializerError> {
         if len > self.options.max_collection_items {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::LimitExceeded,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::LimitExceeded,
                 "XML collection exceeds max_collection_items.",
             ));
         }
@@ -1264,14 +1276,14 @@ impl XmlWriteSession {
         prefix: Option<&str>,
         local_name: &str,
         namespace_uri: Option<&str>,
-    ) -> Result<(), XmlSerdeError> {
+    ) -> Result<(), XmlSerializerError> {
         self.writer
             .write_start_element_ns(prefix, local_name, namespace_uri)?;
         Ok(())
     }
 
     /// Writes an unprefixed attribute on the open start tag.
-    pub fn write_attribute(&mut self, name: &str, value: &str) -> Result<(), XmlSerdeError> {
+    pub fn write_attribute(&mut self, name: &str, value: &str) -> Result<(), XmlSerializerError> {
         self.writer.write_attribute(name, value)?;
         Ok(())
     }
@@ -1283,7 +1295,7 @@ impl XmlWriteSession {
         local_name: &str,
         namespace_uri: Option<&str>,
         value: &str,
-    ) -> Result<(), XmlSerdeError> {
+    ) -> Result<(), XmlSerializerError> {
         self.writer
             .write_attribute_ns(prefix, local_name, namespace_uri, value)?;
         Ok(())
@@ -1295,7 +1307,7 @@ impl XmlWriteSession {
         prefix: Option<&str>,
         local_name: &str,
         namespace_uri: Option<&str>,
-    ) -> Result<(), XmlSerdeError> {
+    ) -> Result<(), XmlSerializerError> {
         self.writer
             .write_start_element_ns(prefix, local_name, namespace_uri)?;
         self.writer
@@ -1309,13 +1321,16 @@ impl XmlWriteSession {
         &mut self,
         prefix: Option<&str>,
         uri: &str,
-    ) -> Result<(), XmlSerdeError> {
+    ) -> Result<(), XmlSerializerError> {
         self.writer.write_namespace_decl(prefix, uri)?;
         Ok(())
     }
 
     /// Writes a wildcard [`XmlAnyAttribute`] on the open start tag.
-    pub fn write_any_attribute(&mut self, attr: &XmlAnyAttribute) -> Result<(), XmlSerdeError> {
+    pub fn write_any_attribute(
+        &mut self,
+        attr: &XmlAnyAttribute,
+    ) -> Result<(), XmlSerializerError> {
         self.writer.write_attribute_ns(
             attr.prefix.as_deref(),
             &attr.local_name,
@@ -1327,7 +1342,7 @@ impl XmlWriteSession {
 
     /// Iteratively writes a wildcard [`XmlAnyElement`] subtree respecting `max_depth` and
     /// `max_collection_items`.
-    pub fn write_any_element(&mut self, elem: &XmlAnyElement) -> Result<(), XmlSerdeError> {
+    pub fn write_any_element(&mut self, elem: &XmlAnyElement) -> Result<(), XmlSerializerError> {
         enum Frame<'a> {
             Enter(&'a XmlAnyElement),
             Exit,
@@ -1342,8 +1357,8 @@ impl XmlWriteSession {
                 Frame::Enter(el) => {
                     depth = depth.saturating_add(1);
                     if depth > self.options.max_depth {
-                        return Err(XmlSerdeError::new(
-                            XmlSerdeErrorKind::LimitExceeded,
+                        return Err(XmlSerializerError::new(
+                            XmlSerializerErrorKind::LimitExceeded,
                             "Wildcard XML element nesting exceeds max_depth.",
                         ));
                     }
@@ -1387,10 +1402,10 @@ impl XmlWriteSession {
     }
 
     /// Writes a CDATA section inside the open element, enforcing `max_text_bytes`.
-    pub fn write_cdata(&mut self, data: &str) -> Result<(), XmlSerdeError> {
+    pub fn write_cdata(&mut self, data: &str) -> Result<(), XmlSerializerError> {
         if data.len() > self.options.max_text_bytes {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::LimitExceeded,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::LimitExceeded,
                 "CDATA section exceeds max_text_bytes.",
             ));
         }
@@ -1399,10 +1414,10 @@ impl XmlWriteSession {
     }
 
     /// Writes an XML comment inside the open element, enforcing `max_text_bytes`.
-    pub fn write_comment(&mut self, comment: &str) -> Result<(), XmlSerdeError> {
+    pub fn write_comment(&mut self, comment: &str) -> Result<(), XmlSerializerError> {
         if comment.len() > self.options.max_text_bytes {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::LimitExceeded,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::LimitExceeded,
                 "XML comment exceeds max_text_bytes.",
             ));
         }
@@ -1415,10 +1430,10 @@ impl XmlWriteSession {
         &mut self,
         target: &str,
         data: &str,
-    ) -> Result<(), XmlSerdeError> {
+    ) -> Result<(), XmlSerializerError> {
         if data.len() > self.options.max_text_bytes {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::LimitExceeded,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::LimitExceeded,
                 "Processing instruction data exceeds max_text_bytes.",
             ));
         }
@@ -1427,10 +1442,10 @@ impl XmlWriteSession {
     }
 
     /// Writes escaped character data inside the open element.
-    pub fn write_text(&mut self, text: &str) -> Result<(), XmlSerdeError> {
+    pub fn write_text(&mut self, text: &str) -> Result<(), XmlSerializerError> {
         if text.len() > self.options.max_text_bytes {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::LimitExceeded,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::LimitExceeded,
                 "Element text exceeds max_text_bytes.",
             ));
         }
@@ -1439,17 +1454,17 @@ impl XmlWriteSession {
     }
 
     /// Closes the currently open element.
-    pub fn write_end_element(&mut self) -> Result<(), XmlSerdeError> {
+    pub fn write_end_element(&mut self) -> Result<(), XmlSerializerError> {
         self.writer.write_end_element()?;
         Ok(())
     }
 
     /// Finalizes the document into a zero-on-drop [`ScrubbedBuf`], enforcing `max_document_bytes`.
-    pub fn finish(self) -> Result<ScrubbedBuf, XmlSerdeError> {
+    pub fn finish(self) -> Result<ScrubbedBuf, XmlSerializerError> {
         let out = self.writer.finish()?;
         if out.len() > self.options.max_document_bytes {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::LimitExceeded,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::LimitExceeded,
                 "Serialized XML output exceeds max_document_bytes.",
             ));
         }

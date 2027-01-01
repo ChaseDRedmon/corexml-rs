@@ -8,7 +8,7 @@ Reference implementation: `/home/chase/Coding/CSharp/Personal/Libraries/CoreXml`
 
 - **44 portable projects** (core XML, DOM, C14N, cryptography, query, schema, containers, and industry verticals) ported 1-to-1 into `#![forbid(unsafe_code)]` Rust crates backed by `ScrubbedBuf` / `ScrubbedString` / `zeroize`.
 - **8 .NET-runtime-specific projects** mapped to idiomatic Rust counterparts:
-  - `CoreXml.SourceGeneration` (49,697 LoC) → `corexml-derive` (`proc-macro`) + `corexml-serde` (Tier-1 `FastXmlReader`/`FastXmlWriter`, Tier-2 sessions, Tier-3 `serde` bridge)
+  - `CoreXml.SourceGeneration` (49,697 LoC) → `corexml-derive` (`proc-macro`) + `corexml-serialization` (Tier-1 `FastXmlReader`/`FastXmlWriter`, Tier-2 sessions, Tier-3 `serde` bridge)
   - `CoreXml.Analyzers` (26,935 LoC) + `CoreXml.CodeFixes` (7,684 LoC) → `clippy.toml` banned APIs + `corexml-lint` (`cargo-corexml-audit`)
   - `CoreXml.Http` (2,542 LoC) + `System.Net.Http.Xml` → `corexml-http` (`http`/`http-body`/`reqwest`)
   - `CoreXml.AspNetCore` (911 LoC) + `CoreXml.Json.AspNetCore` (212 LoC) → `corexml-axum` (`axum`/`tower`)
@@ -47,7 +47,7 @@ Reference implementation: `/home/chase/Coding/CSharp/Personal/Libraries/CoreXml`
 | --- | --- | --- | --- |
 | **M6** | `corexml-xpath` | Complete | Bounded W3C XPath 1.0 compiler & evaluator over `XmlDocument` unlocking W3C XPath Filter 2.0 in `corexml-crypto`. |
 | **M7** | `corexml-schema`, `corexml-catalogs` | Complete | Bounded W3C XSD 1.0 compiler/validator + offline directory-jailed OASIS XML Catalogs 1.1. Replaced `uppsala::XsdValidator` in `tefca-ccda`. |
-| **M8** | `corexml-derive`, `corexml-serde`, `corexml-json` | Complete | Zero-reflection `#[derive(XmlSerialize, XmlDeserialize)]`, Tier-1 `FastXmlReader`/`FastXmlWriter`, Tier-2 sessions, Tier-3 `serde` bridge, and bounded XML<->JSON transcoder with FHIR R4 Directory profile. Replaced `quick-xml` / `helios-serde` XML in `tefca-directory`. |
+| **M8** | `corexml-derive`, `corexml-serialization`, `corexml-json` | Complete | Zero-reflection `#[derive(XmlSerialize, XmlDeserialize)]`, Tier-1 `FastXmlReader`/`FastXmlWriter`, Tier-2 sessions, Tier-3 `serde` bridge, and bounded XML<->JSON transcoder with FHIR R4 Directory profile. Replaced `quick-xml` / `helios-serde` XML in `tefca-directory`. |
 
 ---
 
@@ -99,7 +99,7 @@ Reference implementation: `/home/chase/Coding/CSharp/Personal/Libraries/CoreXml`
 
 ## Phase 8 (M19–M21, Issues `#34`–`#38`) — Core, Serialization, Crypto, SOAP & Lint Parity *(Complete)*
 
-- **M19 (`#34`–`#35`):** Core engine parity (`corexml-core`, `corexml-dom`, `corexml-dtd-infoset`: XInclude 1.0/1.1, mutable DOM, XSD projection, opt-in encodings, DTD/W3C conformance) + `corexml-derive` / `corexml-serde` parity (`z:Ref`, choice enums, any-element catch-alls, namespace bags, streaming hooks, UI compile-fail & parity tests).
+- **M19 (`#34`–`#35`):** Core engine parity (`corexml-core`, `corexml-dom`, `corexml-dtd-infoset`: XInclude 1.0/1.1, mutable DOM, XSD projection, opt-in encodings, DTD/W3C conformance) + `corexml-derive` / `corexml-serialization` parity (`z:Ref`, choice enums, any-element catch-alls, namespace bags, streaming hooks, UI compile-fail & parity tests).
 - **M20 (`#36`–`#37`):** `corexml-lint` (`cargo-corexml-audit` CXML1xxx–CXML9xxx rules, SARIF output, autofix support) + `corexml-crypto` trust parity (`X509ChainTrustPolicy`, offline CRL validator, reusable HMAC LAU, detached resource/directory-jailed helpers).
 - **M21 (`#38`):** `corexml-http` / `corexml-soap` wire-level encrypted/signed MTOM & SwA protection, SOAP protector, and XUA/audit telemetry (`#33`).
 
@@ -132,7 +132,7 @@ Verified Pass 4 head-to-head medians vs. C# `CoreXml 0.3.0`:
 
 1. **Publish `corexml-rs` 0.1.0 in verified topological dependency order** (automated in `.github/workflows/release.yml`, waiting for crates.io index propagation between tiers):
    - **Tier 0 (3 leaf crates):** `corexml-core`, `corexml-derive`, `corexml-lint`
-   - **Tier 1 (7 crates):** `corexml-broadcast`, `corexml-dom`, `corexml-gpx`, `corexml-json`, `corexml-serde`, `corexml-timedtext`, `corexml-trivia`
+   - **Tier 1 (7 crates):** `corexml-broadcast`, `corexml-dom`, `corexml-gpx`, `corexml-json`, `corexml-serialization`, `corexml-timedtext`, `corexml-trivia`
    - **Tier 2 (12 crates):** `corexml-buildtools`, `corexml-c14n`, `corexml-catalogs`, `corexml-compression`, `corexml-http`, `corexml-legaldocml`, `corexml-linking`, `corexml-localization`, `corexml-rm`, `corexml-svg-sanitizer`, `corexml-xpath`, `corexml-zip`
    - **Tier 3 (10 crates):** `corexml-axum`, `corexml-crypto`, `corexml-dash`, `corexml-dtd-infoset`, `corexml-gml`, `corexml-kml`, `corexml-manufacturing`, `corexml-schema`, `corexml-schematron`, `corexml-taxfiling`
    - **Tier 4 (11 crates):** `corexml-as4`, `corexml-crypto-legacy`, `corexml-epub`, `corexml-imf`, `corexml-iso20022`, `corexml-niem`, `corexml-relaxng`, `corexml-saml2`, `corexml-wsdl`, `corexml-xades`, `corexml-xpath2`

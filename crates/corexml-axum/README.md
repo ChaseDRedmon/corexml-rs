@@ -16,11 +16,17 @@ Zero-`unsafe` Axum / Tower streaming XML extractors & formatters, RFC 9457 Appen
 corexml-axum = "0.1"
 ```
 
+### Optional Cargo Features
+
+| Feature | Purpose |
+|---|---|
+| `serde` | Enables the `SerdeXml<T>` Axum extractor/responder backed by the `serde` crate. |
+
 ## Key Public APIs
 
 - `CoreXml`
 - `CoreXmlConfig`
-- `SerdeXml`
+- `SerdeXml` *(requires `feature = "serde"`)*
 - `FhirBridgeOptions`
 - `FhirDirectoryBridge`
 - `negotiate_fhir_accept`
@@ -31,7 +37,7 @@ corexml-axum = "0.1"
 
 ## Workspace Dependencies
 
-[`corexml-core`](https://docs.rs/corexml-core), [`corexml-http`](https://docs.rs/corexml-http), [`corexml-json`](https://docs.rs/corexml-json), [`corexml-serde`](https://docs.rs/corexml-serde)
+[`corexml-core`](https://docs.rs/corexml-core), [`corexml-http`](https://docs.rs/corexml-http), [`corexml-json`](https://docs.rs/corexml-json), [`corexml-serialization`](https://docs.rs/corexml-serialization)
 
 ## Security & Memory-Safety Posture
 

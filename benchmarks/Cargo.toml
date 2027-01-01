@@ -21,7 +21,7 @@ corexml-json = { path = "../crates/corexml-json" }
 corexml-relaxng = { path = "../crates/corexml-relaxng" }
 corexml-schema = { path = "../crates/corexml-schema" }
 corexml-schematron = { path = "../crates/corexml-schematron" }
-corexml-serde = { path = "../crates/corexml-serde", features = ["derive"] }
+corexml-serialization = { path = "../crates/corexml-serialization", features = ["derive", "serde"] }
 corexml-svg-sanitizer = { path = "../crates/corexml-svg-sanitizer" }
 corexml-trivia = { path = "../crates/corexml-trivia" }
 corexml-xpath = { path = "../crates/corexml-xpath" }

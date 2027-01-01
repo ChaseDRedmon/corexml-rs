@@ -15,16 +15,17 @@ use axum::http::StatusCode;
 use axum::http::header::{ACCEPT, CONTENT_TYPE};
 use axum::routing::post;
 use corexml_axum::{
-    CollectingFhirDirectoryAuditSink, CoreXmlConfig, FhirBridgeOptions, FhirDirectoryBridge,
-    PROBLEM_XML_MEDIA_TYPE, SerdeXml,
+    CollectingFhirDirectoryAuditSink, CoreXml, CoreXmlConfig, FhirBridgeOptions,
+    FhirDirectoryBridge, PROBLEM_XML_MEDIA_TYPE,
 };
+use corexml_serialization::{XmlDeserialize, XmlSerialize};
 use http_body_util::BodyExt as _;
-use serde::{Deserialize, Serialize};
 use tower::ServiceExt as _;
 
 const SENTINEL: &str = "SENTINEL_PHI_SSN_999_00_1234";
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, XmlSerialize, XmlDeserialize)]
+#[xml(root = "PatientRecord")]
 struct PatientRecord {
     id: String,
     name: String,
@@ -131,7 +132,7 @@ async fn fhir_directory_bridge_emits_query_stripped_privacy_safe_audit_events() 
 async fn core_xml_config_scrubs_errors_by_default_and_supports_opt_in_diagnostic_details() {
     let app = Router::new().route(
         "/patients",
-        post(|SerdeXml(rec): SerdeXml<PatientRecord>| async move { SerdeXml(rec) }),
+        post(|CoreXml(rec): CoreXml<PatientRecord>| async move { CoreXml(rec) }),
     );
 
     let malformed = format!("<PatientRecord><id>{SENTINEL}</id><name>unclosed");

@@ -2,11 +2,11 @@
 //! `z:Id`/`z:Ref` object graphs (`XmlRef`), `#[xml(choice)]`, `#[xml(any_element)]`/`#[xml(any_attr)]`,
 //! `#[xml(xmlns)]`, and `XmlCustomSerializable` / `CustomXml` / `#[xml(custom)]`.
 
-use corexml_serde::{
+use corexml_serialization::{
     ChildEvent, CustomXml, StartTagInfo, XmlAnyAttribute, XmlAnyElement, XmlAnyNode,
-    XmlCustomSerializable, XmlDeserialize, XmlNamespaceBag, XmlReadSession, XmlRef, XmlSerdeError,
-    XmlSerdeErrorKind, XmlSerdeOptions, XmlSerialize, XmlUnmappedMemberHandling, XmlWriteSession,
-    from_xml_str, scrubbed_string, to_xml_string,
+    XmlCustomSerializable, XmlDeserialize, XmlNamespaceBag, XmlReadSession, XmlRef, XmlSerialize,
+    XmlSerializerError, XmlSerializerErrorKind, XmlSerializerOptions, XmlUnmappedMemberHandling,
+    XmlWriteSession, from_xml_str, scrubbed_string, to_xml_string,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, XmlSerialize, XmlDeserialize)]
@@ -41,9 +41,9 @@ fn z_ref_preserves_shared_object_identity_and_enforces_negative_guards() {
         members: vec![bob, alice],
     };
 
-    let ref_opts = XmlSerdeOptions {
+    let ref_opts = XmlSerializerOptions {
         preserve_references: true,
-        ..XmlSerdeOptions::default()
+        ..XmlSerializerOptions::default()
     };
     let xml = to_xml_string(&team, &ref_opts);
     assert!(xml.is_ok(), "{xml:?}");
@@ -63,7 +63,7 @@ fn z_ref_preserves_shared_object_identity_and_enforces_negative_guards() {
     }
 
     // Default preserve_references = false emits zero z:Id / z:Ref attributes.
-    let plain_xml = to_xml_string(&team, &XmlSerdeOptions::default());
+    let plain_xml = to_xml_string(&team, &XmlSerializerOptions::default());
     assert!(plain_xml.is_ok(), "{plain_xml:?}");
     if let Ok(s) = plain_xml {
         assert!(!s.as_str().contains("z:Id"), "{}", s.as_str());
@@ -79,7 +79,7 @@ fn z_ref_preserves_shared_object_identity_and_enforces_negative_guards() {
         from_xml_str::<Team>(dup_id, &ref_opts)
             .err()
             .map(|e| e.kind),
-        Some(XmlSerdeErrorKind::ReferenceError)
+        Some(XmlSerializerErrorKind::ReferenceError)
     );
 
     // Negative: unresolved z:Ref rejected.
@@ -91,7 +91,7 @@ fn z_ref_preserves_shared_object_identity_and_enforces_negative_guards() {
         from_xml_str::<Team>(missing_ref, &ref_opts)
             .err()
             .map(|e| e.kind),
-        Some(XmlSerdeErrorKind::ReferenceError)
+        Some(XmlSerializerErrorKind::ReferenceError)
     );
 
     // Negative: non-empty z:Ref element rejected.
@@ -103,7 +103,7 @@ fn z_ref_preserves_shared_object_identity_and_enforces_negative_guards() {
         from_xml_str::<Team>(nonempty_ref, &ref_opts)
             .err()
             .map(|e| e.kind),
-        Some(XmlSerdeErrorKind::ReferenceError)
+        Some(XmlSerializerErrorKind::ReferenceError)
     );
 
     // Negative: simultaneous z:Id and z:Ref rejected.
@@ -115,24 +115,24 @@ fn z_ref_preserves_shared_object_identity_and_enforces_negative_guards() {
         from_xml_str::<Team>(both_attrs, &ref_opts)
             .err()
             .map(|e| e.kind),
-        Some(XmlSerdeErrorKind::ReferenceError)
+        Some(XmlSerializerErrorKind::ReferenceError)
     );
 
     // Negative: max_references cap enforced on write and read.
-    let tight_opts = XmlSerdeOptions {
+    let tight_opts = XmlSerializerOptions {
         preserve_references: true,
         max_references: 1,
-        ..XmlSerdeOptions::default()
+        ..XmlSerializerOptions::default()
     };
     assert_eq!(
         to_xml_string(&team, &tight_opts).err().map(|e| e.kind),
-        Some(XmlSerdeErrorKind::LimitExceeded)
+        Some(XmlSerializerErrorKind::LimitExceeded)
     );
     assert_eq!(
         from_xml_str::<Team>(text, &tight_opts)
             .err()
             .map(|e| e.kind),
-        Some(XmlSerdeErrorKind::LimitExceeded)
+        Some(XmlSerializerErrorKind::LimitExceeded)
     );
 }
 
@@ -167,7 +167,7 @@ fn choice_contracts_roundtrip_single_and_ordered_heterogeneous_sequences() {
         ],
     };
 
-    let xml = to_xml_string(&article, &XmlSerdeOptions::default());
+    let xml = to_xml_string(&article, &XmlSerializerOptions::default());
     assert!(xml.is_ok(), "{xml:?}");
     let Ok(xml_str) = xml else { return };
     let text = xml_str.as_str();
@@ -195,10 +195,11 @@ fn choice_contracts_roundtrip_single_and_ordered_heterogeneous_sequences() {
             Block::Paragraph("Last".to_owned()),
         ],
     };
-    let flow_xml = to_xml_string(&flow, &XmlSerdeOptions::default());
+    let flow_xml = to_xml_string(&flow, &XmlSerializerOptions::default());
     assert!(flow_xml.is_ok(), "{flow_xml:?}");
     let Ok(flow_str) = flow_xml else { return };
-    let parsed_flow: Result<Flow, _> = from_xml_str(flow_str.as_str(), &XmlSerdeOptions::default());
+    let parsed_flow: Result<Flow, _> =
+        from_xml_str(flow_str.as_str(), &XmlSerializerOptions::default());
     assert_eq!(parsed_flow, Ok(flow));
 
     #[derive(Debug, Clone, PartialEq, Eq, XmlSerialize, XmlDeserialize)]
@@ -211,20 +212,20 @@ fn choice_contracts_roundtrip_single_and_ordered_heterogeneous_sequences() {
     let single = SingleChoice {
         primary: Block::Count(99),
     };
-    let single_xml = to_xml_string(&single, &XmlSerdeOptions::default());
+    let single_xml = to_xml_string(&single, &XmlSerializerOptions::default());
     assert!(single_xml.is_ok(), "{single_xml:?}");
     let Ok(single_str) = single_xml else { return };
     let parsed_single: Result<SingleChoice, _> =
-        from_xml_str(single_str.as_str(), &XmlSerdeOptions::default());
+        from_xml_str(single_str.as_str(), &XmlSerializerOptions::default());
     assert_eq!(parsed_single, Ok(single));
 
     // Duplicate single choice element rejected when reject_duplicate_elements = true.
     let dup_choice = "<SingleChoice><Count>1</Count><Para>two</Para></SingleChoice>";
     assert_eq!(
-        from_xml_str::<SingleChoice>(dup_choice, &XmlSerdeOptions::default())
+        from_xml_str::<SingleChoice>(dup_choice, &XmlSerializerOptions::default())
             .err()
             .map(|e| e.kind),
-        Some(XmlSerdeErrorKind::DuplicateMember)
+        Some(XmlSerializerErrorKind::DuplicateMember)
     );
 }
 
@@ -246,9 +247,9 @@ struct Extensible {
 #[test]
 fn wildcard_catchalls_and_namespace_bag_roundtrip_even_with_deny_unknown() {
     let input = r#"<Extensible xmlns:ext="urn:example:ext" id="e1" ext:flag="on" custom="val"><Known>Core</Known><ext:Blob level="2"><Nested>Hi</Nested></ext:Blob></Extensible>"#;
-    let strict_opts = XmlSerdeOptions {
+    let strict_opts = XmlSerializerOptions {
         unmapped_member_handling: XmlUnmappedMemberHandling::Disallow,
-        ..XmlSerdeOptions::default()
+        ..XmlSerializerOptions::default()
     };
 
     let parsed: Result<Extensible, _> = from_xml_str(input, &strict_opts);
@@ -277,7 +278,7 @@ fn wildcard_catchalls_and_namespace_bag_roundtrip_even_with_deny_unknown() {
     assert_eq!(reparsed, Ok(ext));
 
     // Quota enforcement on wildcard catch-all collection length.
-    let tiny_coll = XmlSerdeOptions {
+    let tiny_coll = XmlSerializerOptions {
         max_collection_items: 1,
         ..strict_opts
     };
@@ -285,7 +286,7 @@ fn wildcard_catchalls_and_namespace_bag_roundtrip_even_with_deny_unknown() {
         from_xml_str::<Extensible>(input, &tiny_coll)
             .err()
             .map(|e| e.kind),
-        Some(XmlSerdeErrorKind::LimitExceeded)
+        Some(XmlSerializerErrorKind::LimitExceeded)
     );
 }
 
@@ -300,7 +301,7 @@ impl XmlCustomSerializable for CustomKeyValue {
         Some("CustomKV")
     }
 
-    fn write_xml_custom(&self, writer: &mut XmlWriteSession) -> Result<(), XmlSerdeError> {
+    fn write_xml_custom(&self, writer: &mut XmlWriteSession) -> Result<(), XmlSerializerError> {
         writer.write_attribute("key", &self.key)?;
         writer.write_cdata(&self.payload)?;
         Ok(())
@@ -309,15 +310,15 @@ impl XmlCustomSerializable for CustomKeyValue {
     fn read_xml_custom(
         session: &mut XmlReadSession<'_>,
         start: &StartTagInfo,
-    ) -> Result<Self, XmlSerdeError> {
+    ) -> Result<Self, XmlSerializerError> {
         let key = start
             .attributes
             .iter()
             .find(|a| a.local_name == "key" && a.namespace_uri.is_none())
             .map(|a| a.value.as_str().to_owned())
             .ok_or_else(|| {
-                XmlSerdeError::new(
-                    XmlSerdeErrorKind::MissingRequiredMember,
+                XmlSerializerError::new(
+                    XmlSerializerErrorKind::MissingRequiredMember,
                     "Missing required key attribute.",
                 )
             })?;
@@ -326,8 +327,8 @@ impl XmlCustomSerializable for CustomKeyValue {
             match ev {
                 ChildEvent::Text(t) => payload.push_str(t.as_str()),
                 ChildEvent::StartElement(_) => {
-                    return Err(XmlSerdeError::new(
-                        XmlSerdeErrorKind::UnexpectedElement,
+                    return Err(XmlSerializerError::new(
+                        XmlSerializerErrorKind::UnexpectedElement,
                         "Unexpected nested element in CustomKV.",
                     ));
                 }
@@ -360,7 +361,7 @@ fn custom_streaming_hook_roundtrips_and_enforces_quotas() {
         }),
     };
 
-    let xml = to_xml_string(&env, &XmlSerdeOptions::default());
+    let xml = to_xml_string(&env, &XmlSerializerOptions::default());
     assert!(xml.is_ok(), "{xml:?}");
     let Ok(xml_str) = xml else { return };
     assert!(
@@ -370,13 +371,13 @@ fn custom_streaming_hook_roundtrips_and_enforces_quotas() {
     );
 
     let parsed: Result<EnvelopeWithCustom, _> =
-        from_xml_str(xml_str.as_str(), &XmlSerdeOptions::default());
+        from_xml_str(xml_str.as_str(), &XmlSerializerOptions::default());
     assert_eq!(parsed, Ok(env));
 
     // Quotas still enforced on CustomXml write/read.
-    let tiny_text = XmlSerdeOptions {
+    let tiny_text = XmlSerializerOptions {
         max_text_bytes: 4,
-        ..XmlSerdeOptions::default()
+        ..XmlSerializerOptions::default()
     };
     let big = CustomXml(CustomKeyValue {
         key: "k".to_owned(),
@@ -384,7 +385,7 @@ fn custom_streaming_hook_roundtrips_and_enforces_quotas() {
     });
     assert_eq!(
         to_xml_string(&big, &tiny_text).err().map(|e| e.kind),
-        Some(XmlSerdeErrorKind::LimitExceeded)
+        Some(XmlSerializerErrorKind::LimitExceeded)
     );
 
     // Ensure scrubbed_string helper still works cleanly for callers.

@@ -1,7 +1,7 @@
 //! Privacy-safe error types for `corexml-http`.
 
 use corexml_core::{XmlProcessingError, XmlProcessingFailureKind};
-use corexml_serde::{XmlSerdeError, XmlSerdeErrorKind};
+use corexml_serialization::{XmlSerializerError, XmlSerializerErrorKind};
 use thiserror::Error;
 
 /// Structured failure classification for HTTP XML & MTOM adapters.
@@ -75,17 +75,17 @@ impl From<XmlProcessingError> for HttpXmlError {
     }
 }
 
-impl From<XmlSerdeError> for HttpXmlError {
-    fn from(err: XmlSerdeError) -> Self {
+impl From<XmlSerializerError> for HttpXmlError {
+    fn from(err: XmlSerializerError) -> Self {
         match err.kind {
-            XmlSerdeErrorKind::DtdProhibited => Self::new(
+            XmlSerializerErrorKind::DtdProhibited => Self::new(
                 HttpXmlFailureKind::DtdProhibited,
                 "CXML_HTTP_DTD_PROHIBITED",
             ),
-            XmlSerdeErrorKind::XmlProcessing => {
+            XmlSerializerErrorKind::XmlProcessing => {
                 Self::new(HttpXmlFailureKind::SerializationFailed, "CXML_HTTP_XML_ERR")
             }
-            XmlSerdeErrorKind::LimitExceeded => {
+            XmlSerializerErrorKind::LimitExceeded => {
                 Self::new(HttpXmlFailureKind::LimitExceeded, "CXML_HTTP_LIMIT_SERDE")
             }
             _ => Self::new(

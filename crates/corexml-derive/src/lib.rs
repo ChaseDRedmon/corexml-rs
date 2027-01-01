@@ -1,4 +1,4 @@
-//! Zero-reflection `#[derive(XmlSerialize, XmlDeserialize)]` proc macros for `corexml-serde`.
+//! Zero-reflection `#[derive(XmlSerialize, XmlDeserialize)]` proc macros for `corexml-serialization`.
 
 #![forbid(unsafe_code)]
 
@@ -9,7 +9,7 @@ mod ser;
 use proc_macro::TokenStream;
 use syn::{DeriveInput, parse_macro_input};
 
-/// Derives zero-reflection streaming XML serialization (`corexml_serde::XmlSerialize`).
+/// Derives zero-reflection streaming XML serialization (`corexml_serialization::XmlSerialize`).
 #[proc_macro_derive(XmlSerialize, attributes(xml))]
 pub fn derive_xml_serialize(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
@@ -18,7 +18,7 @@ pub fn derive_xml_serialize(input: TokenStream) -> TokenStream {
         .into()
 }
 
-/// Derives zero-reflection streaming XML deserialization (`corexml_serde::XmlDeserialize`).
+/// Derives zero-reflection streaming XML deserialization (`corexml_serialization::XmlDeserialize`).
 #[proc_macro_derive(XmlDeserialize, attributes(xml))]
 pub fn derive_xml_deserialize(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);

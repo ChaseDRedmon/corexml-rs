@@ -1,43 +1,36 @@
-# corexml-serde
+# corexml-serialization
 
 > **Package Tier:** [Core Tier](https://github.com/ChaseDRedmon/corexml-rs/blob/main/docs/PACKAGES.md#package-tiers) — foundational, stability-prioritized crate.
 
-Bounded, zero-unsafe typed XML serialization, derive traits, and serde bridge backed by corexml-core
+Bounded, zero-unsafe typed XML serialization, zero-reflection derive traits, and optional serde bridge backed by corexml-core
 
 ## Overview
 
-Bounded, zero-`unsafe` typed XML serialization, zero-reflection derive macros, and `serde`
-bridge backed by `corexml-core`.
+Bounded, zero-`unsafe` typed XML serialization, zero-reflection derive macros, and an opt-in
+`serde` bridge (`feature = "serde"`) backed by `corexml-core`.
 
 ## Installation
 
 ```toml
 [dependencies]
-corexml-serde = "0.1"
+corexml-serialization = "0.1"
 ```
 
 ### Optional Cargo Features
 
 | Feature | Purpose |
 |---|---|
-| `derive` | Re-exports procedural macros (`XmlSerialize`, `XmlDeserialize`, `XmlType`, `XmlPolymorphic`) from `corexml-derive`. |
+| `derive` *(default)* | Re-exports procedural macros (`XmlSerialize`, `XmlDeserialize`) from `corexml-derive`. |
+| `serde` | Enables the opt-in `serde` crate bridge (`serde_to_xml_bytes`, `serde_from_xml_bytes`, `serde_to_xml_string`, `serde_from_xml_str`). |
 
 ## Key Public APIs
 
-- `is_all_xml_whitespace_bytes`
-- `parse_i32_str`
-- `parse_i64_str`
-- `parse_u32_str`
-- `parse_u64_str`
-- `SCHEMA_PROJECTION_MAX_MEMBERS`
-- `SCHEMA_PROJECTION_MAX_NAME_LEN`
-- `SCHEMA_PROJECTION_MAX_OUTPUT_BYTES`
-- `SCHEMA_PROJECTION_XSD_NS`
-- `ScrubbedBuf`
-- `ScrubbedString`
-- `XmlSchemaProjection`
-- `XmlSchemaProjectionContract`
-- `XmlSchemaProjectionMember`
+- `XmlSerialize`, `XmlDeserialize`, `XmlSerializerOptions`, `XmlSerializerError`
+- `to_xml_bytes`, `to_xml_string`, `from_xml_bytes`, `from_xml_str`
+- `FastXmlReader`, `FastXmlWriter`, `XmlReadSession`, `XmlWriteSession`
+- `XmlAnyElement`, `XmlAnyAttribute`, `XmlNamespaceBag`, `XmlRef`, `CustomXml`
+- `serde_to_xml_bytes`, `serde_from_xml_bytes` *(requires `feature = "serde"`)*
+- `ScrubbedBuf`, `ScrubbedString`, `XmlSchemaProjection`
 
 ## Workspace Dependencies
 
@@ -52,8 +45,8 @@ corexml-serde = "0.1"
 
 ## Documentation & Resources
 
-- [API Reference (docs.rs)](https://docs.rs/corexml-serde)
-- [Repository & Source](https://github.com/ChaseDRedmon/corexml-rs/tree/main/crates/corexml-serde)
+- [API Reference (docs.rs)](https://docs.rs/corexml-serialization)
+- [Repository & Source](https://github.com/ChaseDRedmon/corexml-rs/tree/main/crates/corexml-serialization)
 - [Getting Started Guide](https://github.com/ChaseDRedmon/corexml-rs/blob/main/docs/GETTING-STARTED.md)
 - [Full Package Catalog & Tiers](https://github.com/ChaseDRedmon/corexml-rs/blob/main/docs/PACKAGES.md)
 - [Cryptography & Post-Quantum Guide](https://github.com/ChaseDRedmon/corexml-rs/blob/main/docs/CRYPTOGRAPHY.md)

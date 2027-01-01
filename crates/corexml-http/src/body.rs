@@ -6,15 +6,18 @@ use std::task::{Context, Poll};
 
 use bytes::{Buf as _, Bytes};
 use corexml_core::ScrubbedBuf;
-use corexml_serde::{
-    XmlDeserialize, XmlSerdeOptions, XmlSerialize, from_xml_bytes, serde_from_xml_bytes,
-    serde_to_xml_bytes, to_xml_bytes,
+use corexml_serialization::{
+    XmlDeserialize, XmlSerialize, XmlSerializerOptions, from_xml_bytes, to_xml_bytes,
 };
+#[cfg(feature = "serde")]
+use corexml_serialization::{serde_from_xml_bytes, serde_to_xml_bytes};
 use http::header::CONTENT_TYPE;
 use http::{HeaderValue, Request, Response, StatusCode};
 use http_body::{Body, Frame, SizeHint};
 use http_body_util::BodyExt as _;
+#[cfg(feature = "serde")]
 use serde::Serialize;
+#[cfg(feature = "serde")]
 use serde::de::DeserializeOwned;
 
 use crate::error::{HttpXmlError, HttpXmlFailureKind};
@@ -31,8 +34,8 @@ pub struct HttpXmlOptions {
     pub max_body_bytes: usize,
     /// Permit `us-ascii`, `iso-8859-1`/`latin1`, and `windows-1252`/`cp1252` on inbound reads.
     pub allow_legacy_single_byte_charsets: bool,
-    /// Underlying `corexml-serde` options (`allow_dtd` is always `false`).
-    pub serde_options: XmlSerdeOptions,
+    /// Underlying `corexml-serialization` options (`allow_dtd` is always `false`).
+    pub serializer_options: XmlSerializerOptions,
     /// Outgoing HTTP character encoding (default UTF-8 without BOM).
     pub output_charset: OutputXmlCharset,
     /// Outgoing media type essence (default `"application/xml"`).
@@ -44,7 +47,7 @@ impl Default for HttpXmlOptions {
         Self {
             max_body_bytes: 16 * 1024 * 1024,
             allow_legacy_single_byte_charsets: false,
-            serde_options: XmlSerdeOptions::default(),
+            serializer_options: XmlSerializerOptions::default(),
             output_charset: OutputXmlCharset::Utf8,
             media_type: "application/xml".to_owned(),
         }
@@ -178,7 +181,7 @@ where
     )
 }
 
-/// Reads, validates, and deserializes a `corexml-serde` [`XmlDeserialize`] type from `body`.
+/// Reads, validates, and deserializes a `corexml-serialization` [`XmlDeserialize`] type from `body`.
 pub async fn read_xml_from_body<T, B>(
     content_type: &str,
     body: B,
@@ -189,10 +192,11 @@ where
     B: Body + Unpin,
 {
     let utf8 = read_raw_xml_from_body(content_type, body, options).await?;
-    from_xml_bytes::<T>(utf8.as_slice(), &options.serde_options).map_err(HttpXmlError::from)
+    from_xml_bytes::<T>(utf8.as_slice(), &options.serializer_options).map_err(HttpXmlError::from)
 }
 
 /// Reads, validates, and deserializes a `serde` [`DeserializeOwned`] type from `body`.
+#[cfg(feature = "serde")]
 pub async fn read_serde_xml_from_body<T, B>(
     content_type: &str,
     body: B,
@@ -203,7 +207,8 @@ where
     B: Body + Unpin,
 {
     let utf8 = read_raw_xml_from_body(content_type, body, options).await?;
-    serde_from_xml_bytes::<T>(utf8.as_slice(), &options.serde_options).map_err(HttpXmlError::from)
+    serde_from_xml_bytes::<T>(utf8.as_slice(), &options.serializer_options)
+        .map_err(HttpXmlError::from)
 }
 
 /// Builds an `http::Request<ScrubbedBody>` serializing `value` via [`XmlSerialize`].
@@ -213,7 +218,7 @@ pub fn build_xml_http_request<T: XmlSerialize>(
     value: &T,
     options: &HttpXmlOptions,
 ) -> Result<Request<ScrubbedBody>, HttpXmlError> {
-    let utf8 = to_xml_bytes(value, &options.serde_options)?;
+    let utf8 = to_xml_bytes(value, &options.serializer_options)?;
     let encoded = encode_http_xml_bytes(utf8.as_slice(), options.output_charset)?;
     build_request_with_body(method, uri, encoded, &options.content_type_header())
 }
@@ -224,30 +229,32 @@ pub fn build_xml_http_response<T: XmlSerialize>(
     value: &T,
     options: &HttpXmlOptions,
 ) -> Result<Response<ScrubbedBody>, HttpXmlError> {
-    let utf8 = to_xml_bytes(value, &options.serde_options)?;
+    let utf8 = to_xml_bytes(value, &options.serializer_options)?;
     let encoded = encode_http_xml_bytes(utf8.as_slice(), options.output_charset)?;
     build_response_with_body(status, encoded, &options.content_type_header())
 }
 
 /// Builds an `http::Request<ScrubbedBody>` serializing `value` via `serde::Serialize`.
+#[cfg(feature = "serde")]
 pub fn build_serde_xml_http_request<T: Serialize>(
     method: http::Method,
     uri: &str,
     value: &T,
     options: &HttpXmlOptions,
 ) -> Result<Request<ScrubbedBody>, HttpXmlError> {
-    let utf8 = serde_to_xml_bytes(value, &options.serde_options)?;
+    let utf8 = serde_to_xml_bytes(value, &options.serializer_options)?;
     let encoded = encode_http_xml_bytes(utf8.as_slice(), options.output_charset)?;
     build_request_with_body(method, uri, encoded, &options.content_type_header())
 }
 
 /// Builds an `http::Response<ScrubbedBody>` serializing `value` via `serde::Serialize`.
+#[cfg(feature = "serde")]
 pub fn build_serde_xml_http_response<T: Serialize>(
     status: StatusCode,
     value: &T,
     options: &HttpXmlOptions,
 ) -> Result<Response<ScrubbedBody>, HttpXmlError> {
-    let utf8 = serde_to_xml_bytes(value, &options.serde_options)?;
+    let utf8 = serde_to_xml_bytes(value, &options.serializer_options)?;
     let encoded = encode_http_xml_bytes(utf8.as_slice(), options.output_charset)?;
     build_response_with_body(status, encoded, &options.content_type_header())
 }

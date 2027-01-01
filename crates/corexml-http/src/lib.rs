@@ -14,9 +14,12 @@ pub mod reqwest_ext;
 pub mod streaming_mtom;
 
 pub use body::{
-    HttpXmlOptions, ScrubbedBody, build_serde_xml_http_request, build_serde_xml_http_response,
-    build_xml_http_request, build_xml_http_response, collect_bounded_body, read_raw_xml_from_body,
-    read_serde_xml_from_body, read_xml_from_body,
+    HttpXmlOptions, ScrubbedBody, build_xml_http_request, build_xml_http_response,
+    collect_bounded_body, read_raw_xml_from_body, read_xml_from_body,
+};
+#[cfg(feature = "serde")]
+pub use body::{
+    build_serde_xml_http_request, build_serde_xml_http_response, read_serde_xml_from_body,
 };
 pub use error::{HttpXmlError, HttpXmlFailureKind};
 pub use media_type::{

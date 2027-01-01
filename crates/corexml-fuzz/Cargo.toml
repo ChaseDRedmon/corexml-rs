@@ -49,7 +49,7 @@ corexml-s1000d = { workspace = true }
 corexml-saml2 = { workspace = true }
 corexml-schema = { workspace = true }
 corexml-schematron = { workspace = true }
-corexml-serde = { workspace = true }
+corexml-serialization = { workspace = true, features = ["serde"] }
 corexml-soap = { workspace = true }
 corexml-svg-sanitizer = { workspace = true }
 corexml-taxfiling = { workspace = true }

@@ -70,12 +70,12 @@ For editable trees, use `corexml_dom::XmlDocumentNode::parse(...)` / `XmlElement
 
 ---
 
-## 3. `serde-xml-rs` / `quick-xml` Serde → `corexml-serde` + `corexml-derive`
+## 3. `serde-xml-rs` / `quick-xml` Serde → `corexml-serialization` + `corexml-derive`
 
 **Tier-1 Derive (Recommended — Fastest, Zero Reflection):**
 
 ```rust
-use corexml_serde::{XmlDeserialize, XmlSerdeOptions, XmlSerialize, from_xml_bytes, to_xml_bytes};
+use corexml_serialization::{XmlDeserialize, XmlSerializerOptions, XmlSerialize, from_xml_bytes, to_xml_bytes};
 
 #[derive(Debug, PartialEq, Eq, XmlSerialize, XmlDeserialize)]
 #[xml(root = "Patient", namespace = "urn:med")]
@@ -86,7 +86,7 @@ struct Patient {
     name: String,
 }
 
-let opts = XmlSerdeOptions::default();
+let opts = XmlSerializerOptions::default();
 let xml = to_xml_bytes(&patient, &opts)?;
 let copy: Patient = from_xml_bytes(xml.as_slice(), &opts)?;
 ```
@@ -94,11 +94,11 @@ let copy: Patient = from_xml_bytes(xml.as_slice(), &opts)?;
 **Tier-3 `serde` Bridge (Drop-In for Existing `#[derive(Serialize, Deserialize)]` Types):**
 
 ```rust
-use corexml_serde::{XmlSerdeOptions, serde_from_xml_bytes, serde_to_xml_bytes};
+use corexml_serialization::{XmlSerializerOptions, serde_from_xml_bytes, serde_to_xml_bytes};
 
-let opts = XmlSerdeOptions {
+let opts = XmlSerializerOptions {
     root_name: Some("Patient".to_owned()),
-    ..XmlSerdeOptions::default()
+    ..XmlSerializerOptions::default()
 };
 let xml = serde_to_xml_bytes(&patient, &opts)?;
 let copy: Patient = serde_from_xml_bytes(xml.as_slice(), &opts)?;

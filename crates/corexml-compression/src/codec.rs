@@ -4,7 +4,9 @@
 use std::io::{Cursor, Read, Write};
 
 use corexml_core::ScrubbedBuf;
-use corexml_serde::{XmlDeserialize, XmlSerdeOptions, XmlSerialize, from_xml_bytes, to_xml_bytes};
+use corexml_serialization::{
+    XmlDeserialize, XmlSerialize, XmlSerializerOptions, from_xml_bytes, to_xml_bytes,
+};
 use zeroize::Zeroizing;
 
 use crate::dictionary::ZstdXmlDictionary;
@@ -88,23 +90,23 @@ pub fn decompress_zstd_xml(
 /// Serializes and compresses a [`XmlSerialize`] value.
 pub fn compress_typed_xml<T: XmlSerialize>(
     value: &T,
-    serde_opts: &XmlSerdeOptions,
+    serializer_opts: &XmlSerializerOptions,
     dictionary: Option<&ZstdXmlDictionary>,
     limits: &ZstdXmlLimits,
 ) -> Result<ScrubbedBuf, CompressionError> {
-    let xml = to_xml_bytes(value, serde_opts)?;
+    let xml = to_xml_bytes(value, serializer_opts)?;
     compress_zstd_xml(xml.as_slice(), dictionary, limits)
 }
 
 /// Decompresses and deserializes a [`XmlDeserialize`] value.
 pub fn decompress_typed_xml<T: XmlDeserialize>(
     compressed: &[u8],
-    serde_opts: &XmlSerdeOptions,
+    serializer_opts: &XmlSerializerOptions,
     dictionary: Option<&ZstdXmlDictionary>,
     limits: &ZstdXmlLimits,
 ) -> Result<T, CompressionError> {
     let xml = decompress_zstd_xml(compressed, dictionary, limits)?;
-    from_xml_bytes::<T>(xml.as_slice(), serde_opts).map_err(CompressionError::from)
+    from_xml_bytes::<T>(xml.as_slice(), serializer_opts).map_err(CompressionError::from)
 }
 
 /// Streaming Zstandard XML encoder writing directly into `W`.

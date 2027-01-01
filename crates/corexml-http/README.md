@@ -22,6 +22,7 @@ corexml-http = "0.1"
 | Feature | Purpose |
 |---|---|
 | `reqwest` | Enables `reqwest` streaming XML/MTOM client helpers. |
+| `serde` | Enables `serde`-backed HTTP body helpers (`build_serde_xml_http_request`, `build_serde_xml_http_response`, `read_serde_xml_from_body`). |
 | `streaming-mtom` | Enables streaming disk-spooled AES-256-GCM MTOM/XOP multipart framing (`AttachmentStore`, `EncryptedTempFileStore`, `MtomBody`). |
 | `test-utils` | Exposes deterministic test-only key fixtures and helper builders (not for production use). |
 | `fips` | Switches underlying `aws-lc-rs` primitives to the FIPS 140-3 module (`aws-lc-fips-sys`). |
@@ -45,7 +46,7 @@ corexml-http = "0.1"
 
 ## Workspace Dependencies
 
-[`corexml-core`](https://docs.rs/corexml-core), [`corexml-serde`](https://docs.rs/corexml-serde)
+[`corexml-core`](https://docs.rs/corexml-core), [`corexml-serialization`](https://docs.rs/corexml-serialization)
 
 ## Security & Memory-Safety Posture
 

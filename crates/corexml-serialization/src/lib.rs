@@ -1,5 +1,5 @@
-//! Bounded, zero-`unsafe` typed XML serialization, zero-reflection derive macros, and `serde`
-//! bridge backed by `corexml-core`.
+//! Bounded, zero-`unsafe` typed XML serialization, zero-reflection derive macros, and opt-in
+//! `serde` bridge (`feature = "serde"`) backed by `corexml-core`.
 
 #![forbid(unsafe_code)]
 
@@ -8,6 +8,7 @@ pub mod extensions;
 pub mod fast_reader;
 pub mod fast_writer;
 pub mod options;
+#[cfg(feature = "serde")]
 pub mod serde_bridge;
 pub mod session;
 pub mod traits;
@@ -24,7 +25,7 @@ pub use corexml_core::{
 };
 #[cfg(feature = "derive")]
 pub use corexml_derive::{XmlDeserialize, XmlSerialize};
-pub use error::{XmlSerdeError, XmlSerdeErrorKind};
+pub use error::{XmlSerializerError, XmlSerializerErrorKind};
 pub use extensions::{
     CustomXml, RefLookup, SERIALIZATION_NS_URI, XmlAnyAttribute, XmlAnyElement, XmlAnyNode,
     XmlChoiceDeserialize, XmlChoiceSerialize, XmlCustomSerializable, XmlNamespaceBag,
@@ -32,7 +33,8 @@ pub use extensions::{
 };
 pub use fast_reader::{FastAttr, FastChildOutcome, FastStartOutcome, FastStartTag, FastXmlReader};
 pub use fast_writer::FastXmlWriter;
-pub use options::{XmlSerdeOptions, XmlUnmappedMemberHandling};
+pub use options::{XmlSerializerOptions, XmlUnmappedMemberHandling};
+#[cfg(feature = "serde")]
 pub use serde_bridge::{
     serde_from_xml_bytes, serde_from_xml_str, serde_to_xml_bytes, serde_to_xml_string,
 };

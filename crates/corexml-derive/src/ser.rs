@@ -309,7 +309,7 @@ pub(crate) fn expand_serialize(input: &DeriveInput) -> syn::Result<TokenStream> 
                             fn serialize_xml_content(
                                 &self,
                                 __writer: &mut #krate::XmlWriteSession,
-                            ) -> ::core::result::Result<(), #krate::XmlSerdeError> {
+                            ) -> ::core::result::Result<(), #krate::XmlSerializerError> {
                                 #(#xmlns_stmts)*
                                 #(#attr_stmts)*
                                 #(#body_stmts)*
@@ -337,7 +337,7 @@ pub(crate) fn expand_serialize(input: &DeriveInput) -> syn::Result<TokenStream> 
                         fn serialize_xml_content(
                             &self,
                             __writer: &mut #krate::XmlWriteSession,
-                        ) -> ::core::result::Result<(), #krate::XmlSerdeError> {
+                        ) -> ::core::result::Result<(), #krate::XmlSerializerError> {
                             #krate::XmlSerialize::serialize_xml_content(&self.0, __writer)
                         }
                     }
@@ -391,8 +391,8 @@ pub(crate) fn expand_serialize(input: &DeriveInput) -> syn::Result<TokenStream> 
                     impl #impl_generics #krate::XmlScalarSerialize for #ident #ty_generics #where_clause {
                         fn to_xml_scalar(
                             &self,
-                            _options: &#krate::XmlSerdeOptions,
-                        ) -> ::core::result::Result<#krate::ScrubbedString, #krate::XmlSerdeError> {
+                            _options: &#krate::XmlSerializerOptions,
+                        ) -> ::core::result::Result<#krate::ScrubbedString, #krate::XmlSerializerError> {
                             let __s = match self {
                                 #(#match_arms)*
                             };
@@ -416,7 +416,7 @@ pub(crate) fn expand_serialize(input: &DeriveInput) -> syn::Result<TokenStream> 
                         fn serialize_xml_content(
                             &self,
                             __writer: &mut #krate::XmlWriteSession,
-                        ) -> ::core::result::Result<(), #krate::XmlSerdeError> {
+                        ) -> ::core::result::Result<(), #krate::XmlSerializerError> {
                             let __s = #krate::XmlScalarSerialize::to_xml_scalar(self, __writer.options())?;
                             __writer.write_text(__s.as_str())
                         }
@@ -482,7 +482,7 @@ pub(crate) fn expand_serialize(input: &DeriveInput) -> syn::Result<TokenStream> 
                         fn serialize_xml_content(
                             &self,
                             __writer: &mut #krate::XmlWriteSession,
-                        ) -> ::core::result::Result<(), #krate::XmlSerdeError> {
+                        ) -> ::core::result::Result<(), #krate::XmlSerializerError> {
                             match self {
                                 #(#arms)*
                             }
@@ -534,7 +534,7 @@ pub(crate) fn expand_serialize(input: &DeriveInput) -> syn::Result<TokenStream> 
                         fn serialize_xml_choice(
                             &self,
                             __writer: &mut #krate::XmlWriteSession,
-                        ) -> ::core::result::Result<(), #krate::XmlSerdeError> {
+                        ) -> ::core::result::Result<(), #krate::XmlSerializerError> {
                             match self {
                                 #(#arms)*
                             }
@@ -565,7 +565,7 @@ pub(crate) fn expand_serialize(input: &DeriveInput) -> syn::Result<TokenStream> 
                     fn serialize_xml_content(
                         &self,
                         __writer: &mut #krate::XmlWriteSession,
-                    ) -> ::core::result::Result<(), #krate::XmlSerdeError> {
+                    ) -> ::core::result::Result<(), #krate::XmlSerializerError> {
                         match self {
                             #(#arms)*
                         }
@@ -837,7 +837,7 @@ fn build_fast_serialize_method(
             __name: &str,
             __namespace: ::core::option::Option<&'__xml str>,
             __prefix: ::core::option::Option<&str>,
-        ) -> ::core::result::Result<bool, #krate::XmlSerdeError> {
+        ) -> ::core::result::Result<bool, #krate::XmlSerializerError> {
             if __prefix.is_some() {
                 return ::core::result::Result::Ok(false);
             }

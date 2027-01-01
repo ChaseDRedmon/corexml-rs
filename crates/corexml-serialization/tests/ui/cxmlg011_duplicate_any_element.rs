@@ -1,4 +1,4 @@
-use corexml_serde::{XmlAnyElement, XmlDeserialize, XmlSerialize};
+use corexml_serialization::{XmlAnyElement, XmlDeserialize, XmlSerialize};
 
 #[derive(XmlSerialize, XmlDeserialize)]
 struct TwoAnyElements {

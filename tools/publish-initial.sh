@@ -45,7 +45,7 @@ VERSION="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb
 
 TIERS=(
   "corexml-core corexml-derive corexml-lint"
-  "corexml-broadcast corexml-dom corexml-gpx corexml-json corexml-serde corexml-timedtext corexml-trivia"
+  "corexml-broadcast corexml-dom corexml-gpx corexml-json corexml-serialization corexml-timedtext corexml-trivia"
   "corexml-buildtools corexml-c14n corexml-catalogs corexml-compression corexml-http corexml-legaldocml corexml-linking corexml-localization corexml-rm corexml-svg-sanitizer corexml-xpath corexml-zip"
   "corexml-axum corexml-crypto corexml-dash corexml-dtd-infoset corexml-gml corexml-kml corexml-manufacturing corexml-schema corexml-schematron corexml-taxfiling"
   "corexml-as4 corexml-crypto-legacy corexml-epub corexml-imf corexml-iso20022 corexml-niem corexml-relaxng corexml-saml2 corexml-wsdl corexml-xades corexml-xpath2"

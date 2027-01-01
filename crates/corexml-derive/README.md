@@ -6,7 +6,7 @@ Zero-reflection proc-macro derives for CoreXml Rust serialization and deserializ
 
 ## Overview
 
-Zero-reflection `#[derive(XmlSerialize, XmlDeserialize)]` proc macros for `corexml-serde`.
+Zero-reflection `#[derive(XmlSerialize, XmlDeserialize)]` proc macros for `corexml-serialization`.
 
 ## Installation
 

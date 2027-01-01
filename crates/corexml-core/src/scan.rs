@@ -1,5 +1,5 @@
 //! Zero-`unsafe`, auto-vectorizable byte scanners, ASCII QName validators, and stack-only scalar
-//! formatters/parsers shared across `corexml-core`, `corexml-dom`, and `corexml-serde`.
+//! formatters/parsers shared across `corexml-core`, `corexml-dom`, and `corexml-serialization`.
 
 use core::fmt;
 

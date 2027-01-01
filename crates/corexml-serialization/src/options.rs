@@ -1,4 +1,4 @@
-//! Fail-closed quotas and policy options for `corexml-serde`.
+//! Fail-closed quotas and policy options for `corexml-serialization`.
 
 use corexml_core::{Utf8XmlReaderOptions, Utf8XmlWriterOptions};
 
@@ -14,7 +14,7 @@ pub enum XmlUnmappedMemberHandling {
 
 /// Bounded, fail-closed options controlling XML serialization and deserialization.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct XmlSerdeOptions {
+pub struct XmlSerializerOptions {
     /// Maximum input or output UTF-8 XML byte length (`16 MiB`).
     pub max_document_bytes: usize,
     /// Maximum element nesting depth (`64`).
@@ -56,7 +56,7 @@ pub struct XmlSerdeOptions {
     pub root_namespace: Option<String>,
 }
 
-impl Default for XmlSerdeOptions {
+impl Default for XmlSerializerOptions {
     fn default() -> Self {
         Self {
             max_document_bytes: 16 * 1024 * 1024,
@@ -82,7 +82,7 @@ impl Default for XmlSerdeOptions {
     }
 }
 
-impl XmlSerdeOptions {
+impl XmlSerializerOptions {
     /// Derives strict fail-closed [`Utf8XmlReaderOptions`] (`allow_dtd` is always `false`).
     #[must_use]
     pub fn reader_options(&self) -> Utf8XmlReaderOptions {

@@ -4,7 +4,7 @@
 use std::future::Future;
 
 use corexml_core::ScrubbedBuf;
-use corexml_serde::{XmlDeserialize, XmlSerialize, from_xml_bytes, to_xml_bytes};
+use corexml_serialization::{XmlDeserialize, XmlSerialize, from_xml_bytes, to_xml_bytes};
 use http::header::{ACCEPT, CONTENT_TYPE};
 use reqwest::{Client, Response};
 
@@ -95,7 +95,7 @@ impl ReqwestXmlClientExt for Client {
         value: &T,
         options: &HttpXmlOptions,
     ) -> Result<Response, HttpXmlError> {
-        let utf8 = to_xml_bytes(value, &options.serde_options)?;
+        let utf8 = to_xml_bytes(value, &options.serializer_options)?;
         let encoded = encode_http_xml_bytes(utf8.as_slice(), options.output_charset)?;
         self.post(url)
             .header(CONTENT_TYPE, options.content_type_header())
@@ -111,7 +111,7 @@ impl ReqwestXmlClientExt for Client {
         value: &T,
         options: &HttpXmlOptions,
     ) -> Result<Response, HttpXmlError> {
-        let utf8 = to_xml_bytes(value, &options.serde_options)?;
+        let utf8 = to_xml_bytes(value, &options.serializer_options)?;
         let encoded = encode_http_xml_bytes(utf8.as_slice(), options.output_charset)?;
         self.put(url)
             .header(CONTENT_TYPE, options.content_type_header())
@@ -171,7 +171,8 @@ impl ReqwestXmlClientExt for Client {
             options.max_body_bytes,
             options.allow_legacy_single_byte_charsets,
         )?;
-        from_xml_bytes::<T>(utf8.as_slice(), &options.serde_options).map_err(HttpXmlError::from)
+        from_xml_bytes::<T>(utf8.as_slice(), &options.serializer_options)
+            .map_err(HttpXmlError::from)
     }
 
     async fn read_response_mtom(

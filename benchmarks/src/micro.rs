@@ -3,8 +3,8 @@ use std::time::Instant;
 
 use corexml_core::parse_xsd_datetime;
 use corexml_dom::{XmlDocument, XmlDocumentOptions};
-use corexml_serde::{
-    XmlDeserialize, XmlSerdeOptions, XmlSerialize, XsdDateTime, from_xml_bytes,
+use corexml_serialization::{
+    XmlDeserialize, XmlSerializerOptions, XmlSerialize, XsdDateTime, from_xml_bytes,
     serde_from_xml_bytes, serde_to_xml_bytes, to_xml_bytes,
 };
 use serde::{Deserialize, Serialize};
@@ -312,10 +312,10 @@ fn measure<T>(
 }
 
 pub fn run_micro(verify_only: bool) {
-    let opts = XmlSerdeOptions::default();
-    let opts_no_zero = XmlSerdeOptions {
+    let opts = XmlSerializerOptions::default();
+    let opts_no_zero = XmlSerializerOptions {
         zero_buffers_on_drop: false,
-        ..XmlSerdeOptions::default()
+        ..XmlSerializerOptions::default()
     };
 
     // 1. Flat (69 B)
@@ -328,7 +328,7 @@ pub fn run_micro(verify_only: bool) {
     let flat_written = to_xml_bytes(&flat, &opts).expect("flat write");
     assert_eq!(flat_written.as_slice(), flat_wire.as_slice());
     assert_eq!(from_xml_bytes::<Flat>(flat_wire, &opts).expect("flat read"), flat);
-    let flat_serde_opts = XmlSerdeOptions {
+    let flat_serde_opts = XmlSerializerOptions {
         root_name: Some("Flat".to_owned()),
         ..opts.clone()
     };
@@ -401,7 +401,7 @@ pub fn run_micro(verify_only: bool) {
     let attr_wire = b"<AttrItem Id=\"a&lt;b\" Count=\"3\"><Name>W &amp; D</Name></AttrItem>";
     assert_eq!(to_xml_bytes(&attr, &opts).expect("attr write").as_slice(), attr_wire.as_slice());
     assert_eq!(from_xml_bytes::<AttrItem>(attr_wire, &opts).expect("attr read"), attr);
-    let attr_serde_opts = XmlSerdeOptions {
+    let attr_serde_opts = XmlSerializerOptions {
         root_name: Some("AttrItem".to_owned()),
         ..opts.clone()
     };
@@ -425,7 +425,7 @@ pub fn run_micro(verify_only: bool) {
     }
 
     // 5. Nested (3, 10, 256)
-    let order_serde_opts = XmlSerdeOptions {
+    let order_serde_opts = XmlSerializerOptions {
         root_name: Some("Order".to_owned()),
         ..opts.clone()
     };
@@ -472,7 +472,7 @@ pub fn run_micro(verify_only: bool) {
     }
 
     // 6. LongText (Plain, Escaped, Unicode)
-    let lt_serde_opts = XmlSerdeOptions {
+    let lt_serde_opts = XmlSerializerOptions {
         root_name: Some("TextPayload".to_owned()),
         ..opts.clone()
     };

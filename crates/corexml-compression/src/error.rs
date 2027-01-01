@@ -1,6 +1,6 @@
 //! Privacy-safe error types for `corexml-compression`.
 
-use corexml_serde::XmlSerdeError;
+use corexml_serialization::XmlSerializerError;
 use thiserror::Error;
 
 /// Failure classification for Zstandard XML compression and negotiation.
@@ -17,7 +17,7 @@ pub enum CompressionFailureKind {
     /// Fragment or directory entry exceeded configured byte limit.
     LimitExceeded,
     /// Underlying XML serialization/deserialization failed.
-    SerdeFailed,
+    SerializationFailed,
     /// Malformed HTTP `Accept-Encoding` header.
     InvalidAcceptEncoding,
 }
@@ -40,10 +40,10 @@ impl CompressionError {
     }
 }
 
-impl From<XmlSerdeError> for CompressionError {
-    fn from(_: XmlSerdeError) -> Self {
+impl From<XmlSerializerError> for CompressionError {
+    fn from(_: XmlSerializerError) -> Self {
         Self::new(
-            CompressionFailureKind::SerdeFailed,
+            CompressionFailureKind::SerializationFailed,
             "CXML_ZSTD_SERDE_FAILED",
         )
     }

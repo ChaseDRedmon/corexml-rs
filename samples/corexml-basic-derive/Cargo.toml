@@ -8,4 +8,4 @@ publish = false
 [dependencies]
 corexml-core = { path = "../../crates/corexml-core" }
 corexml-dom = { path = "../../crates/corexml-dom" }
-corexml-serde = { path = "../../crates/corexml-serde", features = ["derive"] }
+corexml-serialization = { path = "../../crates/corexml-serialization", features = ["derive"] }

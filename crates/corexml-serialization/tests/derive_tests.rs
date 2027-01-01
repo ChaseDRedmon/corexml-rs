@@ -2,10 +2,10 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use corexml_serde::{
-    ScrubbedBuf, ScrubbedString, XmlDeserialize, XmlSerdeErrorKind, XmlSerdeOptions, XmlSerialize,
-    XmlUnmappedMemberHandling, XsdDateTime, XsdDuration, from_xml_str, scrubbed_string,
-    to_xml_string,
+use corexml_serialization::{
+    ScrubbedBuf, ScrubbedString, XmlDeserialize, XmlSerialize, XmlSerializerErrorKind,
+    XmlSerializerOptions, XmlUnmappedMemberHandling, XsdDateTime, XsdDuration, from_xml_str,
+    scrubbed_string, to_xml_string,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, XmlSerialize, XmlDeserialize)]
@@ -150,7 +150,7 @@ fn round_trips_derived_struct_enums_polymorphic_and_scrubbed_types() {
         custom_poly: CustomPoly::First(NoteB { code: 5 }),
     };
 
-    let opts = XmlSerdeOptions::default();
+    let opts = XmlSerializerOptions::default();
     let xml = to_xml_string(&sample, &opts).unwrap();
     assert!(
         xml.as_str().contains("xsi:nil=\"true\""),
@@ -171,7 +171,7 @@ fn round_trips_derived_struct_enums_polymorphic_and_scrubbed_types() {
 
 #[test]
 fn rejects_dtd_pi_nil_violations_duplicates_unknowns_and_bad_polymorphic() {
-    let opts = XmlSerdeOptions::default();
+    let opts = XmlSerializerOptions::default();
 
     // 1. DTD hard-rejected.
     let err = from_xml_str::<StrictDoc>(
@@ -179,15 +179,18 @@ fn rejects_dtd_pi_nil_violations_duplicates_unknowns_and_bad_polymorphic() {
         &opts,
     )
     .unwrap_err();
-    assert_eq!(err.kind, XmlSerdeErrorKind::DtdProhibited);
+    assert_eq!(err.kind, XmlSerializerErrorKind::DtdProhibited);
 
     // 2. PI hard-rejected by default, allowed when opted out.
     let pi_xml = r#"<?pi test?><StrictDoc id="1"><value>a</value></StrictDoc>"#;
     let err = from_xml_str::<StrictDoc>(pi_xml, &opts).unwrap_err();
-    assert_eq!(err.kind, XmlSerdeErrorKind::ProcessingInstructionProhibited);
-    let allow_pi = XmlSerdeOptions {
+    assert_eq!(
+        err.kind,
+        XmlSerializerErrorKind::ProcessingInstructionProhibited
+    );
+    let allow_pi = XmlSerializerOptions {
         reject_processing_instructions: false,
-        ..XmlSerdeOptions::default()
+        ..XmlSerializerOptions::default()
     };
     assert_eq!(
         from_xml_str::<StrictDoc>(pi_xml, &allow_pi).unwrap().value,
@@ -197,7 +200,7 @@ fn rejects_dtd_pi_nil_violations_duplicates_unknowns_and_bad_polymorphic() {
     // 3. Duplicate non-Vec element rejected (both required and Option).
     let dup_xml = r#"<StrictDoc id="1"><value>a</value><value>b</value></StrictDoc>"#;
     let err = from_xml_str::<StrictDoc>(dup_xml, &opts).unwrap_err();
-    assert_eq!(err.kind, XmlSerdeErrorKind::DuplicateMember);
+    assert_eq!(err.kind, XmlSerializerErrorKind::DuplicateMember);
 
     #[allow(dead_code)]
     #[derive(Debug, XmlDeserialize)]
@@ -209,7 +212,7 @@ fn rejects_dtd_pi_nil_violations_duplicates_unknowns_and_bad_polymorphic() {
     }
     let dup_opt = r#"<OptBox><a>1</a><a>2</a></OptBox>"#;
     let err = from_xml_str::<OptBox>(dup_opt, &opts).unwrap_err();
-    assert_eq!(err.kind, XmlSerdeErrorKind::DuplicateMember);
+    assert_eq!(err.kind, XmlSerializerErrorKind::DuplicateMember);
 
     // 4. Strict xsi:nil: whitespace-only nil allowed on nillable; content or non-nillable rejected.
     let nil_ok = r#"<OptBox xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><a xsi:nil="true">   </a></OptBox>"#;
@@ -217,15 +220,15 @@ fn rejects_dtd_pi_nil_violations_duplicates_unknowns_and_bad_polymorphic() {
 
     let nil_content = r#"<OptBox xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><a xsi:nil="true">bad</a></OptBox>"#;
     let err = from_xml_str::<OptBox>(nil_content, &opts).unwrap_err();
-    assert_eq!(err.kind, XmlSerdeErrorKind::NilViolation);
+    assert_eq!(err.kind, XmlSerializerErrorKind::NilViolation);
 
     let nil_child = r#"<OptBox xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><a xsi:nil="true"><x/></a></OptBox>"#;
     let err = from_xml_str::<OptBox>(nil_child, &opts).unwrap_err();
-    assert_eq!(err.kind, XmlSerdeErrorKind::NilViolation);
+    assert_eq!(err.kind, XmlSerializerErrorKind::NilViolation);
 
     let nil_non_nillable = r#"<OptBox xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><b xsi:nil="true"/></OptBox>"#;
     let err = from_xml_str::<OptBox>(nil_non_nillable, &opts).unwrap_err();
-    assert_eq!(err.kind, XmlSerdeErrorKind::NilViolation);
+    assert_eq!(err.kind, XmlSerializerErrorKind::NilViolation);
 
     // 5. deny_unknown and Disallow reject unknown attributes/elements; Skip allows unknown subtrees.
     let extra_attr = r#"<StrictDoc id="1" evil="x"><value>a</value></StrictDoc>"#;
@@ -233,19 +236,19 @@ fn rejects_dtd_pi_nil_violations_duplicates_unknowns_and_bad_polymorphic() {
         from_xml_str::<StrictDoc>(extra_attr, &opts)
             .unwrap_err()
             .kind,
-        XmlSerdeErrorKind::UnexpectedAttribute
+        XmlSerializerErrorKind::UnexpectedAttribute
     );
     let extra_elem = r#"<StrictDoc id="1"><value>a</value><extra/></StrictDoc>"#;
     assert_eq!(
         from_xml_str::<StrictDoc>(extra_elem, &opts)
             .unwrap_err()
             .kind,
-        XmlSerdeErrorKind::UnexpectedElement
+        XmlSerializerErrorKind::UnexpectedElement
     );
 
-    let disallow_opts = XmlSerdeOptions {
+    let disallow_opts = XmlSerializerOptions {
         unmapped_member_handling: XmlUnmappedMemberHandling::Disallow,
-        ..XmlSerdeOptions::default()
+        ..XmlSerializerOptions::default()
     };
     assert_eq!(
         from_xml_str::<OptBox>(
@@ -254,7 +257,7 @@ fn rejects_dtd_pi_nil_violations_duplicates_unknowns_and_bad_polymorphic() {
         )
         .unwrap_err()
         .kind,
-        XmlSerdeErrorKind::UnexpectedElement
+        XmlSerializerErrorKind::UnexpectedElement
     );
     assert!(
         from_xml_str::<OptBox>(r#"<OptBox><unknown><nested/></unknown></OptBox>"#, &opts).is_ok()
@@ -269,29 +272,29 @@ fn rejects_dtd_pi_nil_violations_duplicates_unknowns_and_bad_polymorphic() {
     }
     let bad_poly = r#"<Holder xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><p xsi:type="EvilType"><code/></p></Holder>"#;
     let err = from_xml_str::<Holder>(bad_poly, &opts).unwrap_err();
-    assert_eq!(err.kind, XmlSerdeErrorKind::UnknownPolymorphicType);
+    assert_eq!(err.kind, XmlSerializerErrorKind::UnknownPolymorphicType);
 
     // 7. Quotas, non-finite floats, and canonical base64.
-    let deep_opts = XmlSerdeOptions {
+    let deep_opts = XmlSerializerOptions {
         max_depth: 3,
-        ..XmlSerdeOptions::default()
+        ..XmlSerializerOptions::default()
     };
     assert_eq!(
         from_xml_str::<OptBox>(r#"<OptBox><x><a><b><c/></b></a></x></OptBox>"#, &deep_opts)
             .unwrap_err()
             .kind,
-        XmlSerdeErrorKind::LimitExceeded
+        XmlSerializerErrorKind::LimitExceeded
     );
 
-    let tiny_elem = XmlSerdeOptions {
+    let tiny_elem = XmlSerializerOptions {
         max_elements: 2,
-        ..XmlSerdeOptions::default()
+        ..XmlSerializerOptions::default()
     };
     assert_eq!(
         from_xml_str::<OptBox>(r#"<OptBox><x/><y/></OptBox>"#, &tiny_elem)
             .unwrap_err()
             .kind,
-        XmlSerdeErrorKind::LimitExceeded
+        XmlSerializerErrorKind::LimitExceeded
     );
 
     #[derive(Debug, XmlSerialize, XmlDeserialize)]
@@ -301,13 +304,13 @@ fn rejects_dtd_pi_nil_violations_duplicates_unknowns_and_bad_polymorphic() {
     }
     assert_eq!(
         to_xml_string(&Num { v: f64::NAN }, &opts).unwrap_err().kind,
-        XmlSerdeErrorKind::NonFiniteFloat
+        XmlSerializerErrorKind::NonFiniteFloat
     );
     assert_eq!(
         from_xml_str::<Num>("<Num><v>NaN</v></Num>", &opts)
             .unwrap_err()
             .kind,
-        XmlSerdeErrorKind::NonFiniteFloat
+        XmlSerializerErrorKind::NonFiniteFloat
     );
 
     #[allow(dead_code)]
@@ -318,21 +321,21 @@ fn rejects_dtd_pi_nil_violations_duplicates_unknowns_and_bad_polymorphic() {
     }
     // Non-canonical trailing padding bit in RFC 4648 base64 (`AB==`).
     assert!(from_xml_str::<Bin>("<Bin><data>AB==</data></Bin>", &opts).is_err());
-    let small_bin = XmlSerdeOptions {
+    let small_bin = XmlSerializerOptions {
         max_decoded_binary_bytes: 2,
-        ..XmlSerdeOptions::default()
+        ..XmlSerializerOptions::default()
     };
     assert_eq!(
         from_xml_str::<Bin>("<Bin><data>AQID</data></Bin>", &small_bin)
             .unwrap_err()
             .kind,
-        XmlSerdeErrorKind::LimitExceeded
+        XmlSerializerErrorKind::LimitExceeded
     );
 }
 
 #[test]
 fn tier1_fast_path_handles_namespaces_prolog_and_declines_xml_space() {
-    use corexml_serde::{FastXmlReader, FastXmlWriter};
+    use corexml_serialization::{FastXmlReader, FastXmlWriter};
 
     #[derive(Debug, Clone, PartialEq, Eq, XmlSerialize, XmlDeserialize)]
     #[xml(root = "Flat")]
@@ -360,7 +363,7 @@ fn tier1_fast_path_handles_namespaces_prolog_and_declines_xml_space() {
         again: String,
     }
 
-    let opts = XmlSerdeOptions::default();
+    let opts = XmlSerializerOptions::default();
 
     let flat = Flat {
         id: 42,
@@ -399,7 +402,7 @@ fn tier1_fast_path_handles_namespaces_prolog_and_declines_xml_space() {
         None
     );
     assert_eq!(
-        corexml_serde::from_xml_bytes::<Flat>(xml_space, &opts).unwrap(),
+        corexml_serialization::from_xml_bytes::<Flat>(xml_space, &opts).unwrap(),
         flat
     );
 
@@ -448,7 +451,7 @@ fn pass2_tier2_session_borrowed_and_single_pass_escaped_text() {
         flag: bool,
     }
 
-    let opts = XmlSerdeOptions::default();
+    let opts = XmlSerializerOptions::default();
 
     // Long escaped text crossing the 512-byte stack stage, including multi-byte UTF-8, CRLF, and `]]&gt;`.
     let wire_val = format!(
@@ -469,13 +472,13 @@ fn pass2_tier2_session_borrowed_and_single_pass_escaped_text() {
     assert_eq!(num_ref.val, "a&Ab");
 
     // Enforces max_text_bytes during staged flushing.
-    let tight = XmlSerdeOptions {
+    let tight = XmlSerializerOptions {
         max_text_bytes: 100,
-        ..XmlSerdeOptions::default()
+        ..XmlSerializerOptions::default()
     };
     assert_eq!(
         from_xml_str::<TextBox>(&wire, &tight).unwrap_err().kind,
-        XmlSerdeErrorKind::LimitExceeded
+        XmlSerializerErrorKind::LimitExceeded
     );
 
     // Tier-2 borrowed session handles `xml:space="preserve"` with attributes and escaped scalars.

@@ -1,4 +1,4 @@
-use corexml_serde::{XmlDeserialize, XmlSerialize};
+use corexml_serialization::{XmlDeserialize, XmlSerialize};
 
 #[derive(XmlSerialize, XmlDeserialize)]
 struct DuplicateWireName {

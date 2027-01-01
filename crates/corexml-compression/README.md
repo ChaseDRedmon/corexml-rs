@@ -45,7 +45,7 @@ corexml-compression = "0.1"
 
 ## Workspace Dependencies
 
-[`corexml-core`](https://docs.rs/corexml-core), [`corexml-serde`](https://docs.rs/corexml-serde)
+[`corexml-core`](https://docs.rs/corexml-core), [`corexml-serialization`](https://docs.rs/corexml-serialization)
 
 ## Security & Memory-Safety Posture
 

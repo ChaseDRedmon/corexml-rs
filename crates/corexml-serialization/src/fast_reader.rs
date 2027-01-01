@@ -16,8 +16,8 @@ use corexml_core::{
 };
 use zeroize::Zeroizing;
 
-use crate::error::{XmlSerdeError, XmlSerdeErrorKind};
-use crate::options::XmlSerdeOptions;
+use crate::error::{XmlSerializerError, XmlSerializerErrorKind};
+use crate::options::XmlSerializerOptions;
 use crate::session::XSI_NS_URI;
 
 const XML_NS_URI: &str = "http://www.w3.org/XML/1998/namespace";
@@ -104,7 +104,7 @@ pub enum FastChildOutcome<'a> {
 pub struct FastXmlReader<'a> {
     input: &'a str,
     pos: usize,
-    options: &'a XmlSerdeOptions,
+    options: &'a XmlSerializerOptions,
     depth: usize,
     elements_seen: usize,
     attrs: Vec<FastAttr<'a>>,
@@ -114,17 +114,20 @@ pub struct FastXmlReader<'a> {
 impl<'a> FastXmlReader<'a> {
     /// Opens a Tier-1 fast reader over raw UTF-8 XML bytes.
     #[inline]
-    pub fn new(utf8_xml: &'a [u8], options: &'a XmlSerdeOptions) -> Result<Self, XmlSerdeError> {
+    pub fn new(
+        utf8_xml: &'a [u8],
+        options: &'a XmlSerializerOptions,
+    ) -> Result<Self, XmlSerializerError> {
         if utf8_xml.len() > options.max_document_bytes {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::LimitExceeded,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::LimitExceeded,
                 "XML input exceeds max_document_bytes.",
             ));
         }
         let detected = detect_encoding(utf8_xml);
         if detected.is_utf16() || detected.is_utf32() {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::XmlProcessing,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::XmlProcessing,
                 "UTF-16/UTF-32 byte order mark is not supported by Utf8XmlReader.",
             ));
         }
@@ -132,14 +135,14 @@ impl<'a> FastXmlReader<'a> {
             .strip_prefix(&[0xEF, 0xBB, 0xBF])
             .unwrap_or(utf8_xml);
         if stripped.starts_with(&[0xEF, 0xBB, 0xBF]) {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::XmlProcessing,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::XmlProcessing,
                 "Duplicate UTF-8 byte order mark.",
             ));
         }
         let input = std::str::from_utf8(stripped).map_err(|_| {
-            XmlSerdeError::new(
-                XmlSerdeErrorKind::XmlProcessing,
+            XmlSerializerError::new(
+                XmlSerializerErrorKind::XmlProcessing,
                 "Invalid UTF-8 byte sequence.",
             )
         })?;
@@ -154,10 +157,10 @@ impl<'a> FastXmlReader<'a> {
         })
     }
 
-    /// Returns the active [`XmlSerdeOptions`].
+    /// Returns the active [`XmlSerializerOptions`].
     #[must_use]
     #[inline]
-    pub const fn options(&self) -> &'a XmlSerdeOptions {
+    pub const fn options(&self) -> &'a XmlSerializerOptions {
         self.options
     }
 
@@ -176,7 +179,7 @@ impl<'a> FastXmlReader<'a> {
     /// Returns the normalized attribute value string for `attr`, borrowing zero-copy when
     /// `!attr.is_escaped` or unescaping into internal scratch memory otherwise.
     #[inline]
-    pub fn attr_value<'b>(&'b mut self, attr: FastAttr<'a>) -> Result<&'b str, XmlSerdeError> {
+    pub fn attr_value<'b>(&'b mut self, attr: FastAttr<'a>) -> Result<&'b str, XmlSerializerError> {
         if !attr.is_escaped {
             return Ok(attr.raw_value);
         }
@@ -191,11 +194,11 @@ impl<'a> FastXmlReader<'a> {
         &'b mut self,
         raw: &'a str,
         is_escaped: bool,
-    ) -> Result<&'b str, XmlSerdeError> {
+    ) -> Result<&'b str, XmlSerializerError> {
         if !is_escaped {
             if raw.len() > self.options.max_text_bytes {
-                return Err(XmlSerdeError::new(
-                    XmlSerdeErrorKind::LimitExceeded,
+                return Err(XmlSerializerError::new(
+                    XmlSerializerErrorKind::LimitExceeded,
                     "Element text exceeds max_text_bytes.",
                 ));
             }
@@ -204,8 +207,8 @@ impl<'a> FastXmlReader<'a> {
         self.scratch.scrub_clear();
         unescape_text_into(raw, XmlVersion::Xml10, &mut self.scratch)?;
         if self.scratch.len() > self.options.max_text_bytes {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::LimitExceeded,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::LimitExceeded,
                 "Element text exceeds max_text_bytes.",
             ));
         }
@@ -215,7 +218,7 @@ impl<'a> FastXmlReader<'a> {
     /// Parses optional leading XML 1.0 declaration and whitespace up to the root `<` tag.
     ///
     /// Returns `Ok(false)` to decline cleanly to Tier 2 (e.g. comment or permitted PI in prolog).
-    pub fn skip_prolog_to_root(&mut self) -> Result<bool, XmlSerdeError> {
+    pub fn skip_prolog_to_root(&mut self) -> Result<bool, XmlSerializerError> {
         let bytes = self.input.as_bytes();
         if bytes.starts_with(b"<?xml")
             && bytes
@@ -228,14 +231,14 @@ impl<'a> FastXmlReader<'a> {
         self.skip_ws();
         let rem = self.remaining_bytes();
         if rem.is_empty() {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::MissingRequiredMember,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::MissingRequiredMember,
                 "Unexpected end of XML input before root element.",
             ));
         }
         if rem.starts_with(b"<!DOCTYPE") {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::DtdProhibited,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::DtdProhibited,
                 "DTD processing is prohibited.",
             ));
         }
@@ -244,16 +247,16 @@ impl<'a> FastXmlReader<'a> {
         }
         if rem.starts_with(b"<?") {
             if self.options.reject_processing_instructions {
-                return Err(XmlSerdeError::new(
-                    XmlSerdeErrorKind::ProcessingInstructionProhibited,
+                return Err(XmlSerializerError::new(
+                    XmlSerializerErrorKind::ProcessingInstructionProhibited,
                     "XML processing instructions are prohibited.",
                 ));
             }
             return Ok(false);
         }
         if rem.first() != Some(&b'<') {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::XmlProcessing,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::XmlProcessing,
                 "Malformed XML before root element.",
             ));
         }
@@ -262,7 +265,7 @@ impl<'a> FastXmlReader<'a> {
 
     /// Verifies that only XML 1.0 whitespace follows the closing root tag.
     #[inline]
-    pub fn verify_epilog(&mut self) -> Result<bool, XmlSerdeError> {
+    pub fn verify_epilog(&mut self) -> Result<bool, XmlSerializerError> {
         self.skip_ws();
         let rem = self.remaining_bytes();
         if rem.is_empty() {
@@ -273,15 +276,15 @@ impl<'a> FastXmlReader<'a> {
         }
         if rem.starts_with(b"<?") {
             if self.options.reject_processing_instructions {
-                return Err(XmlSerdeError::new(
-                    XmlSerdeErrorKind::ProcessingInstructionProhibited,
+                return Err(XmlSerializerError::new(
+                    XmlSerializerErrorKind::ProcessingInstructionProhibited,
                     "XML processing instructions are prohibited.",
                 ));
             }
             return Ok(false);
         }
-        Err(XmlSerdeError::new(
-            XmlSerdeErrorKind::XmlProcessing,
+        Err(XmlSerializerError::new(
+            XmlSerializerErrorKind::XmlProcessing,
             "Unexpected trailing data after root XML element.",
         ))
     }
@@ -292,11 +295,11 @@ impl<'a> FastXmlReader<'a> {
         &mut self,
         parent_default_ns: Option<&'a str>,
         parent_xsi_bound: bool,
-    ) -> Result<FastStartOutcome<'a>, XmlSerdeError> {
+    ) -> Result<FastStartOutcome<'a>, XmlSerializerError> {
         let bytes = self.input.as_bytes();
         if bytes.get(self.pos) != Some(&b'<') {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::XmlProcessing,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::XmlProcessing,
                 "Expected '<' starting XML element.",
             ));
         }
@@ -307,8 +310,8 @@ impl<'a> FastXmlReader<'a> {
             return Ok(FastStartOutcome::Decline);
         }
         if name_len > 4096 {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::XmlProcessing,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::XmlProcessing,
                 "XML element name exceeds maximum length.",
             ));
         }
@@ -316,7 +319,10 @@ impl<'a> FastXmlReader<'a> {
             .input
             .get(name_start..name_start.saturating_add(name_len))
             .ok_or_else(|| {
-                XmlSerdeError::new(XmlSerdeErrorKind::XmlProcessing, "Truncated start tag.")
+                XmlSerializerError::new(
+                    XmlSerializerErrorKind::XmlProcessing,
+                    "Truncated start tag.",
+                )
             })?;
 
         let after_name = name_start.saturating_add(name_len);
@@ -364,7 +370,7 @@ impl<'a> FastXmlReader<'a> {
         after_name: usize,
         parent_default_ns: Option<&'a str>,
         parent_xsi_bound: bool,
-    ) -> Result<FastStartOutcome<'a>, XmlSerdeError> {
+    ) -> Result<FastStartOutcome<'a>, XmlSerializerError> {
         let bytes = self.input.as_bytes();
         self.pos = after_name;
         if !self.attrs.is_empty() {
@@ -383,8 +389,8 @@ impl<'a> FastXmlReader<'a> {
             let ws = scan_xml10_whitespace(self.remaining_bytes());
             self.pos = self.pos.saturating_add(ws);
             let Some(&b0) = bytes.get(self.pos) else {
-                return Err(XmlSerdeError::new(
-                    XmlSerdeErrorKind::XmlProcessing,
+                return Err(XmlSerializerError::new(
+                    XmlSerializerErrorKind::XmlProcessing,
                     "Unterminated XML start tag.",
                 ));
             };
@@ -393,8 +399,8 @@ impl<'a> FastXmlReader<'a> {
                 false
             } else if b0 == b'/' {
                 if bytes.get(self.pos.saturating_add(1)) != Some(&b'>') {
-                    return Err(XmlSerdeError::new(
-                        XmlSerdeErrorKind::XmlProcessing,
+                    return Err(XmlSerializerError::new(
+                        XmlSerializerErrorKind::XmlProcessing,
                         "Expected '>' after '/' in start tag.",
                     ));
                 }
@@ -414,16 +420,16 @@ impl<'a> FastXmlReader<'a> {
                     .input
                     .get(a_start..a_start.saturating_add(alen))
                     .ok_or_else(|| {
-                        XmlSerdeError::new(
-                            XmlSerdeErrorKind::XmlProcessing,
+                        XmlSerializerError::new(
+                            XmlSerializerErrorKind::XmlProcessing,
                             "Truncated attribute name.",
                         )
                     })?;
                 self.pos = a_start.saturating_add(alen);
                 self.skip_ws();
                 if bytes.get(self.pos) != Some(&b'=') {
-                    return Err(XmlSerdeError::new(
-                        XmlSerdeErrorKind::XmlProcessing,
+                    return Err(XmlSerializerError::new(
+                        XmlSerializerErrorKind::XmlProcessing,
                         "Expected '=' after XML attribute name.",
                     ));
                 }
@@ -440,8 +446,8 @@ impl<'a> FastXmlReader<'a> {
                             return Ok(FastStartOutcome::Decline);
                         }
                         if raw_val == XML_NS_URI || raw_val == XMLNS_NS_URI {
-                            return Err(XmlSerdeError::new(
-                                XmlSerdeErrorKind::XmlProcessing,
+                            return Err(XmlSerializerError::new(
+                                XmlSerializerErrorKind::XmlProcessing,
                                 "Reserved namespace URI cannot be bound to default namespace.",
                             ));
                         }
@@ -451,8 +457,8 @@ impl<'a> FastXmlReader<'a> {
                         continue;
                     }
                     if self.attrs.len() >= self.options.max_attributes_per_element {
-                        return Err(XmlSerdeError::new(
-                            XmlSerdeErrorKind::XmlProcessing,
+                        return Err(XmlSerializerError::new(
+                            XmlSerializerErrorKind::XmlProcessing,
                             "XML attribute count exceeds max_attributes_per_element.",
                         ));
                     }
@@ -461,8 +467,8 @@ impl<'a> FastXmlReader<'a> {
                     }
                     for existing in &self.attrs {
                         if !existing.is_xsi && existing.local_name == a_qname {
-                            return Err(XmlSerdeError::new(
-                                XmlSerdeErrorKind::XmlProcessing,
+                            return Err(XmlSerializerError::new(
+                                XmlSerializerErrorKind::XmlProcessing,
                                 "Duplicate XML attribute.",
                             ));
                         }
@@ -488,8 +494,8 @@ impl<'a> FastXmlReader<'a> {
                 }
                 if a_qname == "xsi:nil" {
                     if raw_nil.is_some() {
-                        return Err(XmlSerdeError::new(
-                            XmlSerdeErrorKind::XmlProcessing,
+                        return Err(XmlSerializerError::new(
+                            XmlSerializerErrorKind::XmlProcessing,
                             "Duplicate xsi:nil attribute.",
                         ));
                     }
@@ -508,8 +514,8 @@ impl<'a> FastXmlReader<'a> {
                     return Ok(FastStartOutcome::Decline);
                 }
                 is_nil = parse_xsi_nil(nil_raw).map_err(|_| {
-                    XmlSerdeError::new(
-                        XmlSerdeErrorKind::NilViolation,
+                    XmlSerializerError::new(
+                        XmlSerializerErrorKind::NilViolation,
                         "Invalid xsi:nil lexical value.",
                     )
                 })?;
@@ -527,13 +533,13 @@ impl<'a> FastXmlReader<'a> {
     }
 
     #[inline]
-    fn read_attr_value_raw(&mut self) -> Result<Option<(&'a str, bool)>, XmlSerdeError> {
+    fn read_attr_value_raw(&mut self) -> Result<Option<(&'a str, bool)>, XmlSerializerError> {
         let bytes = self.input.as_bytes();
         let quote = match bytes.get(self.pos).copied() {
             Some(q @ (b'"' | b'\'')) => q,
             _ => {
-                return Err(XmlSerdeError::new(
-                    XmlSerdeErrorKind::XmlProcessing,
+                return Err(XmlSerializerError::new(
+                    XmlSerializerErrorKind::XmlProcessing,
                     "Expected quote starting XML attribute value.",
                 ));
             }
@@ -555,14 +561,17 @@ impl<'a> FastXmlReader<'a> {
             };
             if b == quote {
                 let raw = self.input.get(start..self.pos).ok_or_else(|| {
-                    XmlSerdeError::new(XmlSerdeErrorKind::XmlProcessing, "Truncated attribute.")
+                    XmlSerializerError::new(
+                        XmlSerializerErrorKind::XmlProcessing,
+                        "Truncated attribute.",
+                    )
                 })?;
                 self.pos = self.pos.saturating_add(1);
                 return Ok(Some((raw, is_escaped)));
             }
             if b == b'<' {
-                return Err(XmlSerdeError::new(
-                    XmlSerdeErrorKind::XmlProcessing,
+                return Err(XmlSerializerError::new(
+                    XmlSerializerErrorKind::XmlProcessing,
                     "Illegal '<' in XML attribute value.",
                 ));
             }
@@ -584,21 +593,21 @@ impl<'a> FastXmlReader<'a> {
             }
             if b == 0xEF {
                 if !is_valid_ef_sequence(bytes, self.pos) {
-                    return Err(XmlSerdeError::new(
-                        XmlSerdeErrorKind::XmlProcessing,
+                    return Err(XmlSerializerError::new(
+                        XmlSerializerErrorKind::XmlProcessing,
                         "Illegal XML 1.0 character in attribute.",
                     ));
                 }
                 self.pos = self.pos.saturating_add(3);
                 continue;
             }
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::XmlProcessing,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::XmlProcessing,
                 "Illegal XML 1.0 character in attribute.",
             ));
         }
-        Err(XmlSerdeError::new(
-            XmlSerdeErrorKind::XmlProcessing,
+        Err(XmlSerializerError::new(
+            XmlSerializerErrorKind::XmlProcessing,
             "Unterminated XML attribute value.",
         ))
     }
@@ -611,7 +620,7 @@ impl<'a> FastXmlReader<'a> {
         parent_tag: &str,
         parent_default_ns: Option<&'a str>,
         parent_xsi_bound: bool,
-    ) -> Result<FastChildOutcome<'a>, XmlSerdeError> {
+    ) -> Result<FastChildOutcome<'a>, XmlSerializerError> {
         let bytes = self.input.as_bytes();
         loop {
             let ws = scan_xml10_whitespace(self.remaining_bytes());
@@ -619,8 +628,8 @@ impl<'a> FastXmlReader<'a> {
                 self.pos = self.pos.saturating_add(ws);
             }
             let Some(&b0) = bytes.get(self.pos) else {
-                return Err(XmlSerdeError::new(
-                    XmlSerdeErrorKind::XmlProcessing,
+                return Err(XmlSerializerError::new(
+                    XmlSerializerErrorKind::XmlProcessing,
                     "Unexpected EOF inside XML element.",
                 ));
             };
@@ -630,15 +639,15 @@ impl<'a> FastXmlReader<'a> {
                     if self.consume_end_tag(parent_tag)? {
                         return Ok(FastChildOutcome::EndElement);
                     }
-                    return Err(XmlSerdeError::new(
-                        XmlSerdeErrorKind::XmlProcessing,
+                    return Err(XmlSerializerError::new(
+                        XmlSerializerErrorKind::XmlProcessing,
                         "Mismatched closing XML tag.",
                     ));
                 }
                 if b1 == Some(b'!') {
                     if self.remaining_bytes().starts_with(b"<!DOCTYPE") {
-                        return Err(XmlSerdeError::new(
-                            XmlSerdeErrorKind::DtdProhibited,
+                        return Err(XmlSerializerError::new(
+                            XmlSerializerErrorKind::DtdProhibited,
                             "DTD processing is prohibited.",
                         ));
                     }
@@ -646,8 +655,8 @@ impl<'a> FastXmlReader<'a> {
                 }
                 if b1 == Some(b'?') {
                     if self.options.reject_processing_instructions {
-                        return Err(XmlSerdeError::new(
-                            XmlSerdeErrorKind::ProcessingInstructionProhibited,
+                        return Err(XmlSerializerError::new(
+                            XmlSerializerErrorKind::ProcessingInstructionProhibited,
                             "XML processing instructions are prohibited.",
                         ));
                     }
@@ -677,7 +686,7 @@ impl<'a> FastXmlReader<'a> {
         &'b mut self,
         close_tag: &str,
         is_empty: bool,
-    ) -> Result<Option<&'b str>, XmlSerdeError> {
+    ) -> Result<Option<&'b str>, XmlSerializerError> {
         if is_empty {
             self.depth = self.depth.saturating_sub(1);
             return Ok(Some(""));
@@ -694,19 +703,22 @@ impl<'a> FastXmlReader<'a> {
                 return Ok(None);
             }
             if plain > max_bytes {
-                return Err(XmlSerdeError::new(
-                    XmlSerdeErrorKind::LimitExceeded,
+                return Err(XmlSerializerError::new(
+                    XmlSerializerErrorKind::LimitExceeded,
                     "Element text exceeds max_text_bytes.",
                 ));
             }
             let raw = self.input.get(start..stop_pos).ok_or_else(|| {
-                XmlSerdeError::new(XmlSerdeErrorKind::XmlProcessing, "Truncated XML text.")
+                XmlSerializerError::new(
+                    XmlSerializerErrorKind::XmlProcessing,
+                    "Truncated XML text.",
+                )
             })?;
             return Ok(Some(raw));
         }
         if plain > max_bytes {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::LimitExceeded,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::LimitExceeded,
                 "Element text exceeds max_text_bytes.",
             ));
         }
@@ -735,7 +747,7 @@ impl<'a> FastXmlReader<'a> {
         &mut self,
         close_tag: &str,
         is_empty: bool,
-    ) -> Result<Option<String>, XmlSerdeError> {
+    ) -> Result<Option<String>, XmlSerializerError> {
         if is_empty {
             self.depth = self.depth.saturating_sub(1);
             return Ok(Some(String::new()));
@@ -752,19 +764,22 @@ impl<'a> FastXmlReader<'a> {
                 return Ok(None);
             }
             if plain > max_bytes {
-                return Err(XmlSerdeError::new(
-                    XmlSerdeErrorKind::LimitExceeded,
+                return Err(XmlSerializerError::new(
+                    XmlSerializerErrorKind::LimitExceeded,
                     "Element text exceeds max_text_bytes.",
                 ));
             }
             let raw = self.input.get(start..stop_pos).ok_or_else(|| {
-                XmlSerdeError::new(XmlSerdeErrorKind::XmlProcessing, "Truncated XML text.")
+                XmlSerializerError::new(
+                    XmlSerializerErrorKind::XmlProcessing,
+                    "Truncated XML text.",
+                )
             })?;
             return Ok(Some(raw.to_owned()));
         }
         if plain > max_bytes {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::LimitExceeded,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::LimitExceeded,
                 "Element text exceeds max_text_bytes.",
             ));
         }
@@ -790,7 +805,7 @@ impl<'a> FastXmlReader<'a> {
         &mut self,
         close_tag: &str,
         is_empty: bool,
-    ) -> Result<Option<ScrubbedString>, XmlSerdeError> {
+    ) -> Result<Option<ScrubbedString>, XmlSerializerError> {
         if is_empty {
             self.depth = self.depth.saturating_sub(1);
             return Ok(Some(ScrubbedString::new()));
@@ -807,21 +822,24 @@ impl<'a> FastXmlReader<'a> {
                 return Ok(None);
             }
             if plain > max_bytes {
-                return Err(XmlSerdeError::new(
-                    XmlSerdeErrorKind::LimitExceeded,
+                return Err(XmlSerializerError::new(
+                    XmlSerializerErrorKind::LimitExceeded,
                     "Element text exceeds max_text_bytes.",
                 ));
             }
             let raw = self.input.get(start..stop_pos).ok_or_else(|| {
-                XmlSerdeError::new(XmlSerdeErrorKind::XmlProcessing, "Truncated XML text.")
+                XmlSerializerError::new(
+                    XmlSerializerErrorKind::XmlProcessing,
+                    "Truncated XML text.",
+                )
             })?;
             let mut out = ScrubbedString::with_capacity(raw.len());
             out.push_str(raw);
             return Ok(Some(out));
         }
         if plain > max_bytes {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::LimitExceeded,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::LimitExceeded,
                 "Element text exceeds max_text_bytes.",
             ));
         }
@@ -846,7 +864,7 @@ impl<'a> FastXmlReader<'a> {
         &mut self,
         out: &mut impl FastTextSink,
         max_bytes: usize,
-    ) -> Result<bool, XmlSerdeError> {
+    ) -> Result<bool, XmlSerializerError> {
         let mut stage = Zeroizing::new([0u8; 64]);
         match self.decode_escaped_text_stage::<64, true>(out, max_bytes, &mut stage)? {
             DecodeStageOutcome::Done => Ok(true),
@@ -860,7 +878,7 @@ impl<'a> FastXmlReader<'a> {
         &mut self,
         out: &mut impl FastTextSink,
         max_bytes: usize,
-    ) -> Result<bool, XmlSerdeError> {
+    ) -> Result<bool, XmlSerializerError> {
         out.reserve(1024.min(max_bytes.saturating_sub(out.byte_len())));
         let mut stage = Zeroizing::new([0u8; 512]);
         match self.decode_escaped_text_stage::<512, false>(out, max_bytes, &mut stage)? {
@@ -874,7 +892,7 @@ impl<'a> FastXmlReader<'a> {
         out: &mut impl FastTextSink,
         max_bytes: usize,
         stage: &mut [u8; N],
-    ) -> Result<DecodeStageOutcome, XmlSerdeError> {
+    ) -> Result<DecodeStageOutcome, XmlSerializerError> {
         let bytes = self.input.as_bytes();
         let flush_at = N.saturating_sub(8);
         let mut w = 0usize;
@@ -956,8 +974,8 @@ impl<'a> FastXmlReader<'a> {
                 }
                 if count >= 2 && bytes.get(pos) == Some(&b'>') {
                     self.pos = pos;
-                    return Err(XmlSerdeError::new(
-                        XmlSerdeErrorKind::XmlProcessing,
+                    return Err(XmlSerializerError::new(
+                        XmlSerializerErrorKind::XmlProcessing,
                         "Literal ']]>' is prohibited in XML character data.",
                     ));
                 }
@@ -965,16 +983,16 @@ impl<'a> FastXmlReader<'a> {
             }
             if b < 0x20 {
                 self.pos = pos;
-                return Err(XmlSerdeError::new(
-                    XmlSerdeErrorKind::XmlProcessing,
+                return Err(XmlSerializerError::new(
+                    XmlSerializerErrorKind::XmlProcessing,
                     "Illegal XML 1.0 character in element text.",
                 ));
             }
             if b == 0xEF {
                 if !is_valid_ef_sequence(bytes, pos) {
                     self.pos = pos;
-                    return Err(XmlSerdeError::new(
-                        XmlSerdeErrorKind::XmlProcessing,
+                    return Err(XmlSerializerError::new(
+                        XmlSerializerErrorKind::XmlProcessing,
                         "Illegal XML 1.0 character in element text.",
                     ));
                 }
@@ -999,8 +1017,8 @@ impl<'a> FastXmlReader<'a> {
             let end_in = pos.saturating_add(clen);
             let Some(seq) = bytes.get(pos..end_in) else {
                 self.pos = pos;
-                return Err(XmlSerdeError::new(
-                    XmlSerdeErrorKind::XmlProcessing,
+                return Err(XmlSerializerError::new(
+                    XmlSerializerErrorKind::XmlProcessing,
                     "Truncated UTF-8 sequence in element text.",
                 ));
             };
@@ -1021,7 +1039,7 @@ impl<'a> FastXmlReader<'a> {
         &mut self,
         close_tag: &str,
         is_empty: bool,
-    ) -> Result<bool, XmlSerdeError> {
+    ) -> Result<bool, XmlSerializerError> {
         if is_empty {
             self.depth = self.depth.saturating_sub(1);
             return Ok(true);
@@ -1030,8 +1048,8 @@ impl<'a> FastXmlReader<'a> {
         let rem = self.remaining_bytes();
         if rem.starts_with(b"</") {
             if !self.consume_end_tag(close_tag)? {
-                return Err(XmlSerdeError::new(
-                    XmlSerdeErrorKind::XmlProcessing,
+                return Err(XmlSerializerError::new(
+                    XmlSerializerErrorKind::XmlProcessing,
                     "Mismatched closing tag on nilled element.",
                 ));
             }
@@ -1040,8 +1058,8 @@ impl<'a> FastXmlReader<'a> {
         if rem.starts_with(b"<!--") || rem.starts_with(b"<?") || rem.starts_with(b"<![CDATA[") {
             return Ok(false);
         }
-        Err(XmlSerdeError::new(
-            XmlSerdeErrorKind::NilViolation,
+        Err(XmlSerializerError::new(
+            XmlSerializerErrorKind::NilViolation,
             "Nilled element (xsi:nil='true') must not contain child elements or non-whitespace text.",
         ))
     }
@@ -1053,7 +1071,7 @@ impl<'a> FastXmlReader<'a> {
         is_empty: bool,
         default_ns: Option<&'a str>,
         xsi_bound: bool,
-    ) -> Result<bool, XmlSerdeError> {
+    ) -> Result<bool, XmlSerializerError> {
         if is_empty {
             self.depth = self.depth.saturating_sub(1);
             return Ok(true);
@@ -1091,12 +1109,12 @@ impl<'a> FastXmlReader<'a> {
     }
 
     #[inline]
-    fn after_scalar_text_close(&mut self, close_tag: &str) -> Result<bool, XmlSerdeError> {
+    fn after_scalar_text_close(&mut self, close_tag: &str) -> Result<bool, XmlSerializerError> {
         let rem = self.remaining_bytes();
         if rem.starts_with(b"</") {
             if !self.consume_end_tag(close_tag)? {
-                return Err(XmlSerdeError::new(
-                    XmlSerdeErrorKind::XmlProcessing,
+                return Err(XmlSerializerError::new(
+                    XmlSerializerErrorKind::XmlProcessing,
                     "Mismatched closing XML tag on scalar element.",
                 ));
             }
@@ -1106,19 +1124,19 @@ impl<'a> FastXmlReader<'a> {
             return Ok(false);
         }
         if rem.first() == Some(&b'<') {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::InvalidScalar,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::InvalidScalar,
                 "Unexpected child element inside scalar XML element.",
             ));
         }
-        Err(XmlSerdeError::new(
-            XmlSerdeErrorKind::XmlProcessing,
+        Err(XmlSerializerError::new(
+            XmlSerializerErrorKind::XmlProcessing,
             "Unexpected EOF while reading scalar XML element.",
         ))
     }
 
     #[inline]
-    fn consume_end_tag(&mut self, expected: &str) -> Result<bool, XmlSerdeError> {
+    fn consume_end_tag(&mut self, expected: &str) -> Result<bool, XmlSerializerError> {
         let start = self.pos.saturating_add(2); // skip "</"
         let bytes = self.input.as_bytes();
         let after_name = start.saturating_add(expected.len());
@@ -1145,7 +1163,7 @@ impl<'a> FastXmlReader<'a> {
     }
 
     #[inline]
-    fn scan_text_run(&mut self) -> Result<Option<(&'a str, bool)>, XmlSerdeError> {
+    fn scan_text_run(&mut self) -> Result<Option<(&'a str, bool)>, XmlSerializerError> {
         let bytes = self.input.as_bytes();
         let start = self.pos;
         let mut is_escaped = false;
@@ -1187,8 +1205,8 @@ impl<'a> FastXmlReader<'a> {
                     self.pos = self.pos.saturating_add(1);
                 }
                 if count >= 2 && bytes.get(self.pos) == Some(&b'>') {
-                    return Err(XmlSerdeError::new(
-                        XmlSerdeErrorKind::XmlProcessing,
+                    return Err(XmlSerializerError::new(
+                        XmlSerializerErrorKind::XmlProcessing,
                         "Literal ']]>' is prohibited in XML character data.",
                     ));
                 }
@@ -1196,39 +1214,39 @@ impl<'a> FastXmlReader<'a> {
             }
             if b == 0xEF {
                 if !is_valid_ef_sequence(bytes, self.pos) {
-                    return Err(XmlSerdeError::new(
-                        XmlSerdeErrorKind::XmlProcessing,
+                    return Err(XmlSerializerError::new(
+                        XmlSerializerErrorKind::XmlProcessing,
                         "Illegal XML 1.0 character in element text.",
                     ));
                 }
                 self.pos = self.pos.saturating_add(3);
                 continue;
             }
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::XmlProcessing,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::XmlProcessing,
                 "Illegal XML 1.0 character in element text.",
             ));
         }
 
         let raw = self.input.get(start..self.pos).ok_or_else(|| {
-            XmlSerdeError::new(XmlSerdeErrorKind::XmlProcessing, "Truncated XML text.")
+            XmlSerializerError::new(XmlSerializerErrorKind::XmlProcessing, "Truncated XML text.")
         })?;
         Ok(Some((raw, is_escaped)))
     }
 
     #[inline]
-    fn charge_element_and_depth(&mut self) -> Result<(), XmlSerdeError> {
+    fn charge_element_and_depth(&mut self) -> Result<(), XmlSerializerError> {
         let next_elems = self.elements_seen.saturating_add(1);
         if next_elems > self.options.max_elements {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::LimitExceeded,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::LimitExceeded,
                 "XML element count exceeds max_elements.",
             ));
         }
         let next_depth = self.depth.saturating_add(1);
         if next_depth > self.options.max_depth {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::LimitExceeded,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::LimitExceeded,
                 "XML nesting depth exceeds max_depth.",
             ));
         }
@@ -1237,7 +1255,7 @@ impl<'a> FastXmlReader<'a> {
         Ok(())
     }
 
-    fn parse_xml_decl(&mut self) -> Result<bool, XmlSerdeError> {
+    fn parse_xml_decl(&mut self) -> Result<bool, XmlSerializerError> {
         self.pos = self.pos.saturating_add(5); // "<?xml"
         if scan_xml10_whitespace(self.remaining_bytes()) == 0 {
             return Ok(false);
@@ -1247,8 +1265,8 @@ impl<'a> FastXmlReader<'a> {
             return Ok(false);
         };
         if name != "version" {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::XmlProcessing,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::XmlProcessing,
                 "XML declaration must begin with version.",
             ));
         }
@@ -1257,8 +1275,8 @@ impl<'a> FastXmlReader<'a> {
             .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
             && version != "1.1";
         if !valid_ver {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::XmlProcessing,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::XmlProcessing,
                 "Unsupported XML version in declaration.",
             ));
         }
@@ -1271,8 +1289,8 @@ impl<'a> FastXmlReader<'a> {
             return Ok(true);
         }
         if ws == 0 {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::XmlProcessing,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::XmlProcessing,
                 "Missing whitespace in XML declaration.",
             ));
         }
@@ -1282,16 +1300,16 @@ impl<'a> FastXmlReader<'a> {
         match next_name {
             "encoding" => {
                 if !is_valid_xml_enc_name(next_val) {
-                    return Err(XmlSerdeError::new(
-                        XmlSerdeErrorKind::XmlProcessing,
+                    return Err(XmlSerializerError::new(
+                        XmlSerializerErrorKind::XmlProcessing,
                         "Invalid XML declaration encoding name.",
                     ));
                 }
                 let ok_enc = next_val.eq_ignore_ascii_case("utf-8")
                     || (next_val.eq_ignore_ascii_case("us-ascii") && self.input.is_ascii());
                 if !ok_enc {
-                    return Err(XmlSerdeError::new(
-                        XmlSerdeErrorKind::XmlProcessing,
+                    return Err(XmlSerializerError::new(
+                        XmlSerializerErrorKind::XmlProcessing,
                         "Encoding declaration does not match UTF-8 input.",
                     ));
                 }
@@ -1299,16 +1317,16 @@ impl<'a> FastXmlReader<'a> {
             }
             "standalone" => {
                 if !matches!(next_val, "yes" | "no") {
-                    return Err(XmlSerdeError::new(
-                        XmlSerdeErrorKind::XmlProcessing,
+                    return Err(XmlSerializerError::new(
+                        XmlSerializerErrorKind::XmlProcessing,
                         "Invalid standalone value in XML declaration.",
                     ));
                 }
                 saw_standalone = true;
             }
             _ => {
-                return Err(XmlSerdeError::new(
-                    XmlSerdeErrorKind::XmlProcessing,
+                return Err(XmlSerializerError::new(
+                    XmlSerializerErrorKind::XmlProcessing,
                     "Unexpected pseudo-attribute in XML declaration.",
                 ));
             }
@@ -1320,8 +1338,8 @@ impl<'a> FastXmlReader<'a> {
             return Ok(true);
         }
         if !saw_encoding || saw_standalone || ws == 0 {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::XmlProcessing,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::XmlProcessing,
                 "Malformed XML declaration.",
             ));
         }
@@ -1329,15 +1347,15 @@ impl<'a> FastXmlReader<'a> {
             return Ok(false);
         };
         if last_name != "standalone" || !matches!(last_val, "yes" | "no") {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::XmlProcessing,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::XmlProcessing,
                 "Malformed standalone declaration.",
             ));
         }
         self.skip_ws();
         if !self.remaining_bytes().starts_with(b"?>") {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::XmlProcessing,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::XmlProcessing,
                 "Unterminated XML declaration.",
             ));
         }
@@ -1345,7 +1363,7 @@ impl<'a> FastXmlReader<'a> {
         Ok(true)
     }
 
-    fn parse_pseudo_attr(&mut self) -> Result<Option<(&'a str, &'a str)>, XmlSerdeError> {
+    fn parse_pseudo_attr(&mut self) -> Result<Option<(&'a str, &'a str)>, XmlSerializerError> {
         let name_start = self.pos;
         while self
             .remaining_bytes()
@@ -1377,15 +1395,15 @@ impl<'a> FastXmlReader<'a> {
                 return Ok(Some((name, val)));
             }
             if !is_valid_xml_10_char(ch) || matches!(ch, '\r' | '\n') {
-                return Err(XmlSerdeError::new(
-                    XmlSerdeErrorKind::XmlProcessing,
+                return Err(XmlSerializerError::new(
+                    XmlSerializerErrorKind::XmlProcessing,
                     "Illegal character in XML declaration.",
                 ));
             }
             self.pos = self.pos.saturating_add(ch.len_utf8());
         }
-        Err(XmlSerdeError::new(
-            XmlSerdeErrorKind::XmlProcessing,
+        Err(XmlSerializerError::new(
+            XmlSerializerErrorKind::XmlProcessing,
             "Unterminated XML declaration value.",
         ))
     }
@@ -1476,14 +1494,14 @@ fn flush_fast_stage<const N: usize>(
     w: &mut usize,
     out: &mut impl FastTextSink,
     max_bytes: usize,
-) -> Result<(), XmlSerdeError> {
+) -> Result<(), XmlSerializerError> {
     if *w == 0 {
         return Ok(());
     }
     let next = out.byte_len().saturating_add(*w);
     if next > max_bytes {
-        return Err(XmlSerdeError::new(
-            XmlSerdeErrorKind::LimitExceeded,
+        return Err(XmlSerializerError::new(
+            XmlSerializerErrorKind::LimitExceeded,
             "Element text exceeds max_text_bytes.",
         ));
     }

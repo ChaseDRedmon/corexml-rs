@@ -6,7 +6,9 @@ use corexml_core::{
     Utf8TokenReader, Utf8XmlReaderOptions, Utf8XmlWriter, Utf8XmlWriterOptions, XmlToken,
 };
 use corexml_dom::{XmlDocument, XmlDocumentNode, XmlDocumentOptions};
-use corexml_serde::{XmlDeserialize, XmlSerdeOptions, XmlSerialize, from_xml_bytes, to_xml_bytes};
+use corexml_serialization::{
+    XmlDeserialize, XmlSerialize, XmlSerializerOptions, from_xml_bytes, to_xml_bytes,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, XmlSerialize, XmlDeserialize)]
 #[xml(root = "Order", namespace = "urn:orders")]
@@ -26,7 +28,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         product: "Tea & Coffee".to_owned(),
         quantity: 3,
     };
-    let opts = XmlSerdeOptions::default();
+    let opts = XmlSerializerOptions::default();
     let wire = to_xml_bytes(&order, &opts)?;
     let decoded: Order = from_xml_bytes(wire.as_slice(), &opts)?;
     assert_eq!(decoded, order);

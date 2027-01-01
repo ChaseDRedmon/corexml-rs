@@ -3,9 +3,9 @@
 use corexml_core::{XmlProcessingError, XmlProcessingFailureKind};
 use thiserror::Error;
 
-/// Classification of `corexml-serde` failures.
+/// Classification of `corexml-serialization` failures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum XmlSerdeErrorKind {
+pub enum XmlSerializerErrorKind {
     /// Underlying `corexml-core` reader or writer failure.
     XmlProcessing,
     /// Document Type Definition (DTD) was rejected.
@@ -40,12 +40,12 @@ pub enum XmlSerdeErrorKind {
     Custom,
 }
 
-/// Privacy-safe error returned by `corexml-serde` operations.
+/// Privacy-safe error returned by `corexml-serialization` operations.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[error("[{kind:?}] {message}")]
-pub struct XmlSerdeError {
+pub struct XmlSerializerError {
     /// Failure classification.
-    pub kind: XmlSerdeErrorKind,
+    pub kind: XmlSerializerErrorKind,
     /// Static or bounded diagnostic message.
     pub message: String,
     /// 1-indexed line number when known (`0` otherwise).
@@ -54,12 +54,12 @@ pub struct XmlSerdeError {
     pub column: u32,
 }
 
-impl XmlSerdeError {
-    /// Creates a new [`XmlSerdeError`].
+impl XmlSerializerError {
+    /// Creates a new [`XmlSerializerError`].
     #[cold]
     #[optimize(size)]
     #[must_use]
-    pub fn new(kind: XmlSerdeErrorKind, message: impl Into<String>) -> Self {
+    pub fn new(kind: XmlSerializerErrorKind, message: impl Into<String>) -> Self {
         Self {
             kind,
             message: message.into(),
@@ -68,9 +68,14 @@ impl XmlSerdeError {
         }
     }
 
-    /// Creates a new [`XmlSerdeError`] with 1-indexed source coordinates.
+    /// Creates a new [`XmlSerializerError`] with 1-indexed source coordinates.
     #[must_use]
-    pub fn at(kind: XmlSerdeErrorKind, message: impl Into<String>, line: u32, column: u32) -> Self {
+    pub fn at(
+        kind: XmlSerializerErrorKind,
+        message: impl Into<String>,
+        line: u32,
+        column: u32,
+    ) -> Self {
         Self {
             kind,
             message: message.into(),
@@ -80,32 +85,34 @@ impl XmlSerdeError {
     }
 }
 
-impl From<XmlProcessingError> for XmlSerdeError {
+impl From<XmlProcessingError> for XmlSerializerError {
     fn from(err: XmlProcessingError) -> Self {
         let kind = match err.kind {
-            XmlProcessingFailureKind::DtdProhibited => XmlSerdeErrorKind::DtdProhibited,
+            XmlProcessingFailureKind::DtdProhibited => XmlSerializerErrorKind::DtdProhibited,
             XmlProcessingFailureKind::MaxDepthExceeded
             | XmlProcessingFailureKind::MaxAttributesExceeded
             | XmlProcessingFailureKind::MaxNameLengthExceeded
             | XmlProcessingFailureKind::MaxSizeExceeded
             | XmlProcessingFailureKind::MaxNamespaceDeclarationsExceeded => {
-                XmlSerdeErrorKind::LimitExceeded
+                XmlSerializerErrorKind::LimitExceeded
             }
-            XmlProcessingFailureKind::DuplicateAttribute => XmlSerdeErrorKind::DuplicateMember,
-            _ => XmlSerdeErrorKind::XmlProcessing,
+            XmlProcessingFailureKind::DuplicateAttribute => XmlSerializerErrorKind::DuplicateMember,
+            _ => XmlSerializerErrorKind::XmlProcessing,
         };
         Self::at(kind, err.message, err.line, err.column)
     }
 }
 
-impl serde::ser::Error for XmlSerdeError {
+#[cfg(feature = "serde")]
+impl serde::ser::Error for XmlSerializerError {
     fn custom<T: std::fmt::Display>(msg: T) -> Self {
-        Self::new(XmlSerdeErrorKind::Custom, msg.to_string())
+        Self::new(XmlSerializerErrorKind::Custom, msg.to_string())
     }
 }
 
-impl serde::de::Error for XmlSerdeError {
+#[cfg(feature = "serde")]
+impl serde::de::Error for XmlSerializerError {
     fn custom<T: std::fmt::Display>(msg: T) -> Self {
-        Self::new(XmlSerdeErrorKind::Custom, msg.to_string())
+        Self::new(XmlSerializerErrorKind::Custom, msg.to_string())
     }
 }

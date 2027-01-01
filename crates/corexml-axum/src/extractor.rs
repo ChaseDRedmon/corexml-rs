@@ -8,21 +8,22 @@ use corexml_http::{
     HttpXmlError, HttpXmlFailureKind, HttpXmlOptions, ScrubbedBody, collect_bounded_body,
     decode_http_xml_bytes, encode_http_xml_bytes, is_xml_media_type, parse_media_type,
 };
-use corexml_serde::{
-    XmlDeserialize, XmlSerialize, from_xml_bytes, serde_from_xml_bytes, serde_to_xml_bytes,
-    to_xml_bytes,
-};
+use corexml_serialization::{XmlDeserialize, XmlSerialize, from_xml_bytes, to_xml_bytes};
+#[cfg(feature = "serde")]
+use corexml_serialization::{serde_from_xml_bytes, serde_to_xml_bytes};
 use http::StatusCode;
 use http::header::{CONTENT_LENGTH, CONTENT_TYPE};
+#[cfg(feature = "serde")]
 use serde::Serialize;
+#[cfg(feature = "serde")]
 use serde::de::DeserializeOwned;
 
 use crate::problem::ProblemXml;
 
-/// Request-extension override for [`CoreXml`] and [`SerdeXml`] extraction quotas and options.
+/// Request-extension override for [`CoreXml`] and `SerdeXml` extraction quotas and options.
 #[derive(Debug, Clone, Default)]
 pub struct CoreXmlConfig {
-    /// HTTP XML decoding/encoding limits and serde options.
+    /// HTTP XML decoding/encoding limits and serializer options.
     pub options: HttpXmlOptions,
     /// When `false` (default), `ProblemXml` rejections emit constant privacy-safe detail strings
     /// mapped from [`HttpXmlFailureKind`]. When `true`, structured diagnostic codes are included
@@ -30,12 +31,13 @@ pub struct CoreXmlConfig {
     pub include_detailed_error_messages: bool,
 }
 
-/// Axum extractor & responder backed by `corexml-serde`'s zero-reflection [`XmlDeserialize`] /
+/// Axum extractor & responder backed by `corexml-serialization`'s zero-reflection [`XmlDeserialize`] /
 /// [`XmlSerialize`] traits.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CoreXml<T>(pub T);
 
-/// Axum extractor & responder backed by standard `serde` via `corexml-serde`.
+/// Axum extractor & responder backed by standard `serde` via `corexml-serialization` (`feature = "serde"`).
+#[cfg(feature = "serde")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SerdeXml<T>(pub T);
 
@@ -53,7 +55,7 @@ where
             read_validated_xml_bytes(&ct, req.into_body(), expected_len, &opts, include_detailed)
                 .await
                 .map_err(|b| *b)?;
-        let val = from_xml_bytes::<T>(utf8.as_slice(), &opts.serde_options)
+        let val = from_xml_bytes::<T>(utf8.as_slice(), &opts.serializer_options)
             .map_err(|err| map_http_err_to_problem(HttpXmlError::from(err), include_detailed))?;
         Ok(Self(val))
     }
@@ -62,7 +64,7 @@ where
 impl<T: XmlSerialize> IntoResponse for CoreXml<T> {
     fn into_response(self) -> Response {
         let opts = HttpXmlOptions::default();
-        match to_xml_bytes(&self.0, &opts.serde_options)
+        match to_xml_bytes(&self.0, &opts.serializer_options)
             .map_err(HttpXmlError::from)
             .and_then(|u| encode_http_xml_bytes(u.as_slice(), opts.output_charset))
         {
@@ -76,6 +78,7 @@ impl<T: XmlSerialize> IntoResponse for CoreXml<T> {
     }
 }
 
+#[cfg(feature = "serde")]
 impl<S, T> FromRequest<S> for SerdeXml<T>
 where
     S: Send + Sync,
@@ -90,16 +93,17 @@ where
             read_validated_xml_bytes(&ct, req.into_body(), expected_len, &opts, include_detailed)
                 .await
                 .map_err(|b| *b)?;
-        let val = serde_from_xml_bytes::<T>(utf8.as_slice(), &opts.serde_options)
+        let val = serde_from_xml_bytes::<T>(utf8.as_slice(), &opts.serializer_options)
             .map_err(|err| map_http_err_to_problem(HttpXmlError::from(err), include_detailed))?;
         Ok(Self(val))
     }
 }
 
+#[cfg(feature = "serde")]
 impl<T: Serialize> IntoResponse for SerdeXml<T> {
     fn into_response(self) -> Response {
         let opts = HttpXmlOptions::default();
-        match serde_to_xml_bytes(&self.0, &opts.serde_options)
+        match serde_to_xml_bytes(&self.0, &opts.serializer_options)
             .map_err(HttpXmlError::from)
             .and_then(|u| encode_http_xml_bytes(u.as_slice(), opts.output_charset))
         {

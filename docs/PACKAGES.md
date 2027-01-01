@@ -21,7 +21,7 @@ Every publishable crate carries its tier in its `Cargo.toml` `description` prefi
 | [corexml-core](../crates/corexml-core/README.md) | — | `ScrubbedBuf`/`ScrubbedString`, SIMD `Utf8TokenReader`, `Utf8XmlReader`, breakout-safe `Utf8XmlWriter`, XML 1.0 (4e/5e) & XML 1.1, encoding/BOM checks, XInclude 1.0/1.1, XSD projection |
 | [corexml-dom](../crates/corexml-dom/README.md) | — | Flat 28-byte preorder row-arena read-only `XmlDocument` (strict `xml:id` & duplicate-ID guards) and mutable `XmlDocumentNode`/`XmlElementNode` |
 | [corexml-derive](../crates/corexml-derive/README.md) | — | Zero-reflection `#[derive(XmlSerialize, XmlDeserialize)]` proc-macro compiler with compile-time diagnostics (`CXMLG006`, `CXMLG007`, `CXMLG010`, `CXMLG011`) |
-| [corexml-serde](../crates/corexml-serde/README.md) | `derive` | Tier-1 `FastXmlReader`/`FastXmlWriter`, Tier-2 sessions, `z:Ref`/choice/any-element/namespace-bag hooks, and Tier-3 `serde` bridge |
+| [corexml-serialization](../crates/corexml-serialization/README.md) | `derive` | Tier-1 `FastXmlReader`/`FastXmlWriter`, Tier-2 sessions, `z:Ref`/choice/any-element/namespace-bag hooks, and Tier-3 `serde` bridge |
 | [corexml-lint](../crates/corexml-lint/README.md) | — | `cargo-corexml-audit` AST security policy linter (`CXML1001`–`CXML9009`), safe `--fix` autofixes, and SARIF 2.1.0 output |
 | [corexml-c14n](../crates/corexml-c14n/README.md) | — | Streaming UTF-8 Exclusive C14N 1.0 (`PrefixList`, with/without comments) and Inclusive C14N 1.0/1.1 |
 | [corexml-crypto](../crates/corexml-crypto/README.md) | `fips`, `post-quantum` | XMLDSig 1.1, XMLEnc 1.1, XPath Filter 2.0, X.509/CRL trust, HMAC LAU, all 14 `XmlSecurityLimits`, anti-XSW `VerifiedXmlSelection`, ML-DSA/ML-KEM |

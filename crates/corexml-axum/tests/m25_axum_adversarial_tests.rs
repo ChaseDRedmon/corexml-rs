@@ -7,14 +7,15 @@ use axum::http::StatusCode;
 use axum::http::header::{ACCEPT, CONTENT_LENGTH, CONTENT_TYPE};
 use axum::routing::post;
 use corexml_axum::{
-    CoreXmlConfig, FhirBridgeOptions, FhirDirectoryBridge, PROBLEM_XML_MEDIA_TYPE, SerdeXml,
+    CoreXml, CoreXmlConfig, FhirBridgeOptions, FhirDirectoryBridge, PROBLEM_XML_MEDIA_TYPE,
 };
 use corexml_http::HttpXmlOptions;
+use corexml_serialization::{XmlDeserialize, XmlSerialize};
 use http_body_util::BodyExt as _;
-use serde::{Deserialize, Serialize};
 use tower::ServiceExt as _;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, XmlSerialize, XmlDeserialize)]
+#[xml(root = "OrderPayload")]
 struct OrderPayload {
     id: String,
 }
@@ -23,7 +24,7 @@ struct OrderPayload {
 async fn rejects_streaming_oversize_body_without_content_length_and_malformed_xml() {
     let app = Router::new().route(
         "/orders",
-        post(|SerdeXml(o): SerdeXml<OrderPayload>| async move { SerdeXml(o) }),
+        post(|CoreXml(o): CoreXml<OrderPayload>| async move { CoreXml(o) }),
     );
 
     // Oversize body with NO Content-Length header still triggers 413.
@@ -132,7 +133,7 @@ async fn fhir_bridge_rejects_dtd_unsupported_media_and_oversized_payloads() {
 async fn rejects_truncated_and_malformed_content_length_headers() {
     let app = Router::new().route(
         "/orders",
-        post(|SerdeXml(o): SerdeXml<OrderPayload>| async move { SerdeXml(o) }),
+        post(|CoreXml(o): CoreXml<OrderPayload>| async move { CoreXml(o) }),
     );
 
     // 1. Valid-quota Content-Length (4096 <= default 16 MiB) with only 4 bytes received -> 400.

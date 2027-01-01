@@ -16,7 +16,7 @@
 ## Quick Start
 
 ```rust
-use corexml_serde::{XmlDeserialize, XmlSerdeOptions, XmlSerialize, from_xml_bytes, to_xml_bytes};
+use corexml_serialization::{XmlDeserialize, XmlSerializerOptions, XmlSerialize, from_xml_bytes, to_xml_bytes};
 
 #[derive(Debug, Clone, PartialEq, Eq, XmlSerialize, XmlDeserialize)]
 #[xml(root = "Order", namespace = "urn:orders")]
@@ -29,7 +29,7 @@ struct Order {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let order = Order { id: 42, product: "Tea & Coffee".into() };
-    let opts = XmlSerdeOptions::default();
+    let opts = XmlSerializerOptions::default();
 
     let xml = to_xml_bytes(&order, &opts)?;
     let copy: Order = from_xml_bytes(xml.as_slice(), &opts)?;
@@ -58,7 +58,7 @@ Measured on AMD Ryzen 9 5900X (Linux x86_64, `rustc 1.101.0`, `-C target-cpu=nat
 
 | Tier | Count | Need | Crates |
 | --- | :---: | --- | --- |
-| **Core Tier** | 13 | Core streaming, DOM, Tier-1 derive/serde, security lint, C14N, XML crypto/PQ/FIPS, HTTP/MTOM, Axum, SOAP 1.2, JSON/FHIR, XSD 1.0, XPath 2.0 | `corexml-core`, `corexml-dom`, `corexml-derive`, `corexml-serde`, `corexml-lint`, `corexml-c14n`, `corexml-crypto`, `corexml-http`, `corexml-axum`, `corexml-soap`, `corexml-json`, `corexml-schema`, `corexml-xpath2` |
+| **Core Tier** | 13 | Core streaming, DOM, Tier-1 derive/serde, security lint, C14N, XML crypto/PQ/FIPS, HTTP/MTOM, Axum, SOAP 1.2, JSON/FHIR, XSD 1.0, XPath 2.0 | `corexml-core`, `corexml-dom`, `corexml-derive`, `corexml-serialization`, `corexml-lint`, `corexml-c14n`, `corexml-crypto`, `corexml-http`, `corexml-axum`, `corexml-soap`, `corexml-json`, `corexml-schema`, `corexml-xpath2` |
 | **Preview Platform & Protocol Companions** | 17 | XPath 1.0, Schematron, RELAX NG/NVDL, DTD Infoset, Catalogs, Linking, Trivia, SVG Sanitizer, ZIP/OPC, ASiC, Zstd, Legacy Crypto, XAdES, SAML 2.0, AS4, WSDL, WS-RM | Opt-in companion crates built on Core Tier primitives |
 | **Preview Domain Vertical Companions** | 22 | ISO 20022, XBRL, FpML, e-Invoicing, Tax Filing, LegalDocML, NIEM, CodeLists, EPUB, Publishing, S1000D, Manufacturing, GPX/KML/GML/Geo-Metadata, TimedText/DASH/IMF/Broadcast, BuildTools/Localization | Bounded industry-format crates verified against synthetic fixtures |
 

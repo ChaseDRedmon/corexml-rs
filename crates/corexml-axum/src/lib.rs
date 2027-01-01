@@ -7,7 +7,9 @@ pub mod extractor;
 pub mod fhir_bridge;
 pub mod problem;
 
-pub use extractor::{CoreXml, CoreXmlConfig, SerdeXml};
+#[cfg(feature = "serde")]
+pub use extractor::SerdeXml;
+pub use extractor::{CoreXml, CoreXmlConfig};
 pub use fhir_bridge::{
     COREXML_FHIR_BRIDGE_TELEMETRY_TARGET, CollectingFhirDirectoryAuditSink, FhirBridgeOptions,
     FhirDirectoryAuditEvent, FhirDirectoryAuditSink, FhirDirectoryBridge, negotiate_fhir_accept,

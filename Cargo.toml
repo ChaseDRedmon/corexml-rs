@@ -87,7 +87,7 @@ corexml-s1000d = { version = "0.1.0", path = "crates/corexml-s1000d" }
 corexml-saml2 = { version = "0.1.0", path = "crates/corexml-saml2" }
 corexml-schema = { version = "0.1.0", path = "crates/corexml-schema" }
 corexml-schematron = { version = "0.1.0", path = "crates/corexml-schematron" }
-corexml-serde = { version = "0.1.0", path = "crates/corexml-serde" }
+corexml-serialization = { version = "0.1.0", path = "crates/corexml-serialization" }
 corexml-soap = { version = "0.1.0", path = "crates/corexml-soap" }
 corexml-svg-sanitizer = { version = "0.1.0", path = "crates/corexml-svg-sanitizer" }
 corexml-taxfiling = { version = "0.1.0", path = "crates/corexml-taxfiling" }

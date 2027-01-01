@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use corexml_core::ScrubbedString;
 
-use crate::error::{XmlSerdeError, XmlSerdeErrorKind};
+use crate::error::{XmlSerializerError, XmlSerializerErrorKind};
 use crate::fast_reader::FastXmlReader;
 use crate::fast_writer::FastXmlWriter;
 use crate::session::{StartTagInfo, XmlReadSession, XmlWriteSession, scrubbed_string};
@@ -181,7 +181,7 @@ impl XmlAnyElement {
 }
 
 /// Reference-counted XML object handle supporting DataContract-style `z:Id` / `z:Ref` object
-/// graph preservation when [`crate::XmlSerdeOptions::preserve_references`] is enabled.
+/// graph preservation when [`crate::XmlSerializerOptions::preserve_references`] is enabled.
 #[derive(Debug)]
 pub struct XmlRef<T>(Arc<T>);
 
@@ -268,7 +268,10 @@ impl<T: XmlSerialize> XmlSerialize for XmlRef<T> {
         self.0.xml_size_hint()
     }
 
-    fn serialize_xml_content(&self, writer: &mut XmlWriteSession) -> Result<(), XmlSerdeError> {
+    fn serialize_xml_content(
+        &self,
+        writer: &mut XmlWriteSession,
+    ) -> Result<(), XmlSerializerError> {
         self.0.serialize_xml_content(writer)
     }
 
@@ -278,7 +281,7 @@ impl<T: XmlSerialize> XmlSerialize for XmlRef<T> {
         name: &str,
         namespace: Option<&str>,
         prefix: Option<&str>,
-    ) -> Result<(), XmlSerdeError> {
+    ) -> Result<(), XmlSerializerError> {
         if !writer.options().preserve_references {
             return self
                 .0
@@ -307,7 +310,7 @@ impl<T: XmlSerialize> XmlSerialize for XmlRef<T> {
         name: &str,
         namespace: Option<&'a str>,
         prefix: Option<&str>,
-    ) -> Result<bool, XmlSerdeError> {
+    ) -> Result<bool, XmlSerializerError> {
         if writer.options().preserve_references {
             return Ok(false);
         }
@@ -327,7 +330,7 @@ impl<T: XmlDeserialize + 'static> XmlDeserialize for XmlRef<T> {
     fn deserialize_xml_element(
         session: &mut XmlReadSession<'_>,
         start: &StartTagInfo,
-    ) -> Result<Self, XmlSerdeError> {
+    ) -> Result<Self, XmlSerializerError> {
         if !session.options().preserve_references {
             return T::deserialize_xml_element(session, start).map(XmlRef::new);
         }
@@ -338,16 +341,16 @@ impl<T: XmlDeserialize + 'static> XmlDeserialize for XmlRef<T> {
             if attr.namespace_uri.as_deref() == Some(SERIALIZATION_NS_URI) {
                 if attr.local_name == "Id" {
                     if z_id.is_some() {
-                        return Err(XmlSerdeError::new(
-                            XmlSerdeErrorKind::ReferenceError,
+                        return Err(XmlSerializerError::new(
+                            XmlSerializerErrorKind::ReferenceError,
                             "Duplicate z:Id attribute on element.",
                         ));
                     }
                     z_id = Some(attr.value.as_str());
                 } else if attr.local_name == "Ref" {
                     if z_ref.is_some() {
-                        return Err(XmlSerdeError::new(
-                            XmlSerdeErrorKind::ReferenceError,
+                        return Err(XmlSerializerError::new(
+                            XmlSerializerErrorKind::ReferenceError,
                             "Duplicate z:Ref attribute on element.",
                         ));
                     }
@@ -357,8 +360,8 @@ impl<T: XmlDeserialize + 'static> XmlDeserialize for XmlRef<T> {
         }
 
         if z_id.is_some() && z_ref.is_some() {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::ReferenceError,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::ReferenceError,
                 "Element cannot specify both z:Id and z:Ref.",
             ));
         }
@@ -382,7 +385,7 @@ impl<T: XmlDeserialize + 'static> XmlDeserialize for XmlRef<T> {
         reader: &mut FastXmlReader<'a>,
         expected_root: Option<&str>,
         expected_ns: Option<&str>,
-    ) -> Result<Option<Self>, XmlSerdeError> {
+    ) -> Result<Option<Self>, XmlSerializerError> {
         if reader.options().preserve_references {
             return Ok(None);
         }
@@ -400,7 +403,7 @@ impl<T: XmlDeserialize + 'static> XmlDeserialize for XmlRef<T> {
         is_nil: bool,
         default_ns: Option<&'a str>,
         xsi_bound: bool,
-    ) -> Result<Option<Self>, XmlSerdeError> {
+    ) -> Result<Option<Self>, XmlSerializerError> {
         if reader.options().preserve_references {
             return Ok(None);
         }
@@ -416,7 +419,7 @@ impl<T: XmlDeserialize + 'static> XmlDeserialize for XmlRef<T> {
 /// Serializer trait for heterogeneous XML choice enums (`#[xml(choice)]`).
 pub trait XmlChoiceSerialize {
     /// Emits this choice variant's element directly into `writer` without an extra wrapper tag.
-    fn serialize_xml_choice(&self, writer: &mut XmlWriteSession) -> Result<(), XmlSerdeError>;
+    fn serialize_xml_choice(&self, writer: &mut XmlWriteSession) -> Result<(), XmlSerializerError>;
 }
 
 /// Deserializer trait for heterogeneous XML choice enums (`#[xml(choice)]`).
@@ -428,7 +431,7 @@ pub trait XmlChoiceDeserialize: Sized {
     fn deserialize_xml_choice(
         session: &mut XmlReadSession<'_>,
         start: &StartTagInfo,
-    ) -> Result<Self, XmlSerdeError>;
+    ) -> Result<Self, XmlSerializerError>;
 }
 
 /// Custom streaming XML serialization hook (`IXmlSerializable` equivalent) operating directly over
@@ -450,13 +453,13 @@ pub trait XmlCustomSerializable: Sized {
     }
 
     /// Writes custom attributes and body content inside the already-opened XML element.
-    fn write_xml_custom(&self, writer: &mut XmlWriteSession) -> Result<(), XmlSerdeError>;
+    fn write_xml_custom(&self, writer: &mut XmlWriteSession) -> Result<(), XmlSerializerError>;
 
     /// Reads custom attributes and body content until the matching end element is consumed.
     fn read_xml_custom(
         session: &mut XmlReadSession<'_>,
         start: &StartTagInfo,
-    ) -> Result<Self, XmlSerdeError>;
+    ) -> Result<Self, XmlSerializerError>;
 }
 
 /// Adapter exposing any [`XmlCustomSerializable`] type as [`XmlSerialize`] + [`XmlDeserialize`].
@@ -476,7 +479,10 @@ impl<T: XmlCustomSerializable> XmlSerialize for CustomXml<T> {
         T::xml_prefix()
     }
 
-    fn serialize_xml_content(&self, writer: &mut XmlWriteSession) -> Result<(), XmlSerdeError> {
+    fn serialize_xml_content(
+        &self,
+        writer: &mut XmlWriteSession,
+    ) -> Result<(), XmlSerializerError> {
         self.0.write_xml_custom(writer)
     }
 }
@@ -493,10 +499,10 @@ impl<T: XmlCustomSerializable> XmlDeserialize for CustomXml<T> {
     fn deserialize_xml_element(
         session: &mut XmlReadSession<'_>,
         start: &StartTagInfo,
-    ) -> Result<Self, XmlSerdeError> {
+    ) -> Result<Self, XmlSerializerError> {
         if start.is_nil {
-            return Err(XmlSerdeError::new(
-                XmlSerdeErrorKind::NilViolation,
+            return Err(XmlSerializerError::new(
+                XmlSerializerErrorKind::NilViolation,
                 "xsi:nil='true' is not permitted on non-nillable custom XML element.",
             ));
         }

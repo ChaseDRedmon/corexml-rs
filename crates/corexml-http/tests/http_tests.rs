@@ -13,15 +13,16 @@ use bytes::Bytes;
 use corexml_core::ScrubbedBuf;
 use corexml_http::{
     HttpXmlFailureKind, HttpXmlOptions, MtomAttachment, MtomLimits, MtomPackage, OutputXmlCharset,
-    ReqwestXmlClientExt, build_serde_xml_http_request, collect_bounded_body, decode_http_xml_bytes,
+    ReqwestXmlClientExt, build_xml_http_request, collect_bounded_body, decode_http_xml_bytes,
     encode_http_xml_bytes, ensure_aws_lc_rustls_provider, is_xml_media_type, parse_media_type,
-    parse_mtom_package, read_mtom_from_body, read_serde_xml_from_body, write_mtom_package,
+    parse_mtom_package, read_mtom_from_body, read_xml_from_body, write_mtom_package,
 };
+use corexml_serialization::{XmlDeserialize, XmlSerialize};
 use http_body_util::Full;
-use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, XmlSerialize, XmlDeserialize)]
+#[xml(root = "Order")]
 struct Order {
     id: String,
     qty: u32,
@@ -111,7 +112,7 @@ async fn bounded_http_body_and_mtom_roundtrip_and_guards() {
         id: "ORD-42".to_owned(),
         qty: 3,
     };
-    let req = build_serde_xml_http_request(http::Method::POST, "/orders", &order, &opts).unwrap();
+    let req = build_xml_http_request(http::Method::POST, "/orders", &order, &opts).unwrap();
     let ct = req
         .headers()
         .get(CONTENT_TYPE)
@@ -119,7 +120,7 @@ async fn bounded_http_body_and_mtom_roundtrip_and_guards() {
         .to_str()
         .unwrap()
         .to_owned();
-    let parsed: Order = read_serde_xml_from_body(&ct, req.into_body(), &opts)
+    let parsed: Order = read_xml_from_body(&ct, req.into_body(), &opts)
         .await
         .unwrap();
     assert_eq!(parsed, order);
@@ -134,7 +135,7 @@ async fn bounded_http_body_and_mtom_roundtrip_and_guards() {
     // DTD fails closed.
     let dtd = Full::new(Bytes::from_static(b"<!DOCTYPE Order><Order/>"));
     assert_eq!(
-        read_serde_xml_from_body::<Order, _>("application/xml", dtd, &opts)
+        read_xml_from_body::<Order, _>("application/xml", dtd, &opts)
             .await
             .unwrap_err()
             .kind,
@@ -295,4 +296,47 @@ async fn reqwest_ext_rejects_truncated_declared_content_length_response() {
         .unwrap_err();
     assert_eq!(err.kind, HttpXmlFailureKind::TransportFailed);
     let _ = server.await;
+}
+
+#[cfg(feature = "serde")]
+#[tokio::test]
+async fn serde_http_body_roundtrip_and_dtd_guard() {
+    use corexml_http::{build_serde_xml_http_request, read_serde_xml_from_body};
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    struct SerdeOrder {
+        id: String,
+        qty: u32,
+    }
+
+    let opts = HttpXmlOptions {
+        max_body_bytes: 256,
+        ..HttpXmlOptions::default()
+    };
+    let order = SerdeOrder {
+        id: "ORD-SERDE-42".to_owned(),
+        qty: 7,
+    };
+    let req = build_serde_xml_http_request(http::Method::POST, "/orders", &order, &opts).unwrap();
+    let ct = req
+        .headers()
+        .get(CONTENT_TYPE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let parsed: SerdeOrder = read_serde_xml_from_body(&ct, req.into_body(), &opts)
+        .await
+        .unwrap();
+    assert_eq!(parsed, order);
+
+    let dtd = Full::new(Bytes::from_static(b"<!DOCTYPE SerdeOrder><SerdeOrder/>"));
+    assert_eq!(
+        read_serde_xml_from_body::<SerdeOrder, _>("application/xml", dtd, &opts)
+            .await
+            .unwrap_err()
+            .kind,
+        HttpXmlFailureKind::DtdProhibited
+    );
 }

@@ -1,31 +1,37 @@
 [package]
-name = "corexml-serde"
+name = "corexml-serialization"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "[Core Tier] Bounded, zero-unsafe typed XML serialization, derive traits, and serde bridge backed by corexml-core"
+description = "[Core Tier] Bounded, zero-unsafe typed XML serialization, zero-reflection derive traits, and optional serde bridge backed by corexml-core"
 readme = "README.md"
-keywords = ["xml", "serde", "serialization", "deserialization", "security"]
+keywords = ["xml", "serialization", "deserialization", "derive", "security"]
 categories = ["encoding", "parser-implementations"]
 
 [package.metadata.docs.rs]
+features = ["derive", "serde"]
 rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
 default = ["derive"]
 derive = ["dep:corexml-derive"]
+serde = ["dep:serde"]
 
 [dependencies]
 corexml-core = { workspace = true }
 corexml-derive = { workspace = true, optional = true }
-serde = { workspace = true }
+serde = { workspace = true, optional = true }
 thiserror = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
 trybuild = { workspace = true }
+
+[[test]]
+name = "serde_bridge_tests"
+required-features = ["serde"]
 
 [lints]
 workspace = true
