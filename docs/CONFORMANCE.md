@@ -4,10 +4,10 @@
 
 ## Current Automated Conformance & Parity Coverage
 
-- **Workspace Test Suite (`cargo test --workspace`):** **383 passing tests, 0 failures** (`1` ignored W3C corpus test when `COREXML_W3C_CORPUS_ROOT` is unset) spanning all 53 crates, including 19 dedicated adversarial/boundary integration suites.
+- **Workspace Test Suite (`cargo test --workspace`):** **461 passing workspace tests** (+ **49 passing opt-in `--features serde` tests**), **0 failures** (`1` ignored W3C corpus test when `COREXML_W3C_CORPUS_ROOT` is unset) spanning all 53 crates, including 19 dedicated adversarial/boundary integration suites.
 - **W3C 20130923 XML Conformance Test Suite (ephemeral local/CI run):**
   - `corexml-core` (XML 1.0 5e, XML 1.0 4e, XML 1.1): **`divergences = 0`**, `3/3` XML 1.1 OUTPUT matches, `76/76` chunked streaming & roundtrip parity.
-  - `corexml-dtd-infoset` (opt-in catalog-jailed DTD Infoset): **`divergences = 0`**, `226/227` (+ `3/3` OUTPUT matches).
+  - `corexml-dtd-infoset` (opt-in catalog-jailed DTD Infoset): **`divergences = 0`**, `227/227` Second Canonical Form exact matches (`xml11_exact = 3/3`).
 - **Cross-Language Differential Oracle (`tools/diff-oracle/run-diff.sh`):** Compares C# `CoreXml` (.NET 10) vs. Rust `corexml-rs` across **72 synthetic non-W3C cases** spanning 12 domains (`xml_dom`, `exc_c14n`, `c14n11`, `xpath1`, `xpath2`, `xsd`, `schematron`, `relaxng`, `xml_to_json`, `svg_sanitize`, `iso20022`, `gpx`, `ttml`, `xbrl`, `ixbrl`): **`72/72 matched, 0 divergences`**.
 - **Fuzzing & Kani Bounded Model Checking (`crates/corexml-fuzz`):** All **28 nightly libFuzzer targets** (`4.1M+` live ASan/UBSan executions, `0` crashes/panics/sanitizer findings) plus **6 Kani harnesses** (`4/6` CI-fast proofs `VERIFICATION:- SUCCESSFUL`; 2 deeper solver harnesses mirrored in unit tests and fuzzed).
 

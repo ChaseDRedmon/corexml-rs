@@ -59,7 +59,7 @@ Reference implementation: `/home/chase/Coding/CSharp/Personal/Libraries/CoreXml`
 | --- | --- | --- | --- |
 | **M9** | `corexml-schematron` | Complete | ISO Schematron rule compiler & SVRL validator with pluggable query bindings. |
 | **M10** | `corexml-xpath2` | Complete | Bounded W3C XPath 2.0 (opt-in 3.1 subset) engine + Schematron binding (`xslt2`/`xslt3` fail-closed). Enabled pure-Rust C-CDA R2.1 validation in `tefca-ccda`. |
-| **M11** | `corexml-relaxng`, `corexml-dtd-infoset` | Complete | Streaming ISO/IEC 19757-2 RELAX NG (XML & Compact) + Part 4 NVDL dispatcher; isolated opt-in catalog-jailed DTD Infoset adapter (**W3C 20130923 DTD:** `divergences = 0`, `226/227` + `3/3` OUTPUT). |
+| **M11** | `corexml-relaxng`, `corexml-dtd-infoset` | Complete | Streaming ISO/IEC 19757-2 RELAX NG (XML & Compact) + Part 4 NVDL dispatcher; isolated opt-in catalog-jailed DTD Infoset adapter (**W3C 20130923 DTD:** `divergences = 0`, `227/227` + `3/3` OUTPUT). |
 
 ---
 
