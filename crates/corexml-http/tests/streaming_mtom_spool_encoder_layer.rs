@@ -482,13 +482,21 @@ fn sweep_expired_staging_blobs_removes_only_expired_regular_enc_files() {
         (outside, link)
     };
 
-    // Wait briefly so expired_path crosses max_age while fresh_path stays newer via rewrite.
-    std::thread::sleep(std::time::Duration::from_millis(60));
-    std::fs::write(&fresh_path, b"new-ciphertext-updated").unwrap();
+    // Backdate expired_path by 60s deterministically so VM fsync latency during
+    // zero-overwrite cannot push fresh_path past max_age.
+    let backdated = std::time::SystemTime::now()
+        .checked_sub(std::time::Duration::from_secs(60))
+        .expect("system clock after epoch");
+    std::fs::File::options()
+        .write(true)
+        .open(&expired_path)
+        .expect("open expired")
+        .set_modified(backdated)
+        .expect("set_modified");
 
     let report = corexml_http::streaming_mtom::sweep_expired_staging_blobs(
         dir.path(),
-        std::time::Duration::from_millis(30),
+        std::time::Duration::from_secs(30),
     )
     .expect("sweep ok");
     assert_eq!(report.removed, 1);
