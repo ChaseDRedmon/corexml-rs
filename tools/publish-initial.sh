@@ -18,6 +18,10 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 
+# Override .cargo/config.toml's 7-day min-publish-age cooldown during multi-tier
+# publishing so Tiers 1-6 can verify against freshly published Tier 0-5 crates.
+export CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow
+
 DRY_RUN=false
 TIER_DELAY=25
 RETRY_DELAY=615

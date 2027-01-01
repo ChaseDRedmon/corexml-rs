@@ -108,6 +108,9 @@ jobs:
         shell: bash
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+          # Override .cargo/config.toml's 7-day min-publish-age cooldown so
+          # Tiers 1-6 can verify against freshly published Tier 0-5 crates.
+          CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE: allow
           EVENT_NAME: ${{ github.event_name }}
           DRY_RUN: ${{ inputs.dry_run }}
           TIER_DELAY: ${{ inputs.tier_delay_seconds || '25' }}
