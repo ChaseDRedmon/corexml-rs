@@ -923,3 +923,16 @@ async fn parity_1523_and_1522_combined_soap_xua_replay_ordering_and_audit_isolat
         .is_ok()
     );
 }
+
+#[test]
+fn validate_request_with_replay_cache_binds_cache_and_strict_defaults() {
+    let profile = WsSecuritySoapProfile::soap12_signed_v1();
+    let trust = PinnedCertificateTrustPolicy::new(vec![]);
+    let cache = corexml_soap::InMemorySoapReplayCache::new(32);
+    let req = WsSecurityValidateRequest::with_replay_cache(&profile, &trust, &cache, 1_750_000_000);
+    assert!(req.replay_cache.is_some());
+    assert!(req.require_message_signature);
+    assert!(req.require_timestamp);
+    assert!(req.require_wsa_action_signed);
+    assert_eq!(req.now_unix, 1_750_000_000);
+}

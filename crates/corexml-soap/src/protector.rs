@@ -264,8 +264,25 @@ pub struct WsSecurityValidateRequest<'a> {
 }
 
 impl<'a> WsSecurityValidateRequest<'a> {
+    /// Creates a fail-closed [`WsSecurityValidateRequest`] with a required synchronous
+    /// [`SoapReplayCache`] bound up front (recommended for all synchronous `validate` callers).
+    #[must_use]
+    pub fn with_replay_cache(
+        profile: &'a WsSecuritySoapProfile,
+        signer_trust_policy: &'a dyn XmlTrustPolicy,
+        replay_cache: &'a dyn SoapReplayCache,
+        now_unix: i64,
+    ) -> Self {
+        let mut req = Self::new(profile, signer_trust_policy, now_unix);
+        req.replay_cache = Some(replay_cache);
+        req
+    }
+
     /// Creates a [`WsSecurityValidateRequest`] with strict default settings (outer message
     /// signature, timestamp, and `wsa:Action` signing required; ultimate-receiver role).
+    ///
+    /// Prefer [`Self::with_replay_cache`] for synchronous `validate(...)` calls; use `new(...)`
+    /// when passing an [`corexml_crypto::XmlAsyncReplayCache`] to `validate_async(...)`.
     #[must_use]
     pub fn new(
         profile: &'a WsSecuritySoapProfile,

@@ -1117,3 +1117,49 @@ pub fn write_namespace_decl_fragment(
         }
     }
 }
+
+/// Escapes `value` for XML character content into `out`, validating all characters against
+/// `version` (rejecting illegal XML 1.0 C0 controls and `U+FFFE`/`U+FFFF`) via SWAR scanning.
+pub fn escape_xml_text_into(
+    value: &str,
+    version: XmlVersion,
+    out: &mut String,
+) -> Result<(), XmlProcessingError> {
+    let mut buf = ScrubbedBuf::with_capacity(value.len());
+    write_escaped_text_into(&mut buf, value, version)?;
+    let s = std::str::from_utf8(buf.as_slice())
+        .map_err(|_| XmlProcessingError::new(XmlProcessingFailureKind::InvalidEncoding))?;
+    out.push_str(s);
+    Ok(())
+}
+
+/// Escapes `value` for a double-quoted XML attribute value into `out`, validating all characters
+/// against `version` (rejecting illegal XML 1.0 C0 controls and `U+FFFE`/`U+FFFF`, and escaping
+/// `&`, `<`, `>`, `"`, `\r`, `\n`, `\t`) via SWAR scanning.
+pub fn escape_xml_attr_into(
+    value: &str,
+    version: XmlVersion,
+    out: &mut String,
+) -> Result<(), XmlProcessingError> {
+    let mut buf = ScrubbedBuf::with_capacity(value.len());
+    write_escaped_attr_into(&mut buf, value, version)?;
+    let s = std::str::from_utf8(buf.as_slice())
+        .map_err(|_| XmlProcessingError::new(XmlProcessingFailureKind::InvalidEncoding))?;
+    out.push_str(s);
+    Ok(())
+}
+
+/// Escapes `value` for XML 1.0 element text, rejecting illegal control characters.
+pub fn escape_xml_text(value: &str) -> Result<String, XmlProcessingError> {
+    let mut out = String::with_capacity(value.len());
+    escape_xml_text_into(value, XmlVersion::Xml10, &mut out)?;
+    Ok(out)
+}
+
+/// Escapes `value` for a double-quoted XML 1.0 attribute value, rejecting illegal control
+/// characters and preserving `\r`/`\n`/`\t` via numeric character references.
+pub fn escape_xml_attr(value: &str) -> Result<String, XmlProcessingError> {
+    let mut out = String::with_capacity(value.len());
+    escape_xml_attr_into(value, XmlVersion::Xml10, &mut out)?;
+    Ok(out)
+}

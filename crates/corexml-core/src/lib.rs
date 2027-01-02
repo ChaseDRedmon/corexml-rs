@@ -25,8 +25,8 @@ pub use buffer::{
 pub use chars::{
     is_name_char, is_name_char_4e, is_name_char_5e, is_name_start_char, is_name_start_char_4e,
     is_name_start_char_5e, is_ncname, is_ncname_4e, is_ncname_5e, is_valid_xml_10_char,
-    is_valid_xml_11_char_ref, is_valid_xml_11_raw_char, is_xml_whitespace, split_qname,
-    validate_strict_utf8_no_bom_conflict,
+    is_valid_xml_11_char_ref, is_valid_xml_11_raw_char, is_valid_xml_name, is_xml_whitespace,
+    split_qname, validate_strict_utf8_no_bom_conflict,
 };
 pub use encoding::{
     UNSUPPORTED_ENCODING_MESSAGE, XmlDetectedEncoding, decode_xml_bytes, detect_encoding,
@@ -62,7 +62,10 @@ pub use token_reader::{
     Utf8TokenReader, XmlToken, normalize_eol_into, unescape_attr_into, unescape_text_into,
     unescape_text_to_string,
 };
-pub use writer::{Utf8XmlWriter, write_attribute_fragment, write_namespace_decl_fragment};
+pub use writer::{
+    Utf8XmlWriter, escape_xml_attr, escape_xml_attr_into, escape_xml_text, escape_xml_text_into,
+    write_attribute_fragment, write_namespace_decl_fragment,
+};
 pub use xinclude::{
     DenyAllIncludeResolver, InMemoryIncludeResolver, XINCLUDE_CYCLE_MESSAGE,
     XINCLUDE_EXTERNAL_DISABLED_MESSAGE, XINCLUDE_LOCAL_ATTRIBUTES_NAMESPACE, XINCLUDE_NAMESPACE,
@@ -118,6 +121,25 @@ mod tests {
         assert!(is_valid_xml_10_char('\t'));
         assert!(is_valid_xml_10_char('\n'));
         assert!(is_valid_xml_10_char('\r'));
+
+        assert!(is_valid_xml_name("PropertyName", Xml10Edition::Fifth));
+        assert!(is_valid_xml_name("ns:Local", Xml10Edition::Fifth));
+        assert!(!is_valid_xml_name("", Xml10Edition::Fifth));
+        assert!(!is_valid_xml_name("a b", Xml10Edition::Fifth));
+        assert!(!is_valid_xml_name("a><b", Xml10Edition::Fifth));
+
+        assert_eq!(
+            escape_xml_text("a & <b > c\r").ok().as_deref(),
+            Some("a &amp; &lt;b &gt; c&#xD;")
+        );
+        assert_eq!(
+            escape_xml_attr("a\"b\tc\nd\re").ok().as_deref(),
+            Some("a&quot;b&#x9;c&#xA;d&#xD;e")
+        );
+        assert!(escape_xml_text("nul\0byte").is_err());
+        assert!(escape_xml_attr("ctrl\x07bell").is_err());
+        assert!(escape_xml_text("nonchar\u{FFFE}").is_err());
+        assert!(escape_xml_attr("nonchar\u{FFFF}").is_err());
         assert!(is_valid_xml_10_char('A'));
         assert!(!is_valid_xml_10_char('\0'));
         assert!(!is_valid_xml_10_char('\x07'));

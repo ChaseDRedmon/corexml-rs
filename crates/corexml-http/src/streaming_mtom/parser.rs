@@ -83,7 +83,8 @@ where
     let mut total_bytes: u64 = 0;
 
     while let Some(frame_res) = poll_next_frame(&mut body).await {
-        let frame = frame_res.map_err(|e| MtomError::Body(e.to_string()))?;
+        let frame = frame_res
+            .map_err(|_| MtomError::Body("failed to read inbound HTTP body stream".to_owned()))?;
         let Ok(mut chunk) = frame.into_data() else {
             continue;
         };
@@ -504,7 +505,9 @@ impl<'s, S: AttachmentStore + ?Sized> MultipartParser<'s, S> {
         B::Error: std::fmt::Display,
     {
         while let Some(frame_res) = poll_next_frame(&mut body).await {
-            let frame = frame_res.map_err(|e| MtomError::Body(e.to_string()))?;
+            let frame = frame_res.map_err(|_| {
+                MtomError::Body("failed to read inbound HTTP body stream".to_owned())
+            })?;
             let Ok(mut chunk) = frame.into_data() else {
                 continue;
             };

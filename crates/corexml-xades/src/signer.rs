@@ -383,7 +383,7 @@ fn sign_core(
     let mut refs_xml = String::new();
     for (uri, tx_opt, dig_b64) in &target_refs {
         let tx = tx_opt.as_deref().unwrap_or("");
-        let esc_uri = xml_escape_attr(uri);
+        let esc_uri = corexml_core::escape_xml_attr(uri).map_err(XmlSecurityError::from)?;
         refs_xml.push_str(&format!(
             r#"<ds:Reference URI="{esc_uri}">{tx}<ds:DigestMethod Algorithm="{}"/><ds:DigestValue>{dig_b64}</ds:DigestValue></ds:Reference>"#,
             dig_alg.uri(),
@@ -965,20 +965,6 @@ fn reserve_id(
         n += 1;
     }
     Ok(candidate)
-}
-
-fn xml_escape_attr(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            _ => out.push(ch),
-        }
-    }
-    out
 }
 
 pub(crate) fn parse_xades_xml(

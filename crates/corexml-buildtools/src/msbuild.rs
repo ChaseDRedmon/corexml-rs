@@ -310,6 +310,12 @@ impl MsBuildProjectEditor {
         value: &str,
         condition: Option<&str>,
     ) -> Result<&mut Self, BuildXmlError> {
+        if !corexml_core::is_valid_xml_name(name, corexml_core::Xml10Edition::Fifth) {
+            return Err(BuildXmlError::new(
+                "MSBUILD_INVALID_NAME",
+                "Invalid XML element name for MSBuild property.",
+            ));
+        }
         if let Some(entry) = self.get_properties().into_iter().find(|p| {
             p.name == name && (condition.is_none() || p.condition.as_deref() == condition)
         }) {
@@ -327,10 +333,11 @@ impl MsBuildProjectEditor {
                     .is_some_and(|e| e.local_name == "PropertyGroup")
             })
         });
-        let cond_attr = condition
-            .map(|c| format!(" Condition=\"{}\"", escape_attr(c)))
-            .unwrap_or_default();
-        let snippet = format!("<{name}{cond_attr}>{}</{name}>", escape_text(value));
+        let cond_attr = match condition {
+            Some(c) => format!(" Condition=\"{}\"", escape_attr(c)?),
+            None => String::new(),
+        };
+        let snippet = format!("<{name}{cond_attr}>{}</{name}>", escape_text(value)?);
         if let Some(gid) = target_group {
             self.pending_edits.push(MsBuildEdit::InsertChild {
                 elem_idx: gid,
@@ -403,15 +410,17 @@ impl MsBuildProjectEditor {
         version: Option<&str>,
         condition: Option<&str>,
     ) -> Result<&mut Self, BuildXmlError> {
-        let ver_attr = version
-            .map(|v| format!(" Version=\"{}\"", escape_attr(v)))
-            .unwrap_or_default();
-        let cond_attr = condition
-            .map(|c| format!(" Condition=\"{}\"", escape_attr(c)))
-            .unwrap_or_default();
+        let ver_attr = match version {
+            Some(v) => format!(" Version=\"{}\"", escape_attr(v)?),
+            None => String::new(),
+        };
+        let cond_attr = match condition {
+            Some(c) => format!(" Condition=\"{}\"", escape_attr(c)?),
+            None => String::new(),
+        };
         let snippet = format!(
             "<PackageReference Include=\"{}\"{ver_attr}{cond_attr} />",
-            escape_attr(package_id)
+            escape_attr(package_id)?
         );
         let target_group = self.doc.root().and_then(|r| {
             r.children.iter().copied().find(|&cid| {
@@ -569,29 +578,20 @@ pub(crate) fn inner_text(doc: &XmlTriviaDocument, el: &XmlTriviaElement) -> Stri
     std::str::from_utf8(bytes).unwrap_or("").to_owned()
 }
 
-pub(crate) fn escape_attr(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            _ => out.push(ch),
-        }
-    }
-    out
+pub(crate) fn escape_attr(s: &str) -> Result<String, BuildXmlError> {
+    corexml_core::escape_xml_attr(s).map_err(|_| {
+        BuildXmlError::new(
+            "BUILD_INVALID_XML_CHAR",
+            "Attribute value contains an illegal XML 1.0 character.",
+        )
+    })
 }
 
-pub(crate) fn escape_text(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            _ => out.push(ch),
-        }
-    }
-    out
+pub(crate) fn escape_text(s: &str) -> Result<String, BuildXmlError> {
+    corexml_core::escape_xml_text(s).map_err(|_| {
+        BuildXmlError::new(
+            "BUILD_INVALID_XML_CHAR",
+            "Element text contains an illegal XML 1.0 character.",
+        )
+    })
 }

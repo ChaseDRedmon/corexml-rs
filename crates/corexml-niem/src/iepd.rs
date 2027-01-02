@@ -242,7 +242,11 @@ impl NiemIepdReader {
                     "IEPD root directory does not exist.".to_owned(),
                 ));
             }
-            Err(err) => return Err(NiemError::Io(err.to_string())),
+            Err(_) => {
+                return Err(NiemError::Io(
+                    "Failed to read IEPD root directory metadata.".to_owned(),
+                ));
+            }
         };
         if root_meta.file_type().is_symlink() {
             return Err(NiemError::PathViolation(
@@ -255,8 +259,9 @@ impl NiemIepdReader {
             ));
         }
 
-        let canonical_root =
-            fs::canonicalize(root_directory).map_err(|e| NiemError::Io(e.to_string()))?;
+        let canonical_root = fs::canonicalize(root_directory).map_err(|_| {
+            NiemError::Io("Failed to canonicalize IEPD package root directory.".to_owned())
+        })?;
         let mut resources = BTreeMap::new();
         let mut pending_dirs = vec![canonical_root.clone()];
         let mut total_bytes: u64 = 0;
@@ -274,9 +279,13 @@ impl NiemIepdReader {
                 ));
             }
 
-            let read_dir = fs::read_dir(&current_dir).map_err(|e| NiemError::Io(e.to_string()))?;
+            let read_dir = fs::read_dir(&current_dir).map_err(|_| {
+                NiemError::Io("Failed to enumerate IEPD package directory.".to_owned())
+            })?;
             for entry_res in read_dir {
-                let entry = entry_res.map_err(|e| NiemError::Io(e.to_string()))?;
+                let entry = entry_res.map_err(|_| {
+                    NiemError::Io("Failed to read IEPD directory entry.".to_owned())
+                })?;
                 let path = entry.path();
                 let meta = fs::symlink_metadata(&path).map_err(|_| {
                     NiemError::PathViolation(
@@ -396,12 +405,13 @@ fn reject_symlink_in_ancestors(path: &Path) -> Result<(), NiemError> {
 }
 
 fn read_bounded_file(path: &Path, max_bytes: u64) -> Result<Vec<u8>, NiemError> {
-    let file = File::open(path).map_err(|e| NiemError::Io(e.to_string()))?;
+    let file = File::open(path)
+        .map_err(|_| NiemError::Io("Failed to open IEPD package entry.".to_owned()))?;
     let mut out = Vec::new();
     let take_limit = max_bytes.saturating_add(1);
     file.take(take_limit)
         .read_to_end(&mut out)
-        .map_err(|e| NiemError::Io(e.to_string()))?;
+        .map_err(|_| NiemError::Io("Failed to read IEPD package entry.".to_owned()))?;
     if (out.len() as u64) > max_bytes {
         return Err(NiemError::LimitExceeded(
             "IEPD entry grew beyond configured byte limit during read.".to_owned(),
@@ -541,9 +551,9 @@ fn validate_relative_path(path: &str) -> Result<(), NiemError> {
     }
     for segment in path.split('/') {
         if segment.is_empty() || segment == "." || segment == ".." {
-            return Err(NiemError::PathViolation(format!(
-                "IEPD entry path contains invalid segment: '{path}'."
-            )));
+            return Err(NiemError::PathViolation(
+                "IEPD entry path contains an invalid segment.".to_owned(),
+            ));
         }
         if segment.contains(':') {
             return Err(NiemError::PathViolation(

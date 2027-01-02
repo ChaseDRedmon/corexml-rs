@@ -233,12 +233,18 @@ fn bad(e: &str, err: &str, ok_name: &str) {
     let _a = format!("failed: {e}");
     let _b = format!("failed: {err:?}");
     let _c = format!("failed: {}", err);
+    let _d = DemoError::Io(e.to_string());
+    let _e = DemoError::Body(err.to_string());
     let _ok = format!("safe constant for {ok_name}");
+    let _ok2 = DemoError::Io(ok_name.to_string());
+    let _ok3 = DemoError::new("CODE", err.to_string());
     // corexml-lint: allow(CXML1016)
     let _sup = format!("suppressed: {e}");
+    // corexml-lint: allow(CXML1016)
+    let _sup2 = DemoError::Io(e.to_string());
 }
 "#;
     let diags = audit_source("src/err.rs", src, LintOptions::default()).unwrap();
-    assert_eq!(diags.len(), 3, "unexpected diagnostics: {diags:?}");
+    assert_eq!(diags.len(), 5, "unexpected diagnostics: {diags:?}");
     assert!(diags.iter().all(|d| d.id == "CXML1016"));
 }

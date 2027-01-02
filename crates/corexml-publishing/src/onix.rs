@@ -196,8 +196,12 @@ impl OnixFeedReader {
         let mut buf = Vec::new();
         let mut chunk = [0u8; 8192];
         loop {
-            let n = reader.read(&mut chunk).map_err(|e| {
-                PublishingError::new(PublishingFailureKind::InvalidXml, e.to_string(), None)
+            let n = reader.read(&mut chunk).map_err(|_| {
+                PublishingError::new(
+                    PublishingFailureKind::InvalidXml,
+                    "Failed to read ONIX input stream.",
+                    None,
+                )
             })?;
             if n == 0 {
                 break;

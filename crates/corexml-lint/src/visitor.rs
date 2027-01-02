@@ -995,6 +995,46 @@ impl<'ast> Visit<'ast> for AuditVisitor<'_> {
                 enters_scrub_wrapper = true;
             }
 
+            const RAW_EXTERNAL_ERROR_VARIANTS: &[&str] = &[
+                "Io",
+                "Body",
+                "Transport",
+                "Http",
+                "Network",
+                "Tls",
+                "File",
+                "FileIo",
+                "Fs",
+                "Socket",
+                "Stream",
+                "System",
+                "Os",
+            ];
+            if prev_seg.as_deref().is_some_and(|p| p.ends_with("Error"))
+                && RAW_EXTERNAL_ERROR_VARIANTS.contains(&name.as_str())
+            {
+                for arg in &node.args {
+                    if let Expr::MethodCall(mc) = arg
+                        && mc.method == "to_string"
+                        && mc.args.is_empty()
+                        && let Expr::Path(ExprPath {
+                            path: recv_path, ..
+                        }) = mc.receiver.as_ref()
+                        && let Some(ident) = recv_path.get_ident()
+                        && RAW_ERROR_IDENT_NAMES.iter().any(|r| ident == r)
+                    {
+                        self.emit(
+                            "CXML1016",
+                            LintSeverity::Warning,
+                            mc.span(),
+                            "Raw error `.to_string()` passed into external/IO error constructor.",
+                            "Emit a constant privacy-safe error message and diagnostic code instead of forwarding inner error text.",
+                            None,
+                        );
+                    }
+                }
+            }
+
             if SYNTHETIC_TEST_HELPERS.contains(&name.as_str()) {
                 self.emit(
                     "CXML8100",

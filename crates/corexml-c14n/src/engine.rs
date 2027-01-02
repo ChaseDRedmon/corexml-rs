@@ -599,12 +599,22 @@ fn emit_start_tag<'a, S: CanonicalSink>(
 
     if is_exclusive {
         // 1. Element's own prefix (including "" for unprefixed elements).
-        try_add_ns_candidate(elem_prefix, in_scope_ns, rendered_ns, &mut scratch.ns_to_emit);
+        try_add_ns_candidate(
+            elem_prefix,
+            in_scope_ns,
+            rendered_ns,
+            &mut scratch.ns_to_emit,
+        );
 
         // 2. Visibly utilized qualified attribute prefixes (unprefixed attrs never use "").
         for attr in attrs.iter() {
             if !attr.prefix.is_empty() {
-                try_add_ns_candidate(attr.prefix, in_scope_ns, rendered_ns, &mut scratch.ns_to_emit);
+                try_add_ns_candidate(
+                    attr.prefix,
+                    in_scope_ns,
+                    rendered_ns,
+                    &mut scratch.ns_to_emit,
+                );
             }
         }
 
@@ -617,7 +627,12 @@ fn emit_start_tag<'a, S: CanonicalSink>(
                 && let Some(entry) = lookup_latest_entry(in_scope_ns, tok)
                 && !entry.uri.as_str().is_empty()
             {
-                try_add_ns_candidate(entry.prefix, in_scope_ns, rendered_ns, &mut scratch.ns_to_emit);
+                try_add_ns_candidate(
+                    entry.prefix,
+                    in_scope_ns,
+                    rendered_ns,
+                    &mut scratch.ns_to_emit,
+                );
             }
         }
     } else {
@@ -627,7 +642,12 @@ fn emit_start_tag<'a, S: CanonicalSink>(
             if entry.prefix == "xml" || !scratch.seen_prefixes.insert(entry.prefix) {
                 continue;
             }
-            try_add_ns_candidate(entry.prefix, in_scope_ns, rendered_ns, &mut scratch.ns_to_emit);
+            try_add_ns_candidate(
+                entry.prefix,
+                in_scope_ns,
+                rendered_ns,
+                &mut scratch.ns_to_emit,
+            );
         }
     }
 
@@ -710,7 +730,10 @@ fn try_add_ns_candidate<'a>(
 }
 
 #[inline]
-fn lookup_latest_entry<'s, 'a>(entries: &'s [NsEntry<'a>], prefix: &str) -> Option<&'s NsEntry<'a>> {
+fn lookup_latest_entry<'s, 'a>(
+    entries: &'s [NsEntry<'a>],
+    prefix: &str,
+) -> Option<&'s NsEntry<'a>> {
     entries.iter().rev().find(|e| e.prefix == prefix)
 }
 
