@@ -34,3 +34,6 @@ tools/diff-oracle/csharp/obj/
 .vscode/
 *.swp
 *.swo
+
+# Local agent skills (not source controlled)
+.agents/
