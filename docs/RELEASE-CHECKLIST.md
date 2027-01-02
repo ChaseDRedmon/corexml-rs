@@ -221,10 +221,11 @@ Crates.io OIDC Trusted Publishing only binds to crates that **already exist**, s
 ### B. Subsequent Releases (`0.1.1`, `0.2.0`, `1.0.0+` via OIDC Trusted Publishing)
 
 1. Bump `workspace.package.version` and internal workspace dependency versions in root `Cargo.toml`, update `CHANGELOG.md`, and wait for `ci.yml` on `main` to pass 100%.
-2. Dispatch [`.github/workflows/release.yml`](../.github/workflows/release.yml) with `dry_run = true` first and verify `DRY_RUN_RELEASE_OK`.
-3. Create and push annotated tag `vX.Y.Z` on the verified `main` commit (or dispatch `release.yml` with `dry_run = false` and `create_github_release = true`) and monitor all 3 jobs:
+2. Dispatch [`.github/workflows/release.yml`](../.github/workflows/release.yml) with `dry_run = true` first and verify `DRY_RUN_TIERS_OK` across both publish batch jobs (`22 + 20 + 10 = 52` crates).
+3. Create and push annotated tag `vX.Y.Z` on the verified `main` commit (or dispatch `release.yml` with `dry_run = false` and `create_github_release = true`) and monitor all 4 jobs:
    - `pre-release-verify`: fmt, clippy, `corexml-lint`, rustdoc, workspace tests, `verify-repo.py --check-packages`, Tier 0 `.crate` tarballs + `SHA256SUMS.txt`, and SLSA build provenance attestations (`actions/attest-build-provenance`).
-   - `publish-crates-io`: tokenless OIDC Trusted Publishing (`rust-lang/crates-io-auth-action@v1`) across Tiers 0–6 with `CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow`.
+   - `publish-crates-io-batch-1`: tokenless OIDC Trusted Publishing (`rust-lang/crates-io-auth-action@v1`) for Tiers 0–2 (`22` crates — within crates.io's 30-publish burst) via [`tools/publish-tiers.sh`](../tools/publish-tiers.sh) with `CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow`, sparse-index idempotent skips, and automatic `429` retry-after waits.
+   - `publish-crates-io-batch-2`: sequential job publishing Tiers 3–4 (`20` crates) with a fresh OIDC token, then minting a fresh OIDC token for Tiers 5–6 (`10` crates) so 1-per-minute sustained rate-limit waits never hit the 30-minute OIDC token expiration.
    - `draft-github-release`: Draft-first GitHub Release with Tier 0 `.crate` artifacts and `SHA256SUMS.txt`.
 
 ### C. Post-Release Hygiene
