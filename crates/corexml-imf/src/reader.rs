@@ -603,8 +603,6 @@ pub(crate) fn map_xml_err(err: corexml_core::XmlProcessingError) -> ImfError {
 }
 
 fn read_bounded(path: &Path, max_bytes: usize) -> Result<Vec<u8>, ImfError> {
-    use std::io::Read as _;
-
     let meta = fs::symlink_metadata(path)
         .map_err(|_| ImfError::new("IMF_FILE_MISSING", "Referenced IMF file was not found."))?;
     if meta.file_type().is_symlink() {
@@ -619,20 +617,10 @@ fn read_bounded(path: &Path, max_bytes: usize) -> Result<Vec<u8>, ImfError> {
             "IMF XML file exceeds max_xml_bytes.",
         ));
     }
-    let file = fs::File::open(path)
-        .map_err(|_| ImfError::new("IMF_FILE_READ_FAILED", "Failed to open IMF file."))?;
-    let cap = u64::try_from(max_bytes)
-        .unwrap_or(u64::MAX)
-        .saturating_add(1);
-    let mut buf = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0).min(max_bytes));
-    file.take(cap)
-        .read_to_end(&mut buf)
-        .map_err(|_| ImfError::new("IMF_FILE_READ_FAILED", "Failed to read IMF file."))?;
-    if buf.len() > max_bytes {
-        return Err(ImfError::new(
-            "IMF_LIMIT_XML_BYTES",
-            "IMF XML file exceeds max_xml_bytes.",
-        ));
-    }
-    Ok(buf)
+    corexml_core::read_bounded_file(path, max_bytes).map_err(|e| match e.kind {
+        corexml_core::XmlProcessingFailureKind::MaxSizeExceeded => {
+            ImfError::new("IMF_LIMIT_XML_BYTES", "IMF XML file exceeds max_xml_bytes.")
+        }
+        _ => ImfError::new("IMF_FILE_READ_FAILED", "Failed to read IMF file."),
+    })
 }

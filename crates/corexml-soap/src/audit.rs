@@ -8,12 +8,10 @@
 
 use std::fmt;
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
 
-use aws_lc_rs::digest::{SHA256, digest};
 use corexml_crypto::{
     COREXML_SECURITY_TELEMETRY_TARGET, XmlAlgorithmSecurityTier, XmlSecurityAuditEvent,
-    XmlSecurityAuditSink, XmlSecurityFailureKind,
+    XmlSecurityAuditSink, XmlSecurityFailureKind, XmlSecurityTelemetry,
 };
 use tracing::{info, warn};
 
@@ -218,13 +216,7 @@ impl SoapSecurityAuditSink for CollectingAuditSink {
 }
 
 pub(crate) fn sha256_hex_upper(bytes: &[u8]) -> String {
-    let dig = digest(&SHA256, bytes);
-    let mut out = String::with_capacity(64);
-    for b in dig.as_ref() {
-        use std::fmt::Write as _;
-        let _ = write!(out, "{b:02X}");
-    }
-    out
+    corexml_crypto::sha256_hex_upper(bytes)
 }
 
 pub(crate) fn strip_query_from_path(raw: &str) -> String {
@@ -232,10 +224,7 @@ pub(crate) fn strip_query_from_path(raw: &str) -> String {
 }
 
 pub(crate) fn current_unix_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
-        .unwrap_or(0)
+    XmlSecurityTelemetry::current_unix_secs()
 }
 
 pub(crate) fn emit_audit(sink: Option<&dyn SoapSecurityAuditSink>, event: SoapSecurityAuditEvent) {

@@ -249,7 +249,7 @@ impl XmlDetachedResource {
         limits: &XmlSecurityLimits,
     ) -> Result<XmlDetachedDigestResult, XmlSecurityError> {
         limits.validate()?;
-        if reference_uri.to_ascii_lowercase().starts_with("cid:") {
+        if starts_with_ignore_ascii_case(reference_uri, b"cid:") {
             validate_content_id_uri(reference_uri)?;
         } else {
             validate_detached_reference_uri(reference_uri)?;
@@ -594,14 +594,21 @@ fn read_bounded_scrubbed<R: Read>(
     Ok(out)
 }
 
+#[inline]
+pub(crate) fn starts_with_ignore_ascii_case(s: &str, prefix: &[u8]) -> bool {
+    s.as_bytes()
+        .get(..prefix.len())
+        .is_some_and(|p| p.eq_ignore_ascii_case(prefix))
+}
+
 pub(crate) fn validate_content_id_uri(uri: &str) -> Result<(), XmlSecurityError> {
-    let lower = uri.to_ascii_lowercase();
-    let Some(rest) = lower.strip_prefix("cid:") else {
+    if !starts_with_ignore_ascii_case(uri, b"cid:") {
         return Err(XmlSecurityError::new(
             XmlSecurityFailureKind::ProfileMismatch,
             "CXML_SEC_INVALID_CID_URI",
         ));
-    };
+    }
+    let rest = uri.get(4..).unwrap_or("");
     if rest.is_empty()
         || uri.bytes().any(|b| b <= 0x20 || b == 0x7f)
         || uri.contains('#')
@@ -625,13 +632,12 @@ pub(crate) fn validate_detached_reference_uri(uri: &str) -> Result<(), XmlSecuri
             "CXML_SEC_INVALID_DETACHED_URI",
         ));
     }
-    let lower = uri.to_ascii_lowercase();
-    if lower.starts_with("http://")
-        || lower.starts_with("https://")
-        || lower.starts_with("file://")
-        || lower.starts_with("ftp://")
-        || lower.starts_with("data:")
-        || lower.starts_with("cid:")
+    if starts_with_ignore_ascii_case(uri, b"http://")
+        || starts_with_ignore_ascii_case(uri, b"https://")
+        || starts_with_ignore_ascii_case(uri, b"file://")
+        || starts_with_ignore_ascii_case(uri, b"ftp://")
+        || starts_with_ignore_ascii_case(uri, b"data:")
+        || starts_with_ignore_ascii_case(uri, b"cid:")
     {
         return Err(XmlSecurityError::new(
             XmlSecurityFailureKind::ProfileMismatch,

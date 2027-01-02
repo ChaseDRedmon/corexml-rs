@@ -363,7 +363,7 @@ impl OimConverter {
                         ctx_seq = ctx_seq.saturating_add(1);
                         format!("c{ctx_seq}")
                     });
-                if !contexts.contains_key(&cid) {
+                if let std::collections::btree_map::Entry::Vacant(v) = contexts.entry(cid.clone()) {
                     let (scheme, ident) = ent_str.split_once('|').unwrap_or(("", ent_str));
                     let period = parse_oim_period(per_str);
                     let scen_set: HashSet<String> = find_str_array(dims, "stxScenarioDims")
@@ -413,19 +413,16 @@ impl OimConverter {
                             }
                         }
                     }
-                    contexts.insert(
-                        cid.clone(),
-                        XbrlContext {
-                            id: cid.clone(),
-                            entity: XbrlEntity {
-                                scheme: scheme.to_owned(),
-                                identifier: ident.to_owned(),
-                                segment_dimensions: seg_dims,
-                            },
-                            period,
-                            scenario_dimensions: scen_dims,
+                    v.insert(XbrlContext {
+                        id: cid.clone(),
+                        entity: XbrlEntity {
+                            scheme: scheme.to_owned(),
+                            identifier: ident.to_owned(),
+                            segment_dimensions: seg_dims,
                         },
-                    );
+                        period,
+                        scenario_dimensions: scen_dims,
+                    });
                 }
                 Some(cid)
             } else {
@@ -439,9 +436,9 @@ impl OimConverter {
                         unit_seq = unit_seq.saturating_add(1);
                         format!("u{unit_seq}")
                     });
-                if !units.contains_key(&uid) {
-                    units.insert(uid.clone(), parse_unit_oim(&uid, u_str, &namespaces));
-                }
+                units
+                    .entry(uid.clone())
+                    .or_insert_with(|| parse_unit_oim(&uid, u_str, &namespaces));
                 Some(uid)
             } else {
                 None

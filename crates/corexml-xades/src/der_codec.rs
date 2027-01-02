@@ -521,8 +521,7 @@ pub(crate) fn bad_der(code: &'static str) -> XmlSecurityError {
 }
 
 pub(crate) fn format_rfc3339_utc(unix_secs: i64) -> String {
-    let (y, m, d, hh, mm, ss) = civil_from_unix(unix_secs);
-    format!("{y:04}-{m:02}-{d:02}T{hh:02}:{mm:02}:{ss:02}Z")
+    corexml_core::format_rfc3339_utc(unix_secs)
 }
 
 /// Strict parser for `YYYY-MM-DDTHH:MM:SS(.frac)?(Z|±HH:MM)` returning UTC Unix seconds.
@@ -599,48 +598,21 @@ pub(crate) fn parse_strict_rfc3339_utc(s: &str) -> Result<i64, XmlSecurityError>
     Ok(days * 86_400 + hour * 3600 + minute * 60 + second - tz_offset_secs)
 }
 
-fn is_leap_year(y: i64) -> bool {
-    (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0)
-}
-
 fn days_in_month(y: i64, m: i64) -> i64 {
-    match m {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 if is_leap_year(y) => 29,
-        2 => 28,
-        _ => 0,
-    }
+    u32::try_from(m)
+        .map(|m_u32| i64::from(corexml_core::days_in_month(y, m_u32)))
+        .unwrap_or(0)
 }
 
 /// Howard Hinnant civil-from-days algorithm returning `(year, month, day, hour, min, sec)`.
 pub(crate) fn civil_from_unix(unix_secs: i64) -> (i64, u32, u32, u32, u32, u32) {
-    let days = unix_secs.div_euclid(86_400);
-    let secs_of_day = unix_secs.rem_euclid(86_400) as u32;
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = if m <= 2 { y + 1 } else { y };
-    let hh = secs_of_day / 3600;
-    let mm = (secs_of_day % 3600) / 60;
-    let ss = secs_of_day % 60;
-    (year, m as u32, d as u32, hh, mm, ss)
+    corexml_core::civil_from_unix_secs(unix_secs)
 }
 
 fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let y = if month <= 2 { year - 1 } else { year };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let m = month;
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
+    let m = u32::try_from(month).unwrap_or(1);
+    let d = u32::try_from(day).unwrap_or(1);
+    corexml_core::days_from_civil(year, m, d)
 }
 
 #[allow(dead_code)]

@@ -801,7 +801,11 @@ impl SoapAttachmentProcessor {
                             "CXML_ATT_INVALID_CIPHER_REF",
                         )
                     })?;
-                if !cipher_ref.to_ascii_lowercase().starts_with("cid:") {
+                if !cipher_ref
+                    .as_bytes()
+                    .get(..4)
+                    .is_some_and(|p| p.eq_ignore_ascii_case(b"cid:"))
+                {
                     return Err(SoapSecurityError::new(
                         SoapSecurityFailureKind::SecurityViolation,
                         "CXML_ATT_EXTERNAL_CIPHER_REF",
@@ -1327,9 +1331,11 @@ fn detect_cid_digest_algorithm(
     for el in doc.root().descendants(true) {
         if el.namespace_uri() == crate::constants::XMLDSIG_NS
             && el.local_name() == "Reference"
-            && el
-                .attribute("URI", "")
-                .is_some_and(|u| u.to_ascii_lowercase().starts_with("cid:"))
+            && el.attribute("URI", "").is_some_and(|u| {
+                u.as_bytes()
+                    .get(..4)
+                    .is_some_and(|p| p.eq_ignore_ascii_case(b"cid:"))
+            })
             && let Some(dm) = el
                 .first_child_element("DigestMethod", crate::constants::XMLDSIG_NS)
                 .and_then(|m| m.attribute("Algorithm", ""))

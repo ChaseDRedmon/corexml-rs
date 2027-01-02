@@ -72,14 +72,18 @@ impl XbrlInstanceReader {
                     ));
                 }
                 let ctx = parse_context_dom(el)?;
-                if contexts.contains_key(&ctx.id) {
-                    return Err(XbrlError::new(
-                        XbrlFailureKind::DuplicateDefinition,
-                        "CXML_XBRL_DUP_CONTEXT",
-                        "Duplicate xbrli:context id.",
-                    ));
+                match contexts.entry(ctx.id.clone()) {
+                    std::collections::btree_map::Entry::Occupied(_) => {
+                        return Err(XbrlError::new(
+                            XbrlFailureKind::DuplicateDefinition,
+                            "CXML_XBRL_DUP_CONTEXT",
+                            "Duplicate xbrli:context id.",
+                        ));
+                    }
+                    std::collections::btree_map::Entry::Vacant(v) => {
+                        v.insert(ctx);
+                    }
                 }
-                contexts.insert(ctx.id.clone(), ctx);
             } else if ns == NS_XBRLI && local == "unit" {
                 if units.len() >= limits.max_units {
                     return Err(XbrlError::new(
@@ -89,14 +93,18 @@ impl XbrlInstanceReader {
                     ));
                 }
                 let unit = parse_unit_dom(el)?;
-                if units.contains_key(&unit.id) {
-                    return Err(XbrlError::new(
-                        XbrlFailureKind::DuplicateDefinition,
-                        "CXML_XBRL_DUP_UNIT",
-                        "Duplicate xbrli:unit id.",
-                    ));
+                match units.entry(unit.id.clone()) {
+                    std::collections::btree_map::Entry::Occupied(_) => {
+                        return Err(XbrlError::new(
+                            XbrlFailureKind::DuplicateDefinition,
+                            "CXML_XBRL_DUP_UNIT",
+                            "Duplicate xbrli:unit id.",
+                        ));
+                    }
+                    std::collections::btree_map::Entry::Vacant(v) => {
+                        v.insert(unit);
+                    }
                 }
-                units.insert(unit.id.clone(), unit);
             } else if ns == NS_LINK && local == "footnoteLink" {
                 parse_footnote_link(el, &mut footnotes, &mut fact_fn_links)?;
             } else {
@@ -379,18 +387,7 @@ pub(crate) fn parse_context_dom(el: XmlElementView<'_>) -> Result<XbrlContext, X
 }
 
 pub(crate) fn days_in_month(year: u32, month: u32) -> u32 {
-    match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 => {
-            if (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400) {
-                29
-            } else {
-                28
-            }
-        }
-        _ => 0,
-    }
+    corexml_core::days_in_month(i64::from(year), month)
 }
 
 fn parse_iso_xbrl_date_seconds(raw: &str) -> Result<i64, XbrlError> {
@@ -658,13 +655,16 @@ fn parse_footnote_link(
                         )
                     })?
                     .to_owned();
-                if footnotes.contains_key(&id) {
-                    return Err(XbrlError::new(
-                        XbrlFailureKind::DuplicateDefinition,
-                        "CXML_XBRL_DUP_FN",
-                        "Duplicate footnote id.",
-                    ));
-                }
+                let entry = match footnotes.entry(id.clone()) {
+                    std::collections::btree_map::Entry::Occupied(_) => {
+                        return Err(XbrlError::new(
+                            XbrlFailureKind::DuplicateDefinition,
+                            "CXML_XBRL_DUP_FN",
+                            "Duplicate footnote id.",
+                        ));
+                    }
+                    std::collections::btree_map::Entry::Vacant(v) => v,
+                };
                 let lang = ch.attribute("lang", NS_XML).map(str::to_owned);
                 let role = ch.attribute("role", NS_XLINK).map(str::to_owned);
                 let text = ch.inner_text().as_str().trim().to_owned();
@@ -674,15 +674,12 @@ fn parse_footnote_link(
                         .or_default()
                         .push(id.clone());
                 }
-                footnotes.insert(
-                    id.clone(),
-                    XbrlFootnote {
-                        id,
-                        language: lang,
-                        role,
-                        text,
-                    },
-                );
+                entry.insert(XbrlFootnote {
+                    id,
+                    language: lang,
+                    role,
+                    text,
+                });
             }
             _ => {}
         }

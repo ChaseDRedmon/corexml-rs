@@ -28,12 +28,31 @@ pub struct AxumXmlTelemetrySnapshot {
     pub soap_err: u64,
 }
 
-static EXTRACT_OK: AtomicU64 = AtomicU64::new(0);
-static EXTRACT_ERR: AtomicU64 = AtomicU64::new(0);
-static RESPOND_OK: AtomicU64 = AtomicU64::new(0);
-static RESPOND_ERR: AtomicU64 = AtomicU64::new(0);
-static SOAP_OK: AtomicU64 = AtomicU64::new(0);
-static SOAP_ERR: AtomicU64 = AtomicU64::new(0);
+#[repr(align(64))]
+struct CachePaddedAtomicU64(AtomicU64);
+
+impl CachePaddedAtomicU64 {
+    const fn new(v: u64) -> Self {
+        Self(AtomicU64::new(v))
+    }
+
+    #[inline]
+    fn fetch_add(&self, v: u64, ord: Ordering) -> u64 {
+        self.0.fetch_add(v, ord)
+    }
+
+    #[inline]
+    fn load(&self, ord: Ordering) -> u64 {
+        self.0.load(ord)
+    }
+}
+
+static EXTRACT_OK: CachePaddedAtomicU64 = CachePaddedAtomicU64::new(0);
+static EXTRACT_ERR: CachePaddedAtomicU64 = CachePaddedAtomicU64::new(0);
+static RESPOND_OK: CachePaddedAtomicU64 = CachePaddedAtomicU64::new(0);
+static RESPOND_ERR: CachePaddedAtomicU64 = CachePaddedAtomicU64::new(0);
+static SOAP_OK: CachePaddedAtomicU64 = CachePaddedAtomicU64::new(0);
+static SOAP_ERR: CachePaddedAtomicU64 = CachePaddedAtomicU64::new(0);
 
 /// Listener-gated, zero-allocation-when-unobserved operational telemetry for `corexml-axum`.
 #[derive(Debug, Clone, Copy, Default)]

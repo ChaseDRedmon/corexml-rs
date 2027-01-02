@@ -579,23 +579,8 @@ fn is_iso_currency_code(v: &str) -> bool {
     v.len() == 3 && v.bytes().all(|b| b.is_ascii_uppercase())
 }
 
-fn is_leap_year(year: u32) -> bool {
-    (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400)
-}
-
 fn days_in_month(year: u32, month: u32) -> u32 {
-    match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 => {
-            if is_leap_year(year) {
-                29
-            } else {
-                28
-            }
-        }
-        _ => 0,
-    }
+    corexml_core::days_in_month(i64::from(year), month)
 }
 
 fn is_iso_date(v: &str) -> bool {

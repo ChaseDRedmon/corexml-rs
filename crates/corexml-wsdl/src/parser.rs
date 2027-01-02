@@ -1105,11 +1105,12 @@ fn hoist_missing_namespaces(
             if !declared.insert(p) {
                 continue;
             }
+            use std::fmt::Write as _;
             let escaped = escape_xml_attr(decl.uri());
             if p.is_empty() {
-                additions.push_str(&format!(" xmlns=\"{escaped}\""));
+                let _ = write!(additions, " xmlns=\"{escaped}\"");
             } else {
-                additions.push_str(&format!(" xmlns:{p}=\"{escaped}\""));
+                let _ = write!(additions, " xmlns:{p}=\"{escaped}\"");
             }
         }
     }

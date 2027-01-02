@@ -189,16 +189,18 @@ pub fn parse_multipart_related_content_type(
             "CXML_HTTP_MISSING_MTOM_TYPE",
         ));
     };
-    let lower_root = root_type.to_ascii_lowercase();
-    if !matches!(
-        lower_root.as_str(),
-        "application/xop+xml" | "application/soap+xml" | "text/xml"
-    ) {
+    let canonical_root = if root_type.eq_ignore_ascii_case("application/xop+xml") {
+        "application/xop+xml"
+    } else if root_type.eq_ignore_ascii_case("application/soap+xml") {
+        "application/soap+xml"
+    } else if root_type.eq_ignore_ascii_case("text/xml") {
+        "text/xml"
+    } else {
         return Err(HttpXmlError::new(
             HttpXmlFailureKind::UnsupportedMediaType,
             "CXML_HTTP_UNSUPPORTED_MTOM_TYPE",
         ));
-    }
+    };
     let Some(boundary) = parsed.param("boundary").filter(|b| !b.is_empty()) else {
         return Err(HttpXmlError::new(
             HttpXmlFailureKind::InvalidMediaType,
@@ -215,7 +217,7 @@ pub fn parse_multipart_related_content_type(
     let start_info = parsed.param("start-info").map(str::to_owned);
     Ok(MultipartRelatedContentType {
         boundary: boundary.to_owned(),
-        root_type: lower_root,
+        root_type: canonical_root.to_owned(),
         start,
         start_info,
     })

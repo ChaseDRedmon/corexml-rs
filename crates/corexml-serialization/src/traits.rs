@@ -1006,10 +1006,10 @@ impl XmlScalarSerialize for XsdDateTime {
             if off == 0 {
                 s.push('Z');
             } else {
+                use std::fmt::Write as _;
                 let sign = if off < 0 { '-' } else { '+' };
                 let abs = off.unsigned_abs();
-                s.push(sign);
-                s.push_str(&format!("{:02}:{:02}", abs / 60, abs % 60));
+                let _ = write!(s, "{sign}{:02}:{:02}", abs / 60, abs % 60);
             }
         }
         Ok(scrubbed_string(&s))
@@ -1053,32 +1053,33 @@ impl XmlScalarSerialize for XsdDuration {
         &self,
         _options: &XmlSerializerOptions,
     ) -> Result<ScrubbedString, XmlSerializerError> {
+        use std::fmt::Write as _;
         let mut s = String::new();
         if self.negative {
             s.push('-');
         }
         s.push('P');
         if self.years > 0 {
-            s.push_str(&format!("{}Y", self.years));
+            let _ = write!(s, "{}Y", self.years);
         }
         if self.months > 0 {
-            s.push_str(&format!("{}M", self.months));
+            let _ = write!(s, "{}M", self.months);
         }
         if self.days > 0 {
-            s.push_str(&format!("{}D", self.days));
+            let _ = write!(s, "{}D", self.days);
         }
         let has_time =
             self.hours > 0 || self.minutes > 0 || self.seconds > 0 || self.nanoseconds > 0;
         if has_time {
             s.push('T');
             if self.hours > 0 {
-                s.push_str(&format!("{}H", self.hours));
+                let _ = write!(s, "{}H", self.hours);
             }
             if self.minutes > 0 {
-                s.push_str(&format!("{}M", self.minutes));
+                let _ = write!(s, "{}M", self.minutes);
             }
             if self.seconds > 0 || self.nanoseconds > 0 {
-                s.push_str(&format!("{}", self.seconds));
+                let _ = write!(s, "{}", self.seconds);
                 if self.nanoseconds > 0 {
                     let frac = format!("{:09}", self.nanoseconds);
                     s.push('.');

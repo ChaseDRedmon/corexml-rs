@@ -94,24 +94,24 @@ impl InlineXbrlExtractor {
                                 )
                             })?
                             .to_owned();
-                        if footnotes.contains_key(&fid) {
-                            return Err(XbrlError::new(
-                                XbrlFailureKind::DuplicateDefinition,
-                                "CXML_IXBRL_DUP_FN_ID",
-                                "Duplicate ix:footnote id.",
-                            ));
-                        }
+                        let entry = match footnotes.entry(fid.clone()) {
+                            std::collections::btree_map::Entry::Occupied(_) => {
+                                return Err(XbrlError::new(
+                                    XbrlFailureKind::DuplicateDefinition,
+                                    "CXML_IXBRL_DUP_FN_ID",
+                                    "Duplicate ix:footnote id.",
+                                ));
+                            }
+                            std::collections::btree_map::Entry::Vacant(v) => v,
+                        };
                         let lang = resolve_inherited_xml_lang(el);
                         let text = extract_text_without_excluded(el, false, limits)?;
-                        footnotes.insert(
-                            fid.clone(),
-                            XbrlFootnote {
-                                id: fid,
-                                language: lang,
-                                role: el.attribute("footnoteRole", "").map(str::to_owned),
-                                text,
-                            },
-                        );
+                        entry.insert(XbrlFootnote {
+                            id: fid,
+                            language: lang,
+                            role: el.attribute("footnoteRole", "").map(str::to_owned),
+                            text,
+                        });
                     }
                     "relationship" => {
                         if let (Some(from_refs), Some(to_refs)) =
@@ -149,14 +149,18 @@ impl InlineXbrlExtractor {
                         ));
                     }
                     let ctx = parse_context_dom(el)?;
-                    if contexts.contains_key(&ctx.id) {
-                        return Err(XbrlError::new(
-                            XbrlFailureKind::DuplicateDefinition,
-                            "CXML_XBRL_DUP_CONTEXT",
-                            "Duplicate xbrli:context id.",
-                        ));
+                    match contexts.entry(ctx.id.clone()) {
+                        std::collections::btree_map::Entry::Occupied(_) => {
+                            return Err(XbrlError::new(
+                                XbrlFailureKind::DuplicateDefinition,
+                                "CXML_XBRL_DUP_CONTEXT",
+                                "Duplicate xbrli:context id.",
+                            ));
+                        }
+                        std::collections::btree_map::Entry::Vacant(v) => {
+                            v.insert(ctx);
+                        }
                     }
-                    contexts.insert(ctx.id.clone(), ctx);
                 } else if el.local_name() == "unit" {
                     if units.len() >= limits.max_units {
                         return Err(XbrlError::new(
@@ -166,14 +170,18 @@ impl InlineXbrlExtractor {
                         ));
                     }
                     let unit = parse_unit_dom(el)?;
-                    if units.contains_key(&unit.id) {
-                        return Err(XbrlError::new(
-                            XbrlFailureKind::DuplicateDefinition,
-                            "CXML_XBRL_DUP_UNIT",
-                            "Duplicate xbrli:unit id.",
-                        ));
+                    match units.entry(unit.id.clone()) {
+                        std::collections::btree_map::Entry::Occupied(_) => {
+                            return Err(XbrlError::new(
+                                XbrlFailureKind::DuplicateDefinition,
+                                "CXML_XBRL_DUP_UNIT",
+                                "Duplicate xbrli:unit id.",
+                            ));
+                        }
+                        std::collections::btree_map::Entry::Vacant(v) => {
+                            v.insert(unit);
+                        }
                     }
-                    units.insert(unit.id.clone(), unit);
                 }
             }
         }

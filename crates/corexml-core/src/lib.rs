@@ -7,6 +7,7 @@ pub mod chars;
 pub mod encoding;
 pub mod error;
 pub mod options;
+pub mod path;
 pub mod reader;
 pub mod retry;
 pub mod scalar;
@@ -41,15 +42,20 @@ pub use options::{
     DEFAULT_MAX_NAME_LENGTH, DEFAULT_MAX_NAMESPACE_DECLARATIONS, Utf8XmlReaderOptions,
     Utf8XmlWriterOptions, Xml10Edition, XmlVersion,
 };
+pub use path::{
+    RelativePathPolicy, RelativePathViolation, read_bounded_file, read_bounded_reader,
+    validate_relative_path,
+};
 pub use reader::{
     BufReadXmlReader, Utf8XmlReader, XmlAttribute, XmlDecl, XmlEvent, XmlNamespaceDecl,
     read_xml_prefix_until,
 };
 pub use retry::{MIN_BACKOFF_BYTES, XmlIncompleteWaitKind, XmlStreamingRetryState};
 pub use scalar::{
-    XsdDateTime, XsdDuration, decode_strict_base64, decode_strict_base64_budgeted,
-    decode_xsd_base64, encode_xsd_base64, has_canonical_base64_padding, parse_xsd_bool,
-    parse_xsd_datetime, parse_xsd_duration, parse_xsi_nil,
+    XsdDateTime, XsdDuration, civil_from_days, civil_from_unix_secs, days_from_civil,
+    days_in_month, decode_strict_base64, decode_strict_base64_budgeted, decode_xsd_base64,
+    encode_xsd_base64, format_rfc3339_utc, has_canonical_base64_padding, is_leap_year,
+    parse_xsd_bool, parse_xsd_datetime, parse_xsd_duration, parse_xsi_nil,
 };
 pub use schema_projection::{
     SCHEMA_PROJECTION_MAX_MEMBERS, SCHEMA_PROJECTION_MAX_NAME_LEN,
@@ -571,5 +577,63 @@ mod tests {
         let empty = decode_strict_base64_budgeted("", &mut b2, false);
         assert!(empty.is_ok_and(|buf| buf.is_empty()));
         assert_eq!(b2, 16);
+    }
+
+    #[test]
+    fn civil_date_and_rfc3339_helpers_handle_epoch_leap_and_negative_unix() {
+        assert!(is_leap_year(2000));
+        assert!(is_leap_year(2024));
+        assert!(!is_leap_year(1900));
+        assert!(!is_leap_year(2100));
+        assert_eq!(days_in_month(2024, 2), 29);
+        assert_eq!(days_in_month(2023, 2), 28);
+        assert_eq!(days_in_month(2024, 13), 0);
+
+        assert_eq!(days_from_civil(1970, 1, 1), 0);
+        assert_eq!(civil_from_days(0), (1970, 1, 1));
+        assert_eq!(format_rfc3339_utc(0), "1970-01-01T00:00:00Z");
+        assert_eq!(format_rfc3339_utc(-1), "1969-12-31T23:59:59Z");
+        assert_eq!(
+            format_rfc3339_utc(days_from_civil(2026, 12, 31) * 86_400 + 86_399),
+            "2026-12-31T23:59:59Z"
+        );
+    }
+
+    #[test]
+    fn relative_path_policy_and_bounded_reader_enforce_invariants() {
+        let pol = RelativePathPolicy::default();
+        assert!(validate_relative_path("schemas/niem/core.xsd", &pol).is_ok());
+        assert_eq!(
+            validate_relative_path("", &pol),
+            Err(RelativePathViolation::Empty)
+        );
+        assert_eq!(
+            validate_relative_path("/etc/passwd", &pol),
+            Err(RelativePathViolation::AbsoluteOrLeadingSlash)
+        );
+        assert_eq!(
+            validate_relative_path("a/../b", &pol),
+            Err(RelativePathViolation::ParentTraversal)
+        );
+        assert_eq!(
+            validate_relative_path("a\\b", &pol),
+            Err(RelativePathViolation::Backslash)
+        );
+        assert_eq!(
+            validate_relative_path("C:foo", &pol),
+            Err(RelativePathViolation::WindowsDriveOrColon)
+        );
+        assert_eq!(
+            validate_relative_path("a\0b", &pol),
+            Err(RelativePathViolation::ControlCharacter)
+        );
+
+        let exact = read_bounded_reader(std::io::Cursor::new(b"hello"), 5);
+        assert_eq!(exact.as_deref(), Ok(b"hello".as_slice()));
+        let over = read_bounded_reader(std::io::Cursor::new(b"hello!"), 5);
+        assert_eq!(
+            over.err().map(|e| e.kind),
+            Some(XmlProcessingFailureKind::MaxSizeExceeded)
+        );
     }
 }

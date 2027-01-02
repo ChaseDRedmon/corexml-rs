@@ -1029,19 +1029,18 @@ fn verify_reference(
         (Some(target_id), bytes)
     } else {
         // Permanently reject external network/file URI schemes.
-        let lower = uri.to_ascii_lowercase();
-        if lower.starts_with("http://")
-            || lower.starts_with("https://")
-            || lower.starts_with("file://")
-            || lower.starts_with("ftp://")
-            || lower.starts_with("data:")
+        if crate::detached::starts_with_ignore_ascii_case(uri, b"http://")
+            || crate::detached::starts_with_ignore_ascii_case(uri, b"https://")
+            || crate::detached::starts_with_ignore_ascii_case(uri, b"file://")
+            || crate::detached::starts_with_ignore_ascii_case(uri, b"ftp://")
+            || crate::detached::starts_with_ignore_ascii_case(uri, b"data:")
         {
             return Err(XmlSecurityError::new(
                 XmlSecurityFailureKind::ProfileMismatch,
                 "CXML_SEC_EXTERNAL_URI_FORBIDDEN",
             ));
         }
-        let is_cid = lower.starts_with("cid:");
+        let is_cid = crate::detached::starts_with_ignore_ascii_case(uri, b"cid:");
         if is_cid {
             validate_content_id_uri(uri)?;
             if let Some((_, opts)) = resolver_ctx
@@ -1793,12 +1792,11 @@ pub fn sign_detached_xml(
     }
     let mut refs = Vec::with_capacity(references.len());
     for &(uri, data) in references {
-        let lower = uri.to_ascii_lowercase();
-        if lower.starts_with("http://")
-            || lower.starts_with("https://")
-            || lower.starts_with("file://")
-            || lower.starts_with("ftp://")
-            || lower.starts_with("data:")
+        if crate::detached::starts_with_ignore_ascii_case(uri, b"http://")
+            || crate::detached::starts_with_ignore_ascii_case(uri, b"https://")
+            || crate::detached::starts_with_ignore_ascii_case(uri, b"file://")
+            || crate::detached::starts_with_ignore_ascii_case(uri, b"ftp://")
+            || crate::detached::starts_with_ignore_ascii_case(uri, b"data:")
         {
             return Err(XmlSecurityError::new(
                 XmlSecurityFailureKind::ProfileMismatch,

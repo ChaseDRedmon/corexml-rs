@@ -1496,17 +1496,20 @@ pub(crate) fn sign_wssec_as4_envelope(
         ));
     }
 
+    use std::fmt::Write as _;
     let sig_alg = signer.algorithm();
     let mut si_xml = String::with_capacity(512);
-    si_xml.push_str(&format!(
+    let _ = write!(
+        si_xml,
         r#"<ds:SignedInfo xmlns:ds="{XMLDSIG_NS}"><ds:CanonicalizationMethod Algorithm="{EXC_C14N_URI}"/><ds:SignatureMethod Algorithm="{}"/>"#,
         sig_alg.uri()
-    ));
+    );
     for (uri, b64_dig, transform_uri) in &xml_refs {
-        si_xml.push_str(&format!(
+        let _ = write!(
+            si_xml,
             r#"<ds:Reference URI="{uri}"><ds:Transforms><ds:Transform Algorithm="{transform_uri}"/></ds:Transforms><ds:DigestMethod Algorithm="{}"/><ds:DigestValue>{b64_dig}</ds:DigestValue></ds:Reference>"#,
             digest_alg.uri()
-        ));
+        );
     }
     si_xml.push_str("</ds:SignedInfo>");
 

@@ -391,11 +391,11 @@ pub fn negotiate_fhir_accept(
         let Some(media_part) = parts.next() else {
             return Err(StatusCode::BAD_REQUEST);
         };
-        let Some((r_type, r_sub)) = media_part.trim().split_once('/') else {
+        let Some((raw_type, raw_sub)) = media_part.trim().split_once('/') else {
             return Err(StatusCode::BAD_REQUEST);
         };
-        let r_type = r_type.trim().to_ascii_lowercase();
-        let r_sub = r_sub.trim().to_ascii_lowercase();
+        let r_type = raw_type.trim();
+        let r_sub = raw_sub.trim();
         if r_type.is_empty() || r_sub.is_empty() || (r_type == "*" && r_sub != "*") {
             return Err(StatusCode::BAD_REQUEST);
         }
@@ -412,17 +412,19 @@ pub fn negotiate_fhir_accept(
             let Some((k, v)) = p.split_once('=') else {
                 return Err(StatusCode::BAD_REQUEST);
             };
-            let key = k.trim().to_ascii_lowercase();
+            let key = k.trim();
             let val = v.trim();
-            if key == "q" {
+            if key.eq_ignore_ascii_case("q") {
                 q = parse_qvalue(val)?;
                 saw_q = true;
             } else if !saw_q {
                 param_count = param_count.saturating_add(1);
-                let ok = match key.as_str() {
-                    "charset" => val.eq_ignore_ascii_case("utf-8"),
-                    "fhirversion" => val.trim() == "4.0",
-                    _ => false,
+                let ok = if key.eq_ignore_ascii_case("charset") {
+                    val.eq_ignore_ascii_case("utf-8")
+                } else if key.eq_ignore_ascii_case("fhirversion") {
+                    val.trim() == "4.0"
+                } else {
+                    false
                 };
                 if !ok {
                     param_matches = false;
@@ -432,15 +434,16 @@ pub fn negotiate_fhir_accept(
         if !param_matches {
             continue;
         }
-        let base_spec = if r_type == tgt_type && r_sub == tgt_sub {
-            3usize
-        } else if r_type == tgt_type && r_sub == "*" {
-            2usize
-        } else if r_type == "*" && r_sub == "*" {
-            1usize
-        } else {
-            continue;
-        };
+        let base_spec =
+            if r_type.eq_ignore_ascii_case(tgt_type) && r_sub.eq_ignore_ascii_case(tgt_sub) {
+                3usize
+            } else if r_type.eq_ignore_ascii_case(tgt_type) && r_sub == "*" {
+                2usize
+            } else if r_type == "*" && r_sub == "*" {
+                1usize
+            } else {
+                continue;
+            };
         let spec = base_spec.saturating_mul(16).saturating_add(param_count);
         match best_spec {
             None => {

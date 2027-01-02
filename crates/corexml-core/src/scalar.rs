@@ -95,7 +95,8 @@ pub fn parse_xsd_datetime(value: &str) -> Result<XsdDateTime, XmlProcessingError
     if !(1..=9999).contains(&year_u16) || !(1..=12).contains(&month_u8) {
         return Err(bad());
     }
-    let max_day = days_in_month(year_u16, month_u8);
+    let max_day =
+        u8::try_from(days_in_month(i64::from(year_u16), u32::from(month_u8))).unwrap_or(0);
     if !(1..=max_day).contains(&day_u8) {
         return Err(bad());
     }
@@ -551,11 +552,15 @@ fn parse_fixed_digits(bytes: &[u8]) -> Result<u32, XmlProcessingError> {
     Ok(acc)
 }
 
-const fn is_leap_year(year: u16) -> bool {
-    (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400)
+/// Returns `true` when `year` is a proleptic Gregorian leap year.
+#[must_use]
+pub const fn is_leap_year(year: i64) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
 }
 
-const fn days_in_month(year: u16, month: u8) -> u8 {
+/// Returns the number of calendar days in `(year, month)` (`1..=12`), or `0` for invalid months.
+#[must_use]
+pub const fn days_in_month(year: i64, month: u32) -> u32 {
     match month {
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
         4 | 6 | 9 | 11 => 30,
@@ -563,4 +568,61 @@ const fn days_in_month(year: u16, month: u8) -> u8 {
         2 => 28,
         _ => 0,
     }
+}
+
+/// Converts a proleptic Gregorian civil date `(year, month, day)` to signed days since
+/// `1970-01-01` (Howard Hinnant algorithm).
+#[must_use]
+pub const fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let y = year - if month <= 2 { 1 } else { 0 };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u64;
+    let m = month as u64;
+    let d = day as u64;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + (doe as i64) - 719_468
+}
+
+/// Converts signed days since `1970-01-01` to a proleptic Gregorian civil date
+/// `(year, month, day)` (Howard Hinnant algorithm).
+#[must_use]
+pub const fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days.saturating_add(719_468);
+    let era = if z >= 0 { z } else { z.saturating_sub(146_096) } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + if m <= 2 { 1 } else { 0 };
+    (year, m as u32, d as u32)
+}
+
+/// Converts a UTC Unix timestamp in seconds (including pre-1970 negative timestamps) to
+/// `(year, month, day, hour, minute, second)`.
+#[must_use]
+pub const fn civil_from_unix_secs(unix_secs: i64) -> (i64, u32, u32, u32, u32, u32) {
+    let days = unix_secs.div_euclid(86_400);
+    let sod = unix_secs.rem_euclid(86_400) as u32;
+    let (year, month, day) = civil_from_days(days);
+    let hour = sod / 3_600;
+    let minute = (sod % 3_600) / 60;
+    let second = sod % 60;
+    (year, month, day, hour, minute, second)
+}
+
+/// Formats a UTC Unix timestamp in seconds as canonical RFC 3339 (`YYYY-MM-DDTHH:MM:SSZ`).
+#[must_use]
+pub fn format_rfc3339_utc(unix_secs: i64) -> String {
+    use std::fmt::Write as _;
+    let (year, month, day, hour, minute, second) = civil_from_unix_secs(unix_secs);
+    let mut out = String::with_capacity(20);
+    let _ = write!(
+        out,
+        "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z"
+    );
+    out
 }

@@ -44,8 +44,27 @@ pub struct SoapPipelineTelemetrySnapshot {
     pub requests_fault: u64,
 }
 
-static PIPELINE_REQUESTS_OK: AtomicU64 = AtomicU64::new(0);
-static PIPELINE_REQUESTS_FAULT: AtomicU64 = AtomicU64::new(0);
+#[repr(align(64))]
+struct CachePaddedAtomicU64(AtomicU64);
+
+impl CachePaddedAtomicU64 {
+    const fn new(v: u64) -> Self {
+        Self(AtomicU64::new(v))
+    }
+
+    #[inline]
+    fn fetch_add(&self, v: u64, ord: Ordering) -> u64 {
+        self.0.fetch_add(v, ord)
+    }
+
+    #[inline]
+    fn load(&self, ord: Ordering) -> u64 {
+        self.0.load(ord)
+    }
+}
+
+static PIPELINE_REQUESTS_OK: CachePaddedAtomicU64 = CachePaddedAtomicU64::new(0);
+static PIPELINE_REQUESTS_FAULT: CachePaddedAtomicU64 = CachePaddedAtomicU64::new(0);
 
 /// Privacy-safe, listener-gated operational telemetry for [`SoapEnvelopeAndWsaLayer`].
 #[derive(Debug, Clone, Copy, Default)]

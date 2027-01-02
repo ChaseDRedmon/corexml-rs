@@ -1243,7 +1243,11 @@ impl WsSecuritySoapProtector {
                 }
                 verified_nodes.insert(resolved_el.node_id(), canon);
                 verified_reference_uris.push(uri.to_owned());
-            } else if uri.to_ascii_lowercase().starts_with("cid:") {
+            } else if uri
+                .as_bytes()
+                .get(..4)
+                .is_some_and(|p| p.eq_ignore_ascii_case(b"cid:"))
+            {
                 let Some(cid_exp) = cid_expectation else {
                     return Err(SoapSecurityError::new(
                         SoapSecurityFailureKind::SecurityViolation,
