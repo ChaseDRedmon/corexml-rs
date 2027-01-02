@@ -5,6 +5,7 @@ use corexml_crypto::{XmlSecurityError, XmlSecurityFailureKind};
 use thiserror::Error;
 
 /// High-level failure category for SAML 2.0 parsing, binding, metadata, and verification.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Saml2FailureKind {
     /// Malformed XML, invalid timestamp, invalid ID, or invalid encoding.

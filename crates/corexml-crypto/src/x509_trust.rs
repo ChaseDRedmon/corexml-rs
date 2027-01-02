@@ -36,6 +36,7 @@ const RECOGNIZED_CRITICAL_EXT_OIDS: &[&str] = &[
 ];
 
 /// Offline revocation enforcement mode for [`X509ChainTrustPolicy`].
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum X509RevocationPolicy {
     /// Fail-closed offline CRL verification using caller-supplied `offline_crls_der` (default).

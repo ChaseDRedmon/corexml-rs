@@ -343,21 +343,57 @@ pub fn parse_xsd_duration(value: &str) -> Result<XsdDuration, XmlProcessingError
     Ok(dur)
 }
 
-/// Strictly decodes an XML Schema `xs:base64Binary` string into a [`ScrubbedBuf`].
-///
-/// Strips XML whitespace, enforces `max_decoded_bytes` prior to allocation, and rejects
-/// non-canonical trailing padding bits (RFC 4648 §3.5).
-pub fn decode_xsd_base64(
-    value: &str,
+#[inline]
+const fn is_canonical_padding_tail(last3: u8, last2: u8, last1: u8) -> bool {
+    if last1 != b'=' {
+        return true;
+    }
+    if last2 == b'=' {
+        return matches!(last3, b'A' | b'Q' | b'g' | b'w');
+    }
+    matches!(
+        last2,
+        b'A' | b'E'
+            | b'I'
+            | b'M'
+            | b'Q'
+            | b'U'
+            | b'Y'
+            | b'c'
+            | b'g'
+            | b'k'
+            | b'o'
+            | b's'
+            | b'w'
+            | b'0'
+            | b'4'
+            | b'8'
+    )
+}
+
+fn decode_base64_inner(
+    input: &str,
     max_decoded_bytes: usize,
+    allow_whitespace: bool,
 ) -> Result<ScrubbedBuf, XmlProcessingError> {
-    let bytes = value.as_bytes();
+    let bytes = input.as_bytes();
     let mut non_ws_len = 0usize;
+    let mut saw_ws = false;
     let mut last1 = b'\0';
     let mut last2 = b'\0';
+    let mut last3 = b'\0';
     for &b in bytes {
-        if !is_xml_whitespace(b) {
+        if is_xml_whitespace(b) {
+            if !allow_whitespace {
+                return Err(XmlProcessingError::with_static_message(
+                    XmlProcessingFailureKind::MalformedXml,
+                    "Invalid Base64 encoding.",
+                ));
+            }
+            saw_ws = true;
+        } else {
             non_ws_len = non_ws_len.saturating_add(1);
+            last3 = last2;
             last2 = last1;
             last1 = b;
         }
@@ -369,6 +405,12 @@ pub fn decode_xsd_base64(
         return Err(XmlProcessingError::with_static_message(
             XmlProcessingFailureKind::MalformedXml,
             "Invalid xs:base64Binary length.",
+        ));
+    }
+    if !is_canonical_padding_tail(last3, last2, last1) {
+        return Err(XmlProcessingError::with_static_message(
+            XmlProcessingFailureKind::MalformedXml,
+            "Non-canonical Base64 padding.",
         ));
     }
     let pad = if last1 == b'=' && last2 == b'=' {
@@ -389,7 +431,7 @@ pub fn decode_xsd_base64(
     }
 
     // `base64::engine::general_purpose::STANDARD` enforces strict canonical trailing bits.
-    let decoded = if non_ws_len == bytes.len() {
+    let decoded = if !saw_ws {
         STANDARD.decode(bytes).map_err(|_| {
             XmlProcessingError::with_static_message(
                 XmlProcessingFailureKind::MalformedXml,
@@ -418,8 +460,19 @@ pub fn decode_xsd_base64(
     Ok(ScrubbedBuf::from_vec(decoded))
 }
 
-/// Returns `true` when `input` (ignoring ASCII whitespace) has a valid Base64 length multiple
-/// of 4 and canonical zeroed trailing padding bits per RFC 4648 §3.5.
+/// Strictly decodes an XML Schema `xs:base64Binary` string into a [`ScrubbedBuf`].
+///
+/// Strips XML whitespace (` `, `\t`, `\r`, `\n`), enforces `max_decoded_bytes` prior to
+/// allocation, and rejects non-canonical trailing padding bits (RFC 4648 §3.5) in a single pass.
+pub fn decode_xsd_base64(
+    value: &str,
+    max_decoded_bytes: usize,
+) -> Result<ScrubbedBuf, XmlProcessingError> {
+    decode_base64_inner(value, max_decoded_bytes, true)
+}
+
+/// Returns `true` when `input` (ignoring XML whitespace ` `, `\t`, `\r`, `\n`) has a valid
+/// Base64 length multiple of 4 and canonical zeroed trailing padding bits per RFC 4648 §3.5.
 #[must_use]
 pub fn has_canonical_base64_padding(input: &str) -> bool {
     let mut non_ws_len = 0usize;
@@ -427,7 +480,7 @@ pub fn has_canonical_base64_padding(input: &str) -> bool {
     let mut last2 = b'\0';
     let mut last3 = b'\0';
     for b in input.bytes() {
-        if !b.is_ascii_whitespace() {
+        if !is_xml_whitespace(b) {
             non_ws_len = non_ws_len.saturating_add(1);
             last3 = last2;
             last2 = last1;
@@ -440,55 +493,21 @@ pub fn has_canonical_base64_padding(input: &str) -> bool {
     if non_ws_len < 4 || !non_ws_len.is_multiple_of(4) {
         return false;
     }
-    if last1 != b'=' {
-        return true;
-    }
-    if last2 == b'=' {
-        return matches!(last3, b'A' | b'Q' | b'g' | b'w');
-    }
-    matches!(
-        last2,
-        b'A' | b'E'
-            | b'I'
-            | b'M'
-            | b'Q'
-            | b'U'
-            | b'Y'
-            | b'c'
-            | b'g'
-            | b'k'
-            | b'o'
-            | b's'
-            | b'w'
-            | b'0'
-            | b'4'
-            | b'8'
-    )
+    is_canonical_padding_tail(last3, last2, last1)
 }
 
 /// Strictly decodes RFC 4648 Base64 into a zero-on-drop [`ScrubbedBuf`] enforcing canonical
-/// padding bits and `max_decoded_bytes` prior to allocation.
+/// padding bits and `max_decoded_bytes` prior to allocation in a single pass.
 ///
-/// Unlike [`decode_xsd_base64`], rejects any whitespace characters inside `input` when
-/// `allow_whitespace` is `false`.
+/// Unlike [`decode_xsd_base64`], rejects any XML whitespace characters inside `input` when
+/// `allow_whitespace` is `false` (non-XML control characters such as `\x0B`/`\x0C` are always
+/// rejected).
 pub fn decode_strict_base64(
     input: &str,
     max_decoded_bytes: usize,
     allow_whitespace: bool,
 ) -> Result<ScrubbedBuf, XmlProcessingError> {
-    if !allow_whitespace && input.bytes().any(|b| b.is_ascii_whitespace()) {
-        return Err(XmlProcessingError::with_static_message(
-            XmlProcessingFailureKind::MalformedXml,
-            "Invalid Base64 encoding.",
-        ));
-    }
-    if !has_canonical_base64_padding(input) {
-        return Err(XmlProcessingError::with_static_message(
-            XmlProcessingFailureKind::MalformedXml,
-            "Non-canonical Base64 padding.",
-        ));
-    }
-    decode_xsd_base64(input, max_decoded_bytes)
+    decode_base64_inner(input, max_decoded_bytes, allow_whitespace)
 }
 
 /// Strictly decodes RFC 4648 Base64 into a zero-on-drop [`ScrubbedBuf`] while enforcing and

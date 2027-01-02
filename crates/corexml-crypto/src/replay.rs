@@ -18,6 +18,7 @@ use crate::error::{XmlSecurityError, XmlSecurityFailureKind};
 pub type ReplayBoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Outcome of an atomic replay check-and-record operation.
+#[must_use]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum XmlReplayCheckOutcome {
     /// Key had not been observed (or had expired) and has now been recorded.
@@ -79,6 +80,28 @@ fn encode_upper_hex(bytes: &[u8]) -> String {
 pub trait XmlReplayCache: fmt::Debug + Send + Sync {
     /// Atomically checks whether `key_sha256` is currently active at `now_unix`, recording it until
     /// `expires_at_unix` if not yet observed.
+    ///
+    /// **Parameter order:** `(key_sha256, expires_at_unix, now_unix)` — `expires_at_unix` comes
+    /// **before** `now_unix`.
+    ///
+    /// # Example
+    /// ```
+    /// use corexml_crypto::{
+    ///     BoundedXmlReplayCache, XmlReplayCache, XmlReplayCheckOutcome, compute_replay_key_sha256,
+    /// };
+    ///
+    /// let cache = BoundedXmlReplayCache::new(1024);
+    /// let key = compute_replay_key_sha256("soap:msg", &["urn:uuid:example-1"]);
+    /// let now_unix = 1_750_000_000;
+    /// let expires_at_unix = now_unix + 300;
+    ///
+    /// // Note: `expires_at_unix` precedes `now_unix`.
+    /// let first = cache.check_and_record(key, expires_at_unix, now_unix).unwrap();
+    /// assert_eq!(first, XmlReplayCheckOutcome::Accepted);
+    ///
+    /// let second = cache.check_and_record(key, expires_at_unix, now_unix + 1).unwrap();
+    /// assert_eq!(second, XmlReplayCheckOutcome::Replayed);
+    /// ```
     fn check_and_record(
         &self,
         key_sha256: [u8; 32],

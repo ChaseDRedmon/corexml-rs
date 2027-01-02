@@ -4,6 +4,7 @@
 use thiserror::Error;
 
 /// Classification of bounded XML processing failures.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum XmlProcessingFailureKind {
     /// A general or unclassified XML processing failure.

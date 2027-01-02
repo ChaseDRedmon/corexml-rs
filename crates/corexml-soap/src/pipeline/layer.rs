@@ -297,7 +297,7 @@ pub(crate) fn parse_framed_request(
     let parsed = parse_soap_envelope(&framed.root_xml, config)?;
     if config.validate_http_action_header
         && !parsed.wsa.action.is_empty()
-        && let Some(http_action) = extract_http_content_type_action(&framed.content_type)
+        && let Some(http_action) = extract_http_content_type_action(&framed.content_type)?
         && !http_action.is_empty()
         && http_action != parsed.wsa.action
     {
@@ -317,19 +317,31 @@ pub(crate) fn parse_framed_request(
     }))
 }
 
-fn extract_http_content_type_action(content_type: &str) -> Option<String> {
-    let parsed = corexml_http::parse_media_type(content_type).ok()?;
+fn extract_http_content_type_action(content_type: &str) -> Result<Option<String>, SoapFault> {
+    let Ok(parsed) = corexml_http::parse_media_type(content_type) else {
+        return Ok(None);
+    };
     let essence = parsed.essence();
     if essence == "application/soap+xml" {
-        return parsed.param("action").map(str::to_owned);
+        return Ok(parsed.param("action").map(str::to_owned));
     }
-    if essence == "multipart/related"
-        && let Some(start_info) = parsed.param("start-info")
-    {
-        let inner = corexml_http::parse_media_type(start_info).ok()?;
-        return inner.param("action").map(str::to_owned);
+    if essence == "multipart/related" {
+        let top_action = parsed.param("action").map(str::to_owned);
+        let start_info_action = parsed
+            .param("start-info")
+            .and_then(|si| corexml_http::parse_media_type(si).ok())
+            .and_then(|inner| inner.param("action").map(str::to_owned));
+        return match (top_action, start_info_action) {
+            (Some(top), Some(si)) if top != si => Err(SoapFault::invalid_addressing_header(
+                Some(QName::new(WSA_NS, "Action")),
+                "Conflicting action parameters in multipart/related Content-Type and start-info",
+            )),
+            (Some(top), _) => Ok(Some(top)),
+            (None, Some(si)) => Ok(Some(si)),
+            (None, None) => Ok(None),
+        };
     }
-    None
+    Ok(None)
 }
 
 /// Layer 3 Tower [`Layer`] enforcing hardened SOAP 1.2 envelope parsing,

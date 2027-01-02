@@ -2536,6 +2536,15 @@ pub fn validate_xml_fragment(
 /// Always enforces `allow_dtd = false`, rejects XML declarations and processing instructions
 /// with [`XmlProcessingFailureKind::MalformedXml`], omits comments, and replays start/end
 /// elements, namespace declarations, attributes, text, and CDATA with lazy unescaping.
+///
+/// # Security / Signature Warning
+///
+/// Re-serializing an **already-signed** XML fragment (such as a signed SAML 2.0 assertion or
+/// XMLDSig subtree) through [`crate::writer::Utf8XmlWriter`] can normalize attribute quoting,
+/// empty-element syntax (`<a/>` vs `<a></a>`), or comments and **invalidate enveloped XMLDSig
+/// signatures**. To embed an already-signed fragment byte-for-byte safely, validate it with
+/// [`validate_xml_fragment`] and write the original slice via
+/// [`crate::writer::Utf8XmlWriter::write_raw_xml`] instead.
 pub fn replay_xml_fragment(
     fragment: &str,
     options: Utf8XmlReaderOptions,

@@ -34,6 +34,7 @@ impl std::fmt::Display for QuotaKind {
 
 /// Errors returned by inbound parsing, outbound encoding, attachment storage,
 /// or the Tower framing layer.
+#[non_exhaustive]
 #[derive(Debug, thiserror::Error)]
 pub enum MtomError {
     /// Media type is missing or unsupported for SOAP/MTOM framing.

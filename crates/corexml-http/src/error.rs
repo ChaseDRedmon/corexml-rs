@@ -5,6 +5,7 @@ use corexml_serialization::{XmlSerializerError, XmlSerializerErrorKind};
 use thiserror::Error;
 
 /// Structured failure classification for HTTP XML & MTOM adapters.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HttpXmlFailureKind {
     /// Malformed `Content-Type`, parameter syntax, or HTTP header value.

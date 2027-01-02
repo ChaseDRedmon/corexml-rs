@@ -587,12 +587,64 @@ async fn rcx06_rcx07_rcx08_fault_parser_wsa_from_http_action_and_strip_xml_decl(
     // Matching MTOM start-info action passes
     let mut match_req = Request::new(());
     match_req.extensions_mut().insert(FramedSoapMessage {
-        root_xml: built,
+        root_xml: built.clone(),
         attachments: Vec::new(),
         content_type: "multipart/related; type=\"application/xop+xml\"; boundary=\"b\"; start=\"<r>\"; start-info=\"application/soap+xml; action=\\\"urn:ihe:iti:2007:CrossGatewayQuery\\\"\"".to_owned(),
     });
-    let match_resp = svc.oneshot(match_req).await.unwrap();
+    let match_resp = svc.clone().oneshot(match_req).await.unwrap();
     assert_eq!(match_resp.status(), StatusCode::OK);
+
+    // Matching top-level multipart/related action (no start-info action) passes
+    let mut top_action_req = Request::new(());
+    top_action_req.extensions_mut().insert(FramedSoapMessage {
+        root_xml: built.clone(),
+        attachments: Vec::new(),
+        content_type: "multipart/related; type=\"application/xop+xml\"; boundary=\"b\"; start=\"<r>\"; start-info=\"application/soap+xml\"; action=\"urn:ihe:iti:2007:CrossGatewayQuery\"".to_owned(),
+    });
+    let top_action_resp = svc.clone().oneshot(top_action_req).await.unwrap();
+    assert_eq!(top_action_resp.status(), StatusCode::OK);
+
+    // Matching top-level AND start-info action passes
+    let mut both_match_req = Request::new(());
+    both_match_req.extensions_mut().insert(FramedSoapMessage {
+        root_xml: built.clone(),
+        attachments: Vec::new(),
+        content_type: "multipart/related; type=\"application/xop+xml\"; boundary=\"b\"; start=\"<r>\"; action=\"urn:ihe:iti:2007:CrossGatewayQuery\"; start-info=\"application/soap+xml; action=\\\"urn:ihe:iti:2007:CrossGatewayQuery\\\"\"".to_owned(),
+    });
+    let both_match_resp = svc.clone().oneshot(both_match_req).await.unwrap();
+    assert_eq!(both_match_resp.status(), StatusCode::OK);
+
+    // Mismatched top-level multipart/related action fails with InvalidAddressingHeader
+    let mut top_mismatch_req = Request::new(());
+    top_mismatch_req.extensions_mut().insert(FramedSoapMessage {
+        root_xml: built.clone(),
+        attachments: Vec::new(),
+        content_type: "multipart/related; type=\"application/xop+xml\"; boundary=\"b\"; start=\"<r>\"; start-info=\"application/soap+xml\"; action=\"urn:wrong:TopAction\"".to_owned(),
+    });
+    let top_mismatch_resp = svc.clone().oneshot(top_mismatch_req).await.unwrap();
+    assert_eq!(top_mismatch_resp.status(), StatusCode::BAD_REQUEST);
+    let top_mismatch_fault =
+        parse_soap_fault(top_mismatch_resp.body(), &SoapQuotas::default()).unwrap();
+    assert_eq!(
+        top_mismatch_fault.subcode,
+        Some(Subcode::new(WSA_NS, "InvalidAddressingHeader"))
+    );
+
+    // Conflicting top-level action vs start-info action fails closed even when one matches wsa:Action
+    let mut conflict_req = Request::new(());
+    conflict_req.extensions_mut().insert(FramedSoapMessage {
+        root_xml: built,
+        attachments: Vec::new(),
+        content_type: "multipart/related; type=\"application/xop+xml\"; boundary=\"b\"; start=\"<r>\"; action=\"urn:ihe:iti:2007:CrossGatewayQuery\"; start-info=\"application/soap+xml; action=\\\"urn:attacker:OtherAction\\\"\"".to_owned(),
+    });
+    let conflict_resp = svc.oneshot(conflict_req).await.unwrap();
+    assert_eq!(conflict_resp.status(), StatusCode::BAD_REQUEST);
+    let conflict_fault = parse_soap_fault(conflict_resp.body(), &SoapQuotas::default()).unwrap();
+    assert_eq!(conflict_fault.code, FaultCode::Sender);
+    assert_eq!(
+        conflict_fault.subcode,
+        Some(Subcode::new(WSA_NS, "InvalidAddressingHeader"))
+    );
 
     // 5. RCX-06: Top-level envelope.rs honors s:role=".../none" and rejects duplicate wsa:Action
     let role_none_xml = format!(

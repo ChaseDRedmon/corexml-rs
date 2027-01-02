@@ -577,6 +577,14 @@ mod tests {
         let empty = decode_strict_base64_budgeted("", &mut b2, false);
         assert!(empty.is_ok_and(|buf| buf.is_empty()));
         assert_eq!(b2, 16);
+
+        // Non-XML whitespace (\x0B vertical tab, \x0C form feed) must always be rejected
+        assert!(!has_canonical_base64_padding("AA==\x0C"));
+        assert!(!has_canonical_base64_padding("AA==\x0B"));
+        assert!(decode_strict_base64("AA==\x0C", 16, true).is_err());
+        assert!(decode_strict_base64("AA==\x0B", 16, true).is_err());
+        assert!(decode_strict_base64(" \t\r\nAA== \r\n", 16, true).is_ok());
+        assert!(decode_strict_base64("\tAA==", 16, false).is_err());
     }
 
     #[test]

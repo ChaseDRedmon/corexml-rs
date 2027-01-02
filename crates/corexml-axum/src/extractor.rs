@@ -299,9 +299,8 @@ fn map_http_err_to_problem(err: HttpXmlError, include_detailed: bool) -> Problem
             }
             HttpXmlFailureKind::SerializationFailed
             | HttpXmlFailureKind::TransportFailed
-            | HttpXmlFailureKind::UnexpectedStatus => {
-                "XML payload is malformed or failed validation.".to_owned()
-            }
+            | HttpXmlFailureKind::UnexpectedStatus
+            | _ => "XML payload is malformed or failed validation.".to_owned(),
         }
     };
     ProblemXml::new(status, "Invalid XML Payload", detail)

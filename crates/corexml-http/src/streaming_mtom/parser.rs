@@ -341,16 +341,30 @@ impl Drop for ScrubbedChunk {
 /// `Content-Transfer-Encoding: base64` MIME parts.
 struct StreamingBase64Decoder {
     pending: ScrubbedBuf,
+    seen_padding: bool,
 }
 
 impl StreamingBase64Decoder {
     fn new() -> Self {
         Self {
             pending: ScrubbedBuf::with_capacity(4),
+            seen_padding: false,
         }
     }
 
     fn decode_chunk(&mut self, input: &[u8]) -> Result<ScrubbedBuf, MtomError> {
+        if self.seen_padding {
+            if input
+                .iter()
+                .any(|&b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+            {
+                return Err(MtomError::MalformedMime(
+                    "unexpected base64 data after padding".to_owned(),
+                ));
+            }
+            return Ok(ScrubbedBuf::new());
+        }
+
         let mut clean = ScrubbedBuf::with_capacity(self.pending.len().saturating_add(input.len()));
         clean.extend_from_slice(self.pending.as_slice());
         self.pending.scrub_clear();
@@ -376,15 +390,23 @@ impl StreamingBase64Decoder {
 
         let slice = clean.as_slice().get(..decodable_len).unwrap_or(&[]);
         let mut decoded_vec = Vec::with_capacity((decodable_len / 4).saturating_mul(3));
-        BASE64_STD
-            .decode_vec(slice, &mut decoded_vec)
-            .map_err(|_| {
-                MtomError::MalformedMime("invalid base64 data in MIME part body".to_owned())
-            })?;
-        let mut out = ScrubbedBuf::with_capacity(decoded_vec.len());
-        out.extend_from_slice(&decoded_vec);
-        decoded_vec.zeroize();
-        Ok(out)
+        if BASE64_STD.decode_vec(slice, &mut decoded_vec).is_err() {
+            decoded_vec.zeroize();
+            return Err(MtomError::MalformedMime(
+                "invalid base64 data in MIME part body".to_owned(),
+            ));
+        }
+        if slice.last() == Some(&b'=') {
+            self.seen_padding = true;
+            if !self.pending.is_empty() {
+                self.pending.scrub_clear();
+                decoded_vec.zeroize();
+                return Err(MtomError::MalformedMime(
+                    "unexpected base64 data after padding".to_owned(),
+                ));
+            }
+        }
+        Ok(ScrubbedBuf::from_vec(decoded_vec))
     }
 
     fn finish(&mut self) -> Result<(), MtomError> {
@@ -1062,4 +1084,44 @@ fn check_delimiter_suffix(
     }
 
     DelimMatch::FalseMatch
+}
+
+#[cfg(test)]
+mod streaming_base64_tests {
+    use super::*;
+
+    #[test]
+    fn streaming_base64_accepts_split_padding_and_trailing_whitespace() {
+        let mut dec = StreamingBase64Decoder::new();
+        let a = dec.decode_chunk(b"AA=");
+        assert!(a.is_ok_and(|b| b.is_empty()));
+        let b = dec.decode_chunk(b"=");
+        assert!(b.is_ok_and(|v| v.as_slice() == [0u8].as_slice()));
+        let ws = dec.decode_chunk(b" \t\r\n");
+        assert!(ws.is_ok_and(|v| v.is_empty()));
+        assert!(dec.finish().is_ok());
+    }
+
+    #[test]
+    fn streaming_base64_rejects_post_padding_data_across_and_within_chunks() {
+        let mut dec1 = StreamingBase64Decoder::new();
+        assert!(dec1.decode_chunk(b"AA==").is_ok());
+        assert!(matches!(
+            dec1.decode_chunk(b"AAAA"),
+            Err(MtomError::MalformedMime(_))
+        ));
+
+        let mut dec2 = StreamingBase64Decoder::new();
+        assert!(dec2.decode_chunk(b"AA==").is_ok());
+        assert!(matches!(
+            dec2.decode_chunk(b"A"),
+            Err(MtomError::MalformedMime(_))
+        ));
+
+        let mut dec3 = StreamingBase64Decoder::new();
+        assert!(matches!(
+            dec3.decode_chunk(b"AA==A"),
+            Err(MtomError::MalformedMime(_))
+        ));
+    }
 }
