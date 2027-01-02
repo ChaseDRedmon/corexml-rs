@@ -2124,14 +2124,7 @@ pub(crate) fn decode_b64_compact(input: &str) -> Result<Vec<u8>, As4Error> {
 }
 
 pub(crate) fn ct_eq_bytes(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (x, y) in a.iter().zip(b.iter()) {
-        diff |= *x ^ *y;
-    }
-    diff == 0
+    corexml_crypto::constant_time_eq(a, b)
 }
 
 fn extract_body_encrypted_data(

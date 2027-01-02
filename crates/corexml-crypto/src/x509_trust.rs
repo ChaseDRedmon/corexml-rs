@@ -2,8 +2,9 @@
 //! (`X509ChainTrustPolicy`) backed by `aws-lc-rs` with zero operating-system trust store leaks
 //! and zero network calls.
 
-use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::Mutex;
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use der::{Decode, Encode};
@@ -295,7 +296,7 @@ impl ParsedCertEntry {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct CachedLeafEntry {
     chain: Vec<ParsedCertEntry>,
     validated: ValidatedX509Chain,
@@ -304,45 +305,59 @@ struct CachedLeafEntry {
 #[derive(Debug)]
 struct LeafCertCache {
     max_entries: usize,
-    entries: HashMap<String, CachedLeafEntry>,
-    order: VecDeque<String>,
+    tick: u64,
+    entries: HashMap<String, (u64, Arc<CachedLeafEntry>)>,
 }
 
 impl LeafCertCache {
     fn new(max_entries: usize) -> Self {
         Self {
             max_entries: max_entries.max(1),
+            tick: 0,
             entries: HashMap::with_capacity(max_entries.min(16)),
-            order: VecDeque::with_capacity(max_entries.min(16)),
         }
     }
 
-    fn get_and_promote(&mut self, key: &str) -> Option<CachedLeafEntry> {
-        let found = self.entries.get(key).cloned()?;
-        if let Some(pos) = self.order.iter().position(|k| k == key) {
-            let _ = self.order.remove(pos);
-        }
-        self.order.push_back(key.to_owned());
-        Some(found)
+    fn next_tick(&mut self) -> u64 {
+        self.tick = self.tick.wrapping_add(1);
+        self.tick
+    }
+
+    fn get_and_promote(&mut self, key: &str) -> Option<Arc<CachedLeafEntry>> {
+        let tick = self.next_tick();
+        let (last_used, entry) = self.entries.get_mut(key)?;
+        *last_used = tick;
+        Some(Arc::clone(entry))
     }
 
     fn insert(&mut self, key: String, value: CachedLeafEntry) {
-        if self.entries.contains_key(&key) {
-            if let Some(pos) = self.order.iter().position(|k| k == &key) {
-                let _ = self.order.remove(pos);
+        let tick = self.next_tick();
+        let arc_val = Arc::new(value);
+        let at_capacity = self.entries.len() >= self.max_entries;
+        match self.entries.entry(key) {
+            Entry::Occupied(mut occupied) => {
+                *occupied.get_mut() = (tick, arc_val);
             }
-            self.order.push_back(key.clone());
-            self.entries.insert(key, value);
-            return;
+            Entry::Vacant(vacant) => {
+                if !at_capacity {
+                    let _ = vacant.insert((tick, arc_val));
+                } else {
+                    let key_owned = vacant.into_key();
+                    while self.entries.len() >= self.max_entries {
+                        let oldest = self
+                            .entries
+                            .iter()
+                            .min_by_key(|(_, (t, _))| *t)
+                            .map(|(k, _)| k.clone());
+                        let Some(evict_key) = oldest else {
+                            break;
+                        };
+                        let _ = self.entries.remove(&evict_key);
+                    }
+                    let _ = self.entries.insert(key_owned, (tick, arc_val));
+                }
+            }
         }
-        while self.entries.len() >= self.max_entries {
-            let Some(oldest) = self.order.pop_front() else {
-                break;
-            };
-            self.entries.remove(&oldest);
-        }
-        self.order.push_back(key.clone());
-        self.entries.insert(key, value);
     }
 
     fn len(&self) -> usize {
@@ -706,7 +721,7 @@ impl X509ChainTrustPolicy {
             .and_then(|mut guard| guard.get_and_promote(&cache_key))
         {
             self.check_chain_validity_and_revocation(&cached.chain, eval_time)?;
-            return Ok(cached.validated);
+            return Ok(cached.validated.clone());
         }
 
         let leaf = ParsedCertEntry::parse(leaf_der, self.max_certificate_der_bytes)?;
@@ -1291,5 +1306,48 @@ impl XmlTrustPolicy for X509ChainTrustPolicy {
             XmlSecurityFailureKind::UntrustedSigner,
             "CXML_TRUST_MISSING_CERT",
         ))
+    }
+}
+
+#[cfg(test)]
+mod leaf_cache_tests {
+    use super::*;
+
+    fn dummy_entry(thumb: &str) -> CachedLeafEntry {
+        CachedLeafEntry {
+            chain: Vec::new(),
+            validated: ValidatedX509Chain {
+                chain_certificates_der: Vec::new(),
+                leaf_public_key: XmlPublicKey::Ecdsa {
+                    curve: EcCurve::P256,
+                    uncompressed_point: Vec::new(),
+                },
+                leaf_thumbprint_sha256: thumb.to_owned(),
+                leaf_subject: thumb.to_owned(),
+            },
+        }
+    }
+
+    #[test]
+    fn leaf_cert_cache_shares_arc_and_evicts_least_recently_used() {
+        let mut cache = LeafCertCache::new(2);
+        cache.insert("k1".to_owned(), dummy_entry("t1"));
+        cache.insert("k2".to_owned(), dummy_entry("t2"));
+        assert_eq!(cache.len(), 2);
+
+        // Promote k1; repeated hits share the same Arc allocation.
+        let h1 = cache.get_and_promote("k1");
+        let h2 = cache.get_and_promote("k1");
+        assert!(h1.is_some() && h2.is_some());
+        if let (Some(a), Some(b)) = (h1, h2) {
+            assert!(Arc::ptr_eq(&a, &b));
+        }
+
+        // Inserting k3 must evict k2 (least recently used), keeping k1 and k3.
+        cache.insert("k3".to_owned(), dummy_entry("t3"));
+        assert_eq!(cache.len(), 2);
+        assert!(cache.get_and_promote("k2").is_none());
+        assert!(cache.get_and_promote("k1").is_some());
+        assert!(cache.get_and_promote("k3").is_some());
     }
 }

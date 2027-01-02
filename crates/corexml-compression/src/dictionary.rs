@@ -168,11 +168,7 @@ impl ZstdXmlDictionary {
                 "CXML_ZSTD_TRUNCATED_DCZ",
             ));
         };
-        let mut diff = 0u8;
-        for (a, b) in expected.iter().zip(got.iter()) {
-            diff |= *a ^ *b;
-        }
-        if diff != 0 {
+        if aws_lc_rs::constant_time::verify_slices_are_equal(expected.as_slice(), got).is_err() {
             return Err(CompressionError::new(
                 CompressionFailureKind::DictionaryMismatch,
                 "CXML_ZSTD_DCZ_HASH_MISMATCH",

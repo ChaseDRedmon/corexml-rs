@@ -35,7 +35,7 @@ pub use audit::{
 };
 pub use crl::{
     DEFAULT_MAX_CRL_DER_BYTES, OfflineCrlValidationOptions, OwnedParsedOfflineCrl,
-    ParsedOfflineCrl, X509OfflineCrlValidator,
+    ParsedOfflineCrl, X509OfflineCrlValidator, constant_time_eq, serial_bytes_eq,
 };
 pub use detached::{
     DetachedResourceResolver, DirectoryJailedDetachedResourceResolver,
@@ -170,5 +170,17 @@ mod tests {
         ));
         assert_eq!(depth.kind, XmlSecurityFailureKind::LimitExceeded);
         assert_eq!(depth.code, "CXML_SEC_LIMIT_DEPTH");
+    }
+
+    #[test]
+    fn constant_time_eq_and_serial_bytes_eq_handle_edge_cases() {
+        assert!(constant_time_eq(b"", b""));
+        assert!(constant_time_eq(b"corexml", b"corexml"));
+        assert!(!constant_time_eq(b"corexml", b"corexmM"));
+        assert!(!constant_time_eq(b"corexml", b"corexm"));
+
+        assert!(serial_bytes_eq(&[0x00, 0x00, 0x80, 0x01], &[0x80, 0x01]));
+        assert!(serial_bytes_eq(&[0x00, 0x00], &[0x00]));
+        assert!(!serial_bytes_eq(&[0x00, 0x80, 0x01], &[0x80, 0x02]));
     }
 }

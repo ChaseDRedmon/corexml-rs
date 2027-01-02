@@ -492,25 +492,11 @@ pub(crate) fn ecdsa_raw_rs_to_der(raw_rs: &[u8]) -> Result<Vec<u8>, XmlSecurityE
 }
 
 pub(crate) fn serial_bytes_eq(a: &[u8], b: &[u8]) -> bool {
-    fn trim(s: &[u8]) -> &[u8] {
-        let mut i = 0usize;
-        while i + 1 < s.len() && s.get(i) == Some(&0) {
-            i += 1;
-        }
-        s.get(i..).unwrap_or(&[])
-    }
-    ct_eq(trim(a), trim(b))
+    corexml_crypto::serial_bytes_eq(a, b)
 }
 
 pub(crate) fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (x, y) in a.iter().zip(b.iter()) {
-        diff |= *x ^ *y;
-    }
-    diff == 0
+    corexml_crypto::constant_time_eq(a, b)
 }
 
 pub(crate) fn load_cert_bounded(
