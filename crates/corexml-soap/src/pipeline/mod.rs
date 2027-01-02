@@ -20,14 +20,15 @@ mod wsa;
 
 pub use envelope::{
     HeaderBlock, ParsedEnvelope, SoapEnvelopeConfig, build_soap_envelope,
-    build_soap_envelope_with_headers, parse_soap_envelope,
+    build_soap_envelope_with_headers, parse_soap_envelope, strip_xml_decl, strip_xml_decl_str,
 };
-pub use fault::{FaultCode, SoapFault, Subcode};
+pub use fault::{FaultCode, SoapFault, Subcode, parse_soap_fault, parse_soap_fault_from_body};
 pub use layer::{
     AuthVerification, AuthenticatedSoapRequest, AuthenticatedSoapRequestParts, BoxFuture,
-    ParsedSoapRequest, ParsedSoapRequestParts, SecurityEnforcementLayer,
-    SecurityEnforcementService, SoapAuthenticator, SoapEnvelopeAndWsaLayer,
-    SoapEnvelopeAndWsaService, SoapResponse, SoapResponseBody, WsaActionRouter,
+    COREXML_SOAP_PIPELINE_TELEMETRY_TARGET, ParsedSoapRequest, ParsedSoapRequestParts,
+    SecurityEnforcementLayer, SecurityEnforcementService, SoapAuthenticator,
+    SoapEnvelopeAndWsaLayer, SoapEnvelopeAndWsaService, SoapPipelineTelemetry,
+    SoapPipelineTelemetrySnapshot, SoapResponse, SoapResponseBody, WsaActionRouter,
     normalize_soap_path,
 };
 pub use qname::{

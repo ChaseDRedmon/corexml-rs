@@ -4,8 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use corexml_core::{
-    ScrubbedBuf, Utf8XmlReader, Utf8XmlReaderOptions, Utf8XmlWriter, Utf8XmlWriterOptions,
-    XmlProcessingError, XmlProcessingFailureKind,
+    ScrubbedBuf, Utf8XmlReaderOptions, Utf8XmlWriter, Utf8XmlWriterOptions, XmlProcessingError,
+    XmlProcessingFailureKind, validate_xml_fragment,
 };
 
 use crate::codec::{
@@ -550,17 +550,13 @@ fn validate_fragment(
             "CXML_TRIVIA_LIMIT_DEPTH",
         ));
     }
-    let wrapped = format!("<_root>{fragment}</_root>");
-    let mut reader = Utf8XmlReader::new(
-        wrapped.as_bytes(),
-        Utf8XmlReaderOptions {
-            allow_dtd: false,
-            max_depth: remaining_depth.saturating_add(1),
-            max_document_bytes: wrapped.len().max(1024),
-            ..Utf8XmlReaderOptions::default()
-        },
-    )
-    .map_err(|e| match e.kind {
+    let opts = Utf8XmlReaderOptions {
+        allow_dtd: false,
+        max_depth: remaining_depth,
+        max_document_bytes: fragment.len().max(1024),
+        ..Utf8XmlReaderOptions::default()
+    };
+    validate_xml_fragment(fragment, opts).map_err(|e| match e.kind {
         XmlProcessingFailureKind::DtdProhibited => {
             TriviaError::new(TriviaFailureKind::DtdProhibited, "CXML_TRIVIA_DTD")
         }
@@ -569,18 +565,5 @@ fn validate_fragment(
         }
         _ => TriviaError::new(TriviaFailureKind::InvalidFragment, "CXML_TRIVIA_BAD_FRAG"),
     })?;
-    while reader
-        .read_event()
-        .map_err(|e| match e.kind {
-            XmlProcessingFailureKind::DtdProhibited => {
-                TriviaError::new(TriviaFailureKind::DtdProhibited, "CXML_TRIVIA_DTD")
-            }
-            XmlProcessingFailureKind::MaxDepthExceeded => {
-                TriviaError::new(TriviaFailureKind::LimitExceeded, "CXML_TRIVIA_LIMIT_DEPTH")
-            }
-            _ => TriviaError::new(TriviaFailureKind::InvalidFragment, "CXML_TRIVIA_BAD_FRAG"),
-        })?
-        .is_some()
-    {}
     Ok(())
 }

@@ -246,7 +246,7 @@ fn map_lau_error(err: XmlSecurityError, algorithm: Iso20022HmacAlgorithm) -> Iso
     } else {
         Iso20022Error::new(
             Iso20022ErrorCode::MalformedEnvelope,
-            format!("Failed to authenticate ISO 20022 envelope: {err}"),
+            "Failed to authenticate ISO 20022 envelope.".to_owned(),
         )
     }
 }

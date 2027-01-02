@@ -213,6 +213,13 @@ impl AwsLcMlDsaSigner {
         Ok(self)
     }
 
+    /// Attaches a leaf-first DER-encoded X.509 certificate chain for `<ds:KeyInfo><ds:X509Data>`.
+    #[must_use]
+    pub fn with_x509_certificate_chain_der(mut self, chain: Vec<Vec<u8>>) -> Self {
+        self.key_info.x509_certificates_der = chain;
+        self
+    }
+
     /// Returns this signer's ML-DSA parameter set.
     #[must_use]
     pub const fn variant(&self) -> MlDsaVariant {
@@ -269,6 +276,10 @@ impl XmlDigestSigner for AwsLcMlDsaSigner {
             .x509_certificates_der
             .first()
             .map(Vec::as_slice)
+    }
+
+    fn x509_certificate_chain_der(&self) -> &[Vec<u8>] {
+        &self.key_info.x509_certificates_der
     }
 
     fn sign_signed_info(&self, input: XmlSigningInput<'_>) -> Result<Vec<u8>, XmlSecurityError> {

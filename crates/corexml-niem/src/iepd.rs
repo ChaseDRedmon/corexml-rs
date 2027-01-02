@@ -2,8 +2,7 @@
 //! `corexml-catalogs`, and `corexml-schema`.
 
 use std::collections::{BTreeMap, HashSet};
-use std::fs::{self, File};
-use std::io::Read;
+use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
@@ -242,7 +241,11 @@ impl NiemIepdReader {
                     "IEPD root directory does not exist.".to_owned(),
                 ));
             }
-            Err(err) => return Err(NiemError::Io(err.to_string())),
+            Err(_) => {
+                return Err(NiemError::Io(
+                    "Failed to read IEPD root directory metadata.".to_owned(),
+                ));
+            }
         };
         if root_meta.file_type().is_symlink() {
             return Err(NiemError::PathViolation(
@@ -255,8 +258,9 @@ impl NiemIepdReader {
             ));
         }
 
-        let canonical_root =
-            fs::canonicalize(root_directory).map_err(|e| NiemError::Io(e.to_string()))?;
+        let canonical_root = fs::canonicalize(root_directory).map_err(|_| {
+            NiemError::Io("Failed to canonicalize IEPD package root directory.".to_owned())
+        })?;
         let mut resources = BTreeMap::new();
         let mut pending_dirs = vec![canonical_root.clone()];
         let mut total_bytes: u64 = 0;
@@ -274,9 +278,13 @@ impl NiemIepdReader {
                 ));
             }
 
-            let read_dir = fs::read_dir(&current_dir).map_err(|e| NiemError::Io(e.to_string()))?;
+            let read_dir = fs::read_dir(&current_dir).map_err(|_| {
+                NiemError::Io("Failed to enumerate IEPD package directory.".to_owned())
+            })?;
             for entry_res in read_dir {
-                let entry = entry_res.map_err(|e| NiemError::Io(e.to_string()))?;
+                let entry = entry_res.map_err(|_| {
+                    NiemError::Io("Failed to read IEPD directory entry.".to_owned())
+                })?;
                 let path = entry.path();
                 let meta = fs::symlink_metadata(&path).map_err(|_| {
                     NiemError::PathViolation(
@@ -396,18 +404,13 @@ fn reject_symlink_in_ancestors(path: &Path) -> Result<(), NiemError> {
 }
 
 fn read_bounded_file(path: &Path, max_bytes: u64) -> Result<Vec<u8>, NiemError> {
-    let file = File::open(path).map_err(|e| NiemError::Io(e.to_string()))?;
-    let mut out = Vec::new();
-    let take_limit = max_bytes.saturating_add(1);
-    file.take(take_limit)
-        .read_to_end(&mut out)
-        .map_err(|e| NiemError::Io(e.to_string()))?;
-    if (out.len() as u64) > max_bytes {
-        return Err(NiemError::LimitExceeded(
+    let cap = usize::try_from(max_bytes).unwrap_or(usize::MAX);
+    corexml_core::read_bounded_file(path, cap).map_err(|e| match e.kind {
+        corexml_core::XmlProcessingFailureKind::MaxSizeExceeded => NiemError::LimitExceeded(
             "IEPD entry grew beyond configured byte limit during read.".to_owned(),
-        ));
-    }
-    Ok(out)
+        ),
+        _ => NiemError::Io("Failed to read IEPD package entry.".to_owned()),
+    })
 }
 
 fn build_package(
@@ -517,21 +520,6 @@ fn has_control_chars(s: &str) -> bool {
 }
 
 fn validate_relative_path(path: &str) -> Result<(), NiemError> {
-    if path.is_empty() {
-        return Err(NiemError::PathViolation(
-            "IEPD entry path must not be empty.".to_owned(),
-        ));
-    }
-    if has_control_chars(path) {
-        return Err(NiemError::PathViolation(
-            "IEPD entry path contains control characters.".to_owned(),
-        ));
-    }
-    if path.starts_with('/') || path.starts_with('\\') || path.contains('\\') {
-        return Err(NiemError::PathViolation(
-            "IEPD entry path must be a relative forward-slash path.".to_owned(),
-        ));
-    }
     let lower = path.to_ascii_lowercase();
     if lower.contains("%2e") || lower.contains("%2f") || lower.contains("%5c") {
         return Err(NiemError::PathViolation(
@@ -539,17 +527,26 @@ fn validate_relative_path(path: &str) -> Result<(), NiemError> {
                 .to_owned(),
         ));
     }
-    for segment in path.split('/') {
-        if segment.is_empty() || segment == "." || segment == ".." {
-            return Err(NiemError::PathViolation(format!(
-                "IEPD entry path contains invalid segment: '{path}'."
-            )));
-        }
-        if segment.contains(':') {
-            return Err(NiemError::PathViolation(
-                "IEPD entry path must not contain drive or URI scheme qualifiers.".to_owned(),
-            ));
-        }
-    }
-    Ok(())
+    let policy = corexml_core::RelativePathPolicy {
+        max_len: usize::MAX,
+        max_segments: usize::MAX,
+        ..corexml_core::RelativePathPolicy::default()
+    };
+    corexml_core::validate_relative_path(path, &policy).map_err(|v| {
+        let msg = match v {
+            corexml_core::RelativePathViolation::Empty => "IEPD entry path must not be empty.",
+            corexml_core::RelativePathViolation::ControlCharacter => {
+                "IEPD entry path contains control characters."
+            }
+            corexml_core::RelativePathViolation::AbsoluteOrLeadingSlash
+            | corexml_core::RelativePathViolation::Backslash => {
+                "IEPD entry path must be a relative forward-slash path."
+            }
+            corexml_core::RelativePathViolation::WindowsDriveOrColon => {
+                "IEPD entry path must not contain drive or URI scheme qualifiers."
+            }
+            _ => "IEPD entry path contains an invalid segment.",
+        };
+        NiemError::PathViolation(msg.to_owned())
+    })
 }

@@ -432,36 +432,47 @@ impl ResxSafeWriter {
                 e.code,
             )
         };
+        let invalid_char = |_| {
+            ResxSecurityError::new(
+                ResxSecurityFailureKind::MalformedEntry,
+                Some(name.to_owned()),
+                None,
+                "RESX_XML_ILLEGAL_CHAR",
+            )
+        };
         if let Some(data_idx) = found {
             if let Some(val_el) = doc.find_child(data_idx, "value") {
                 patcher
                     .replace_element_text(val_el.index, value)
                     .map_err(te)?;
             } else {
+                let esc_val = corexml_core::escape_xml_text(value).map_err(invalid_char)?;
                 patcher
-                    .insert_child_xml(data_idx, &format!("<value>{}</value>", escape_xml(value)))
+                    .insert_child_xml(data_idx, &format!("<value>{esc_val}</value>"))
                     .map_err(te)?;
             }
             if let Some(c) = comment {
                 if let Some(cel) = doc.find_child(data_idx, "comment") {
                     patcher.replace_element_text(cel.index, c).map_err(te)?;
                 } else {
+                    let esc_c = corexml_core::escape_xml_text(c).map_err(invalid_char)?;
                     patcher
-                        .insert_child_xml(
-                            data_idx,
-                            &format!("<comment>{}</comment>", escape_xml(c)),
-                        )
+                        .insert_child_xml(data_idx, &format!("<comment>{esc_c}</comment>"))
                         .map_err(te)?;
                 }
             }
         } else {
-            let cxml = comment
-                .map(|c| format!("<comment>{}</comment>", escape_xml(c)))
-                .unwrap_or_default();
+            let cxml = match comment {
+                Some(c) => {
+                    let esc_c = corexml_core::escape_xml_text(c).map_err(invalid_char)?;
+                    format!("<comment>{esc_c}</comment>")
+                }
+                None => String::new(),
+            };
+            let esc_name = corexml_core::escape_xml_attr(name).map_err(invalid_char)?;
+            let esc_val = corexml_core::escape_xml_text(value).map_err(invalid_char)?;
             let snippet = format!(
-                "<data name=\"{}\" xml:space=\"preserve\"><value>{}</value>{cxml}</data>",
-                escape_xml(name),
-                escape_xml(value)
+                "<data name=\"{esc_name}\" xml:space=\"preserve\"><value>{esc_val}</value>{cxml}</data>"
             );
             patcher.insert_child_xml(root.index, &snippet).map_err(te)?;
         }
@@ -618,18 +629,4 @@ pub(crate) fn inner_text(doc: &XmlTriviaDocument, el: &XmlTriviaElement) -> Stri
     std::str::from_utf8(doc.slice(span).unwrap_or(&[]))
         .unwrap_or("")
         .to_owned()
-}
-
-fn escape_xml(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            _ => out.push(ch),
-        }
-    }
-    out
 }

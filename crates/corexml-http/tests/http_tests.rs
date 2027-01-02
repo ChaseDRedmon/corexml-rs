@@ -340,3 +340,22 @@ async fn serde_http_body_roundtrip_and_dtd_guard() {
         HttpXmlFailureKind::DtdProhibited
     );
 }
+
+#[test]
+fn unified_content_type_parser_rejects_trailing_quote_junk_and_crlf() {
+    for bad in [
+        "application/soap+xml; action=\"urn:ok\"junk",
+        "application/soap+xml; charset=\"utf-8\"\r\nX-Injected: 1",
+        "application/soap+xml; charset=\"utf\x008\"",
+        "application/soap+xml; a=\"1\"; A=\"2\"",
+    ] {
+        assert!(
+            parse_media_type(bad).is_err(),
+            "parse_media_type must reject {bad:?}"
+        );
+        assert!(
+            corexml_http::streaming_mtom::parse_content_type(bad).is_err(),
+            "streaming_mtom::parse_content_type must reject {bad:?}"
+        );
+    }
+}

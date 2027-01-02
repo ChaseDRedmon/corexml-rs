@@ -408,10 +408,10 @@ impl Iso20022Signer {
             options.profile.default_digest_algorithm,
             signer,
         )
-        .map_err(|e| {
+        .map_err(|_e| {
             Iso20022Error::new(
                 Iso20022ErrorCode::SignatureVerificationFailed,
-                format!("Failed to sign ISO 20022 envelope: {e}"),
+                "Failed to sign ISO 20022 envelope.".to_owned(),
             )
         })
     }
@@ -497,10 +497,10 @@ impl Iso20022Verifier {
             None,
             None,
         )
-        .map_err(|e| {
+        .map_err(|_e| {
             Iso20022Error::new(
                 Iso20022ErrorCode::SignatureVerificationFailed,
-                format!("ISO 20022 XMLDSig verification failed: {e}"),
+                "ISO 20022 XMLDSig verification failed.".to_owned(),
             )
         })?;
 

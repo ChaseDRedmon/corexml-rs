@@ -64,8 +64,14 @@ pub(crate) struct Tlv<'a> {
     pub(crate) value: &'a [u8],
 }
 
-pub(crate) fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+/// Compares two byte slices in constant time via `aws_lc_rs::constant_time::verify_slices_are_equal`.
+#[must_use]
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     verify_slices_are_equal(a, b).is_ok()
+}
+
+pub(crate) fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    constant_time_eq(a, b)
 }
 
 pub(crate) fn normalize_unsigned_serial(bytes: &[u8]) -> &[u8] {
@@ -76,8 +82,11 @@ pub(crate) fn normalize_unsigned_serial(bytes: &[u8]) -> &[u8] {
     bytes.get(idx..).unwrap_or(&[])
 }
 
-pub(crate) fn serial_bytes_eq(a: &[u8], b: &[u8]) -> bool {
-    ct_eq(normalize_unsigned_serial(a), normalize_unsigned_serial(b))
+/// Compares two ASN.1 unsigned big-endian serial numbers in constant time after stripping
+/// leading zero sign-padding octets.
+#[must_use]
+pub fn serial_bytes_eq(a: &[u8], b: &[u8]) -> bool {
+    constant_time_eq(normalize_unsigned_serial(a), normalize_unsigned_serial(b))
 }
 
 pub(crate) fn read_tlv<'a>(input: &'a [u8]) -> Result<(Tlv<'a>, &'a [u8]), XmlSecurityError> {

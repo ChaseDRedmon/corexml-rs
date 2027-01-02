@@ -154,7 +154,11 @@ pub struct ParsedSoapEnvelope {
 }
 
 /// Parses a SOAP envelope strictly under `limits`, enforcing SOAP 1.1 opt-in, optional BSP 1.1
-/// numeric `mustUnderstand` (`"1"`/`"0"`), and `understood_headers` `(namespace_uri, local_name)`.
+/// numeric `mustUnderstand` (`"1"`/`"0"`), SOAP 1.2 `s:role=".../none"` filtering, duplicate
+/// singleton WS-Addressing header rejection, and `understood_headers` `(namespace_uri, local_name)`.
+///
+/// For streaming SOAP 1.2 services with full WS-Addressing 1.0 and Tower pipeline support,
+/// prefer [`crate::pipeline::parse_soap_envelope`].
 pub fn parse_soap_envelope(
     utf8_xml: &[u8],
     allow_soap11: bool,
@@ -235,6 +239,10 @@ pub fn parse_soap_envelope(
                     }
                     let must_understand =
                         check_must_understand(hdr, soap_ns, bsp11_numeric_must_understand)?;
+                    let is_role_none = version == SoapVersion::Soap12
+                        && hdr.attribute("role", soap_ns).map(str::trim)
+                            == Some(crate::pipeline::SOAP_1_2_ROLE_NONE);
+                    let enforce_mu = must_understand && !is_role_none;
                     let hns = hdr.namespace_uri();
                     let hlocal = hdr.local_name();
                     if hns == WSSE_NS && hlocal == "Security" {
@@ -242,22 +250,64 @@ pub fn parse_soap_envelope(
                     } else if hns == WSA_NS {
                         match hlocal {
                             "Action" => {
-                                addressing.action = Some(hdr.inner_text().trim().to_owned())
+                                if addressing.action.is_some() {
+                                    return Err(SoapSecurityError::new(
+                                        SoapSecurityFailureKind::InvalidMessage,
+                                        "CXML_WSA_DUPLICATE_HEADER",
+                                    ));
+                                }
+                                addressing.action = Some(hdr.inner_text().trim().to_owned());
                             }
-                            "To" => addressing.to = Some(hdr.inner_text().trim().to_owned()),
+                            "To" => {
+                                if addressing.to.is_some() {
+                                    return Err(SoapSecurityError::new(
+                                        SoapSecurityFailureKind::InvalidMessage,
+                                        "CXML_WSA_DUPLICATE_HEADER",
+                                    ));
+                                }
+                                addressing.to = Some(hdr.inner_text().trim().to_owned());
+                            }
                             "MessageID" => {
+                                if addressing.message_id.is_some() {
+                                    return Err(SoapSecurityError::new(
+                                        SoapSecurityFailureKind::InvalidMessage,
+                                        "CXML_WSA_DUPLICATE_HEADER",
+                                    ));
+                                }
                                 addressing.message_id = Some(hdr.inner_text().trim().to_owned());
                             }
                             "RelatesTo" => {
                                 addressing.relates_to = Some(hdr.inner_text().trim().to_owned());
                             }
-                            "ReplyTo" => addressing.reply_to = parse_epr(hdr),
-                            "FaultTo" => addressing.fault_to = parse_epr(hdr),
-                            "From" => addressing.from = parse_epr(hdr),
+                            "ReplyTo" => {
+                                if addressing.reply_to.is_some() {
+                                    return Err(SoapSecurityError::new(
+                                        SoapSecurityFailureKind::InvalidMessage,
+                                        "CXML_WSA_DUPLICATE_HEADER",
+                                    ));
+                                }
+                                addressing.reply_to = parse_epr(hdr);
+                            }
+                            "FaultTo" => {
+                                if addressing.fault_to.is_some() {
+                                    return Err(SoapSecurityError::new(
+                                        SoapSecurityFailureKind::InvalidMessage,
+                                        "CXML_WSA_DUPLICATE_HEADER",
+                                    ));
+                                }
+                                addressing.fault_to = parse_epr(hdr);
+                            }
+                            "From" => {
+                                if addressing.from.is_some() {
+                                    return Err(SoapSecurityError::new(
+                                        SoapSecurityFailureKind::InvalidMessage,
+                                        "CXML_WSA_DUPLICATE_HEADER",
+                                    ));
+                                }
+                                addressing.from = parse_epr(hdr);
+                            }
                             _ => {
-                                if must_understand
-                                    && !is_understood(hns, hlocal, understood_headers)
-                                {
+                                if enforce_mu && !is_understood(hns, hlocal, understood_headers) {
                                     return Err(SoapSecurityError::new(
                                         SoapSecurityFailureKind::MustUnderstandNotUnderstood,
                                         "CXML_SOAP_MUST_UNDERSTAND",
@@ -265,7 +315,7 @@ pub fn parse_soap_envelope(
                                 }
                             }
                         }
-                    } else if must_understand && !is_understood(hns, hlocal, understood_headers) {
+                    } else if enforce_mu && !is_understood(hns, hlocal, understood_headers) {
                         return Err(SoapSecurityError::new(
                             SoapSecurityFailureKind::MustUnderstandNotUnderstood,
                             "CXML_SOAP_MUST_UNDERSTAND",
@@ -395,7 +445,8 @@ pub fn write_soap_envelope(
     write_epr(&mut w, "a:From", addressing.from.as_ref())?;
     if let Some(hdr_xml) = extra_header_xml {
         // corexml-lint: allow(CXML8020) -- splices caller-supplied SOAP header XML into `<s:Header>`
-        w.write_raw_xml(hdr_xml).map_err(map_err)?;
+        w.write_raw_xml(crate::pipeline::strip_xml_decl_str(hdr_xml))
+            .map_err(map_err)?;
     }
     w.write_end_element().map_err(map_err)?;
     w.write_start_element("s:Body").map_err(map_err)?;
@@ -403,7 +454,8 @@ pub fn write_soap_envelope(
         w.write_attribute("wsu:Id", bid).map_err(map_err)?;
     }
     // corexml-lint: allow(CXML8020) -- splices SOAP body inner XML fragment into `<s:Body>`
-    w.write_raw_xml(body_inner_xml).map_err(map_err)?;
+    w.write_raw_xml(crate::pipeline::strip_xml_decl_str(body_inner_xml))
+        .map_err(map_err)?;
     w.write_end_element().map_err(map_err)?;
     w.write_end_element().map_err(map_err)?;
     let out = w.finish().map_err(map_err)?;

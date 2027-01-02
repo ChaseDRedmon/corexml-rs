@@ -104,76 +104,25 @@ pub enum InboundMediaType {
 ///
 /// Media types and parameter names are lowercased; parameter values retain original casing.
 /// Duplicate parameter names are rejected to prevent MIME smuggling.
+///
+/// Delegates to [`crate::media_type::parse_media_type`] as the single canonical RFC 9110 /
+/// RFC 2045 parser so HTTP and streaming MTOM header handling cannot drift.
 pub fn parse_content_type(raw: &str) -> Result<ContentType, MtomError> {
-    let input = raw.trim_matches([' ', '\t']);
-    if input.is_empty() {
-        return Err(MtomError::MalformedContentType(
-            "empty header value".to_owned(),
-        ));
-    }
-    if input.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0) {
-        return Err(MtomError::MalformedContentType(
-            "control character in Content-Type".to_owned(),
-        ));
-    }
-
-    let (essence_raw, mut rest) = match input.split_once(';') {
-        Some((e, r)) => (e, r),
-        None => (input, ""),
-    };
-
-    let essence = essence_raw.trim_matches([' ', '\t']);
-    let Some((major, minor)) = essence.split_once('/') else {
-        return Err(MtomError::MalformedContentType(
-            "invalid media type".to_owned(),
-        ));
-    };
-    if !is_mime_token(major) || !is_mime_token(minor) {
-        return Err(MtomError::MalformedContentType(
-            "invalid media type".to_owned(),
-        ));
-    }
-
-    let media_type = format!(
-        "{}/{}",
-        major.to_ascii_lowercase(),
-        minor.to_ascii_lowercase()
-    );
-    let mut params = Vec::new();
-
-    loop {
-        rest = rest.trim_start_matches([' ', '\t']);
-        if rest.is_empty() {
-            break;
-        }
-        let Some((name_raw, after_eq)) = rest.split_once('=') else {
-            return Err(MtomError::MalformedContentType(
-                "Content-Type parameter missing '='".to_owned(),
-            ));
+    let parsed = crate::media_type::parse_media_type(raw).map_err(|err| {
+        let msg = match err.code {
+            "CXML_HTTP_EMPTY_CT" => "empty header value",
+            "CXML_HTTP_DUP_CT_PARAM" => "duplicate Content-Type parameter",
+            "CXML_HTTP_BAD_QUOTED_PARAM" => "malformed quoted Content-Type parameter",
+            "CXML_HTTP_BAD_CT_PARAM" => "invalid Content-Type parameter",
+            _ => "invalid Content-Type header",
         };
-        let name = name_raw.trim_matches([' ', '\t']);
-        if !is_mime_token(name) {
-            return Err(MtomError::MalformedContentType(
-                "invalid Content-Type parameter name".to_owned(),
-            ));
-        }
-        let lower_name = name.to_ascii_lowercase();
-        if params
-            .iter()
-            .any(|(existing, _): &(String, String)| existing == &lower_name)
-        {
-            return Err(MtomError::MalformedContentType(
-                "duplicate Content-Type parameter".to_owned(),
-            ));
-        }
+        MtomError::MalformedContentType(msg.to_owned())
+    })?;
 
-        let after_eq = after_eq.trim_start_matches([' ', '\t']);
-        let (value, remaining) = parse_param_value(after_eq)?;
-        params.push((lower_name, value));
-        rest = remaining;
-    }
-
-    Ok(ContentType { media_type, params })
+    Ok(ContentType {
+        media_type: parsed.essence(),
+        params: parsed.params,
+    })
 }
 
 /// Validates and classifies an inbound HTTP `Content-Type` header for SOAP/MTOM framing.
@@ -259,7 +208,7 @@ pub fn validate_boundary(boundary: &str) -> Result<(), MtomError> {
 /// Generates a unique, RFC 2046–compliant MIME boundary string.
 #[must_use]
 pub fn generate_boundary() -> String {
-    format!("tefca-mtom-{}", Uuid::new_v4().simple())
+    format!("corexml-mtom-{}", Uuid::new_v4().simple())
 }
 
 /// Normalizes a MIME `Content-ID` or `start` parameter value.
@@ -334,64 +283,7 @@ pub fn build_mtom_content_type(
     );
 
     HeaderValue::from_str(&value)
-        .map_err(|e| MtomError::MalformedContentType(format!("invalid header value: {e}")))
-}
-
-fn parse_param_value(input: &str) -> Result<(String, &str), MtomError> {
-    if let Some(after_open) = input.strip_prefix('"') {
-        let mut out = String::new();
-        let mut chars = after_open.char_indices();
-        let mut closed_at = None;
-        while let Some((idx, ch)) = chars.next() {
-            match ch {
-                '\\' => {
-                    let Some((_, escaped)) = chars.next() else {
-                        return Err(MtomError::MalformedContentType(
-                            "trailing escape in quoted parameter".to_owned(),
-                        ));
-                    };
-                    out.push(escaped);
-                }
-                '"' => {
-                    closed_at = Some(idx + 1);
-                    break;
-                }
-                c if c.is_control() => {
-                    return Err(MtomError::MalformedContentType(
-                        "control character in quoted parameter".to_owned(),
-                    ));
-                }
-                c => out.push(c),
-            }
-        }
-        let Some(end_idx) = closed_at else {
-            return Err(MtomError::MalformedContentType(
-                "unterminated quoted parameter".to_owned(),
-            ));
-        };
-        let tail = after_open[end_idx..].trim_start_matches([' ', '\t']);
-        if tail.is_empty() {
-            return Ok((out, ""));
-        }
-        let Some(after_semi) = tail.strip_prefix(';') else {
-            return Err(MtomError::MalformedContentType(
-                "expected ';' after quoted Content-Type parameter".to_owned(),
-            ));
-        };
-        Ok((out, after_semi))
-    } else {
-        let (tok_raw, rest) = match input.split_once(';') {
-            Some((t, r)) => (t, r),
-            None => (input, ""),
-        };
-        let tok = tok_raw.trim_matches([' ', '\t']);
-        if !is_mime_token(tok) {
-            return Err(MtomError::MalformedContentType(
-                "invalid unquoted Content-Type parameter value".to_owned(),
-            ));
-        }
-        Ok((tok.to_owned(), rest))
-    }
+        .map_err(|_| MtomError::MalformedContentType("invalid header value".to_owned()))
 }
 
 fn strip_angle_brackets(input: &str) -> Result<&str, MtomError> {
@@ -431,7 +323,7 @@ fn decode_and_validate_cid(encoded: &str, is_href: bool) -> Result<String, MtomE
 
     let decoded = percent_decode_str(encoded)
         .decode_utf8()
-        .map_err(|e| mk_err(format!("invalid UTF-8 after percent-decoding: {e}")))?
+        .map_err(|_| mk_err("invalid UTF-8 after percent-decoding".to_owned()))?
         .into_owned();
 
     if decoded.is_empty() {

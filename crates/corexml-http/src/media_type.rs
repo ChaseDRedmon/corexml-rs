@@ -75,7 +75,16 @@ impl OutputXmlCharset {
 /// Parses an HTTP `Content-Type` header strictly per RFC 9110 §8.3.1, rejecting duplicate
 /// parameters, unclosed quotes, and invalid token characters.
 pub fn parse_media_type(header_value: &str) -> Result<ParsedMediaType, HttpXmlError> {
-    let trimmed = header_value.trim();
+    if header_value
+        .bytes()
+        .any(|b| b == b'\r' || b == b'\n' || b == 0 || (b < 0x20 && b != b'\t') || b == 0x7F)
+    {
+        return Err(HttpXmlError::new(
+            HttpXmlFailureKind::InvalidMediaType,
+            "CXML_HTTP_BAD_CT",
+        ));
+    }
+    let trimmed = header_value.trim_matches([' ', '\t']);
     if trimmed.is_empty() {
         return Err(HttpXmlError::new(
             HttpXmlFailureKind::InvalidMediaType,
@@ -83,14 +92,14 @@ pub fn parse_media_type(header_value: &str) -> Result<ParsedMediaType, HttpXmlEr
         ));
     }
     let (essence, rest) = split_unquoted_once(trimmed, ';').unwrap_or((trimmed, ""));
-    let Some((raw_type, raw_sub)) = essence.trim().split_once('/') else {
+    let Some((raw_type, raw_sub)) = essence.trim_matches([' ', '\t']).split_once('/') else {
         return Err(HttpXmlError::new(
             HttpXmlFailureKind::InvalidMediaType,
             "CXML_HTTP_BAD_CT",
         ));
     };
-    let media_type = raw_type.trim().to_ascii_lowercase();
-    let subtype = raw_sub.trim().to_ascii_lowercase();
+    let media_type = raw_type.to_ascii_lowercase();
+    let subtype = raw_sub.to_ascii_lowercase();
     if !is_http_token(&media_type) || !is_http_token(&subtype) {
         return Err(HttpXmlError::new(
             HttpXmlFailureKind::InvalidMediaType,
@@ -189,16 +198,18 @@ pub fn parse_multipart_related_content_type(
             "CXML_HTTP_MISSING_MTOM_TYPE",
         ));
     };
-    let lower_root = root_type.to_ascii_lowercase();
-    if !matches!(
-        lower_root.as_str(),
-        "application/xop+xml" | "application/soap+xml" | "text/xml"
-    ) {
+    let canonical_root = if root_type.eq_ignore_ascii_case("application/xop+xml") {
+        "application/xop+xml"
+    } else if root_type.eq_ignore_ascii_case("application/soap+xml") {
+        "application/soap+xml"
+    } else if root_type.eq_ignore_ascii_case("text/xml") {
+        "text/xml"
+    } else {
         return Err(HttpXmlError::new(
             HttpXmlFailureKind::UnsupportedMediaType,
             "CXML_HTTP_UNSUPPORTED_MTOM_TYPE",
         ));
-    }
+    };
     let Some(boundary) = parsed.param("boundary").filter(|b| !b.is_empty()) else {
         return Err(HttpXmlError::new(
             HttpXmlFailureKind::InvalidMediaType,
@@ -215,7 +226,7 @@ pub fn parse_multipart_related_content_type(
     let start_info = parsed.param("start-info").map(str::to_owned);
     Ok(MultipartRelatedContentType {
         boundary: boundary.to_owned(),
-        root_type: lower_root,
+        root_type: canonical_root.to_owned(),
         start,
         start_info,
     })
@@ -686,21 +697,38 @@ fn parse_param_value(raw: &str) -> Result<String, HttpXmlError> {
     if let Some(rest) = raw.strip_prefix('"') {
         let mut out = String::new();
         let mut escaped = false;
-        let mut closed = false;
-        for ch in rest.chars() {
+        let mut closed_at = None;
+        for (idx, ch) in rest.char_indices() {
             if escaped {
+                if ch.is_control() {
+                    return Err(HttpXmlError::new(
+                        HttpXmlFailureKind::InvalidMediaType,
+                        "CXML_HTTP_BAD_QUOTED_PARAM",
+                    ));
+                }
                 out.push(ch);
                 escaped = false;
             } else if ch == '\\' {
                 escaped = true;
             } else if ch == '"' {
-                closed = true;
+                closed_at = Some(idx + 1);
                 break;
+            } else if ch.is_control() {
+                return Err(HttpXmlError::new(
+                    HttpXmlFailureKind::InvalidMediaType,
+                    "CXML_HTTP_BAD_QUOTED_PARAM",
+                ));
             } else {
                 out.push(ch);
             }
         }
-        if !closed || escaped {
+        let Some(end_idx) = closed_at else {
+            return Err(HttpXmlError::new(
+                HttpXmlFailureKind::InvalidMediaType,
+                "CXML_HTTP_BAD_QUOTED_PARAM",
+            ));
+        };
+        if escaped || !rest.get(end_idx..).unwrap_or("").trim().is_empty() {
             return Err(HttpXmlError::new(
                 HttpXmlFailureKind::InvalidMediaType,
                 "CXML_HTTP_BAD_QUOTED_PARAM",

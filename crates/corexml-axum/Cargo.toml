@@ -11,12 +11,14 @@ keywords = ["xml", "axum", "tower", "fhir", "rfc9457"]
 categories = ["web-programming::http-server", "encoding"]
 
 [package.metadata.docs.rs]
-features = ["serde"]
+features = ["serde", "soap"]
 rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
 default = []
 serde = ["dep:serde", "corexml-serialization/serde", "corexml-http/serde"]
+streaming-mtom = ["corexml-http/streaming-mtom"]
+soap = ["streaming-mtom", "dep:corexml-soap"]
 
 [dependencies]
 axum = { workspace = true }
@@ -25,6 +27,7 @@ corexml-core = { workspace = true }
 corexml-http = { workspace = true, default-features = false }
 corexml-json = { workspace = true }
 corexml-serialization = { workspace = true }
+corexml-soap = { workspace = true, features = ["axum"], optional = true }
 http = { workspace = true }
 http-body = { workspace = true }
 http-body-util = { workspace = true }

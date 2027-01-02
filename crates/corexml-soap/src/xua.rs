@@ -15,8 +15,9 @@ use aws_lc_rs::constant_time::verify_slices_are_equal;
 use aws_lc_rs::digest::{SHA256, digest};
 use corexml_core::{ScrubbedBuf, Utf8XmlReaderOptions};
 use corexml_crypto::{
-    XmlKeyInfo, XmlKeyInfoMatchMode, XmlKeyInfoMatcher, XmlPublicKey, XmlSignatureProfile,
-    XmlTrustPolicy, verify_xml_signature,
+    XmlAsyncReplayCache, XmlKeyInfo, XmlKeyInfoMatchMode, XmlKeyInfoMatcher, XmlPublicKey,
+    XmlReplayCheckOutcome, XmlSignatureProfile, XmlTrustPolicy, compute_replay_key_sha256,
+    verify_xml_signature,
 };
 use corexml_dom::{XmlDocument, XmlDocumentOptions, XmlIdAttributeRule};
 use corexml_saml2::{Saml2Assertion, Saml2Limits, parse_assertion};
@@ -154,6 +155,25 @@ impl fmt::Debug for XuaSamlValidationOptions<'_> {
     }
 }
 
+/// Structured coded XML attribute value extracted from an XSPA/IHE XUA `<saml:AttributeValue>`
+/// child element (for example `<PurposeOfUse code="..." codeSystem="..." codeSystemName="..." displayName="..."/>`
+/// or `<Role .../>`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodedAttributeValue {
+    /// Required `@code` attribute value.
+    pub code: String,
+    /// Optional `@codeSystem` OID/URI attribute value.
+    pub code_system: Option<String>,
+    /// Optional `@codeSystemName` attribute value.
+    pub code_system_name: Option<String>,
+    /// Optional `@displayName` attribute value.
+    pub display_name: Option<String>,
+    /// Local name of the coded child element (e.g., `"PurposeOfUse"`, `"Role"`, `"CodedValue"`).
+    pub element_local_name: String,
+    /// Namespace URI of the coded child element, if namespace-qualified.
+    pub element_namespace: Option<String>,
+}
+
 /// Verified generic IHE XUA SAML 2.0 assertion and extracted XSPA attributes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidatedXuaAssertion {
@@ -169,16 +189,43 @@ pub struct ValidatedXuaAssertion {
     pub organization: Option<String>,
     /// Extracted `urn:oasis:names:tc:xspa:1.0:subject:organization-id`, if present.
     pub organization_id: Option<String>,
-    /// Extracted `urn:oasis:names:tc:xspa:1.0:subject:purposeofuse` (text or `<CodedValue/@code>`).
+    /// Extracted `urn:oasis:names:tc:xspa:1.0:subject:purposeofuse` (text or first `<CodedValue/@code>`).
     pub purpose_of_use: Option<String>,
-    /// Extracted `urn:oasis:names:tc:xacml:2.0:subject:role` (text or `<CodedValue/@code>`).
+    /// Extracted `urn:oasis:names:tc:xacml:2.0:subject:role` (text or first `<CodedValue/@code>`).
     pub role: Option<String>,
     /// Extracted `urn:ihe:iti:xca:2010:homeCommunityId`, if present.
     pub home_community_id: Option<String>,
     /// All extracted `(attribute_name, values)` pairs (including decoded `<CodedValue/@code>`).
     pub attributes: Vec<(String, Vec<String>)>,
+    /// All extracted structured coded attribute values preserving `@code`, `@codeSystem`,
+    /// `@codeSystemName`, and `@displayName` across multi-valued attributes.
+    pub coded_attributes: Vec<(String, Vec<CodedAttributeValue>)>,
     /// Uppercase hexadecimal SHA-256 thumbprint of the assertion signer certificate, if embedded.
     pub signer_thumbprint_sha256: Option<String>,
+}
+
+impl ValidatedXuaAssertion {
+    /// Returns all structured [`CodedAttributeValue`] entries extracted for `attribute_name`.
+    #[must_use]
+    pub fn coded_values(&self, attribute_name: &str) -> Vec<&CodedAttributeValue> {
+        self.coded_attributes
+            .iter()
+            .filter(|(name, _)| name == attribute_name)
+            .flat_map(|(_, vals)| vals.iter())
+            .collect()
+    }
+
+    /// Returns all structured `urn:oasis:names:tc:xspa:1.0:subject:purposeofuse` coded values.
+    #[must_use]
+    pub fn purposes_of_use(&self) -> Vec<&CodedAttributeValue> {
+        self.coded_values(XSPA_PURPOSE_OF_USE)
+    }
+
+    /// Returns all structured `urn:oasis:names:tc:xacml:2.0:subject:role` coded values.
+    #[must_use]
+    pub fn roles(&self) -> Vec<&CodedAttributeValue> {
+        self.coded_values(XSPA_ROLE)
+    }
 }
 
 /// Standalone generic IHE XUA SAML 2.0 assertion validator.
@@ -204,7 +251,55 @@ impl XuaSamlAssertionValidator {
             replay_cache,
             options,
         );
-        match &res {
+        Self::emit_audit_outcome(audit_sink, options.evaluation_time_unix, started, &res);
+        res
+    }
+
+    /// Asynchronously verifies a signed `<saml:Assertion>` XML document against
+    /// `signer_trust_policy`, proof-of-possession evidence, an optional distributed
+    /// [`XmlAsyncReplayCache`], and generic IHE XUA / XSPA rules.
+    pub async fn validate_async(
+        assertion_xml_utf8: &[u8],
+        signer_trust_policy: &dyn XmlTrustPolicy,
+        proof: &XuaProofOfPossession<'_>,
+        async_replay_cache: Option<&dyn XmlAsyncReplayCache>,
+        audit_sink: Option<&dyn SoapSecurityAuditSink>,
+        options: &XuaSamlValidationOptions<'_>,
+    ) -> Result<ValidatedXuaAssertion, SoapSecurityError> {
+        let started = Instant::now();
+        let res = async {
+            let (validated, replay_expiry) = Self::validate_without_replay(
+                assertion_xml_utf8,
+                signer_trust_policy,
+                proof,
+                options,
+            )?;
+            if let Some(cache) = async_replay_cache {
+                let key = compute_replay_key_sha256("xua", &[&validated.assertion.id]);
+                let outcome = cache
+                    .check_and_record_async(key, replay_expiry, options.evaluation_time_unix)
+                    .await?;
+                if outcome == XmlReplayCheckOutcome::Replayed {
+                    return Err(SoapSecurityError::new(
+                        SoapSecurityFailureKind::ReplayDetected,
+                        "CXML_XUA_REPLAY_DETECTED",
+                    ));
+                }
+            }
+            Ok(validated)
+        }
+        .await;
+        Self::emit_audit_outcome(audit_sink, options.evaluation_time_unix, started, &res);
+        res
+    }
+
+    pub(crate) fn emit_audit_outcome(
+        audit_sink: Option<&dyn SoapSecurityAuditSink>,
+        evaluation_time_unix: i64,
+        started: Instant,
+        res: &Result<ValidatedXuaAssertion, SoapSecurityError>,
+    ) {
+        match res {
             Ok(val) => {
                 emit_audit(
                     audit_sink,
@@ -222,7 +317,7 @@ impl XuaSamlAssertionValidator {
                         replay_key_hash_sha256: Some(sha256_hex_upper(val.assertion.id.as_bytes())),
                         trace_id: None,
                         elapsed_micros: started.elapsed().as_micros() as u64,
-                        timestamp_unix: options.evaluation_time_unix,
+                        timestamp_unix: evaluation_time_unix,
                     },
                 );
             }
@@ -248,12 +343,26 @@ impl XuaSamlAssertionValidator {
                         replay_key_hash_sha256: None,
                         trace_id: None,
                         elapsed_micros: started.elapsed().as_micros() as u64,
-                        timestamp_unix: options.evaluation_time_unix,
+                        timestamp_unix: evaluation_time_unix,
                     },
                 );
             }
         }
-        res
+    }
+
+    /// Runs full cryptographic, structural, conditions, proof-of-possession, and required-XSPA
+    /// validation without mutating any replay cache, returning the validated assertion alongside
+    /// its replay-cache expiry timestamp (`NotOnOrAfter + clock_skew_secs`).
+    pub(crate) fn validate_without_replay(
+        assertion_xml_utf8: &[u8],
+        signer_trust_policy: &dyn XmlTrustPolicy,
+        proof: &XuaProofOfPossession<'_>,
+        options: &XuaSamlValidationOptions<'_>,
+    ) -> Result<(ValidatedXuaAssertion, i64), SoapSecurityError> {
+        let pre = Self::validate_pre_replay(assertion_xml_utf8, signer_trust_policy, options)?;
+        let replay_expiry = pre.not_on_or_after.saturating_add(options.clock_skew_secs);
+        let validated = Self::validate_post_replay(pre, proof, options)?;
+        Ok((validated, replay_expiry))
     }
 
     fn validate_inner(
@@ -263,6 +372,27 @@ impl XuaSamlAssertionValidator {
         replay_cache: Option<&dyn SoapReplayCache>,
         options: &XuaSamlValidationOptions<'_>,
     ) -> Result<ValidatedXuaAssertion, SoapSecurityError> {
+        let (validated, replay_expiry) =
+            Self::validate_without_replay(assertion_xml_utf8, signer_trust_policy, proof, options)?;
+
+        // 4. Atomic replay check on Assertion/@ID ONLY after all signature, conditions,
+        //    proof-of-possession, and required-attribute checks succeed.
+        if let Some(cache) = replay_cache {
+            cache.check_and_record(
+                &validated.assertion.id,
+                replay_expiry,
+                options.evaluation_time_unix,
+            )?;
+        }
+
+        Ok(validated)
+    }
+
+    fn validate_pre_replay(
+        assertion_xml_utf8: &[u8],
+        signer_trust_policy: &dyn XmlTrustPolicy,
+        options: &XuaSamlValidationOptions<'_>,
+    ) -> Result<PreReplayXuaState, SoapSecurityError> {
         options.limits.validate()?;
         if options.valid_issuers.is_empty() {
             return Err(SoapSecurityError::new(
@@ -395,14 +525,23 @@ impl XuaSamlAssertionValidator {
             ));
         }
 
-        // 4. Atomic replay check on Assertion/@ID.
-        if let Some(cache) = replay_cache {
-            cache.check_and_record(
-                &assertion.id,
-                not_on_or_after.saturating_add(options.clock_skew_secs),
-                options.evaluation_time_unix,
-            )?;
-        }
+        Ok(PreReplayXuaState {
+            assertion,
+            verified_assertion_xml,
+            not_on_or_after,
+        })
+    }
+
+    fn validate_post_replay(
+        pre: PreReplayXuaState,
+        proof: &XuaProofOfPossession<'_>,
+        options: &XuaSamlValidationOptions<'_>,
+    ) -> Result<ValidatedXuaAssertion, SoapSecurityError> {
+        let PreReplayXuaState {
+            assertion,
+            verified_assertion_xml,
+            ..
+        } = pre;
 
         // 5. Parse verified assertion DOM strictly from verified bytes for HoK KeyInfo & XSPA
         //    <CodedValue code="..."/> extraction.
@@ -426,8 +565,8 @@ impl XuaSamlAssertionValidator {
         let confirmation_method =
             verify_subject_confirmation(&verified_doc, &assertion, proof, options)?;
 
-        // 6. Extract generic OASIS XSPA / IHE XUA attributes (supporting <CodedValue/@code>).
-        let attributes = extract_xspa_attributes(&verified_doc);
+        // 6. Extract generic OASIS XSPA / IHE XUA attributes (preserving full coded metadata).
+        let (attributes, coded_attributes) = extract_xspa_attributes(&verified_doc);
         for req_attr in &options.required_xspa_attributes {
             let has_non_empty = attributes
                 .iter()
@@ -464,9 +603,16 @@ impl XuaSamlAssertionValidator {
             role: first_val(XSPA_ROLE),
             home_community_id: first_val(IHE_HOME_COMMUNITY_ID),
             attributes,
+            coded_attributes,
             signer_thumbprint_sha256,
         })
     }
+}
+
+struct PreReplayXuaState {
+    assertion: Saml2Assertion,
+    verified_assertion_xml: ScrubbedBuf,
+    not_on_or_after: i64,
 }
 
 fn verify_subject_confirmation(
@@ -618,8 +764,16 @@ fn verify_subject_confirmation(
     ))
 }
 
-fn extract_xspa_attributes(doc: &XmlDocument) -> Vec<(String, Vec<String>)> {
-    let mut out = Vec::new();
+#[allow(clippy::type_complexity)]
+fn extract_xspa_attributes(
+    doc: &XmlDocument,
+) -> (
+    Vec<(String, Vec<String>)>,
+    Vec<(String, Vec<CodedAttributeValue>)>,
+) {
+    let mut flat_out: Vec<(String, Vec<String>)> = Vec::new();
+    let mut coded_out: Vec<(String, Vec<CodedAttributeValue>)> = Vec::new();
+
     for stmt in doc.root().child_elements() {
         if stmt.namespace_uri() != SAML2_ASSERTION_NS || stmt.local_name() != "AttributeStatement" {
             continue;
@@ -632,16 +786,38 @@ fn extract_xspa_attributes(doc: &XmlDocument) -> Vec<(String, Vec<String>)> {
                 continue;
             };
             let mut vals = Vec::new();
+            let mut coded_vals = Vec::new();
             for av in attr.child_elements() {
                 if av.namespace_uri() != SAML2_ASSERTION_NS || av.local_name() != "AttributeValue" {
                     continue;
                 }
-                // Support HL7 v3 <PurposeOfUse code="..."/> / <Role code="..."/> / <CodedValue code="..."/>
-                if let Some(coded_el) = av.child_elements().next()
-                    && let Some(code) = coded_el.attribute("code", "")
-                    && !code.trim().is_empty()
-                {
-                    vals.push(code.trim().to_owned());
+                let mut found_coded_in_av = false;
+                for coded_el in av.child_elements() {
+                    if let Some(code) = coded_el.attribute("code", "") {
+                        let code_trimmed = code.trim();
+                        if !code_trimmed.is_empty() {
+                            found_coded_in_av = true;
+                            vals.push(code_trimmed.to_owned());
+                            let non_empty_attr = |attr_name: &str| -> Option<String> {
+                                coded_el
+                                    .attribute(attr_name, "")
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .map(str::to_owned)
+                            };
+                            let ns = coded_el.namespace_uri();
+                            coded_vals.push(CodedAttributeValue {
+                                code: code_trimmed.to_owned(),
+                                code_system: non_empty_attr("codeSystem"),
+                                code_system_name: non_empty_attr("codeSystemName"),
+                                display_name: non_empty_attr("displayName"),
+                                element_local_name: coded_el.local_name().to_owned(),
+                                element_namespace: (!ns.is_empty()).then(|| ns.to_owned()),
+                            });
+                        }
+                    }
+                }
+                if found_coded_in_av {
                     continue;
                 }
                 let text = av.inner_text();
@@ -650,10 +826,21 @@ fn extract_xspa_attributes(doc: &XmlDocument) -> Vec<(String, Vec<String>)> {
                     vals.push(trimmed.to_owned());
                 }
             }
-            out.push((name.to_owned(), vals));
+            if let Some((_, existing)) = flat_out.iter_mut().find(|(n, _)| n == name) {
+                existing.extend(vals);
+            } else {
+                flat_out.push((name.to_owned(), vals));
+            }
+            if !coded_vals.is_empty() {
+                if let Some((_, existing)) = coded_out.iter_mut().find(|(n, _)| n == name) {
+                    existing.extend(coded_vals);
+                } else {
+                    coded_out.push((name.to_owned(), coded_vals));
+                }
+            }
         }
     }
-    out
+    (flat_out, coded_out)
 }
 
 fn extract_assertion_signer_thumbprint(

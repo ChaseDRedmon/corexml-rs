@@ -1,5 +1,9 @@
-//! Bounded `multipart/related; type="application/xop+xml"` MTOM/XOP writer and parser using
-//! SIMD `memchr::memmem` boundary scanning and zero-on-drop `ScrubbedBuf` storage.
+//! Bounded in-memory `multipart/related; type="application/xop+xml"` MTOM/XOP writer and parser
+//! using SIMD `memchr::memmem` boundary scanning and zero-on-drop `ScrubbedBuf` storage.
+//!
+//! For production services or large binary attachments, prefer [`crate::streaming_mtom`] which
+//! streams attachment payloads directly to an [`AttachmentStore`](crate::streaming_mtom::AttachmentStore)
+//! without buffering the full multipart package in memory.
 
 use std::collections::HashSet;
 
@@ -459,15 +463,20 @@ impl MimeTransferEncoding {
 
     /// Parses a MIME `Content-Transfer-Encoding` value, failing closed on unsupported encodings.
     pub fn from_header_value(raw: &str) -> Result<Self, HttpXmlError> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "binary" => Ok(Self::Binary),
-            "8bit" => Ok(Self::EightBit),
-            "7bit" => Ok(Self::SevenBit),
-            "base64" => Ok(Self::Base64),
-            _ => Err(HttpXmlError::new(
+        let trimmed = raw.trim();
+        if trimmed.eq_ignore_ascii_case("binary") {
+            Ok(Self::Binary)
+        } else if trimmed.eq_ignore_ascii_case("8bit") {
+            Ok(Self::EightBit)
+        } else if trimmed.eq_ignore_ascii_case("7bit") {
+            Ok(Self::SevenBit)
+        } else if trimmed.eq_ignore_ascii_case("base64") {
+            Ok(Self::Base64)
+        } else {
+            Err(HttpXmlError::new(
                 HttpXmlFailureKind::InvalidMultipart,
                 "CXML_HTTP_UNSUPPORTED_TRANSFER_ENCODING",
-            )),
+            ))
         }
     }
 }

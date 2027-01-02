@@ -695,6 +695,8 @@ impl AsyncRead for EncryptedSource {
                             };
                         }
                         Poll::Ready(Err(err)) => {
+                            this.ct_buf.zeroize();
+                            this.header_buf.zeroize();
                             this.state = ReadState::Done;
                             return Poll::Ready(Err(err));
                         }
@@ -714,6 +716,8 @@ impl AsyncRead for EncryptedSource {
                         Poll::Ready(Ok(())) => {
                             let n = read_buf.filled().len();
                             if n == 0 {
+                                this.ct_buf.zeroize();
+                                this.header_buf.zeroize();
                                 this.state = ReadState::Done;
                                 return Poll::Ready(Err(io::Error::new(
                                     io::ErrorKind::UnexpectedEof,
@@ -785,6 +789,8 @@ impl AsyncRead for EncryptedSource {
                             }
                         }
                         Poll::Ready(Err(err)) => {
+                            this.ct_buf.zeroize();
+                            this.header_buf.zeroize();
                             this.state = ReadState::Done;
                             return Poll::Ready(Err(err));
                         }

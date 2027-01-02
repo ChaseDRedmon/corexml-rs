@@ -112,11 +112,14 @@ pub fn decompress_typed_xml<T: XmlDeserialize>(
 /// Streaming Zstandard XML encoder writing directly into `W`.
 pub struct ZstdXmlStreamWriter<W: Write> {
     inner: zstd::stream::write::Encoder<'static, W>,
+    faulted: bool,
 }
 
 impl<W: Write> std::fmt::Debug for ZstdXmlStreamWriter<W> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ZstdXmlStreamWriter").finish()
+        f.debug_struct("ZstdXmlStreamWriter")
+            .field("faulted", &self.faulted)
+            .finish()
     }
 }
 
@@ -140,11 +143,26 @@ impl<W: Write> ZstdXmlStreamWriter<W> {
         .map_err(|_| {
             CompressionError::new(CompressionFailureKind::InvalidInput, "CXML_ZSTD_ENC_INIT")
         })?;
-        Ok(Self { inner })
+        Ok(Self {
+            inner,
+            faulted: false,
+        })
+    }
+
+    /// Returns `true` if an earlier write or flush failed and latched this encoder.
+    #[must_use]
+    pub const fn is_faulted(&self) -> bool {
+        self.faulted
     }
 
     /// Completes the Zstandard frame and returns the inner writer.
     pub fn finish(self) -> Result<W, CompressionError> {
+        if self.faulted {
+            return Err(CompressionError::new(
+                CompressionFailureKind::CorruptStream,
+                "CXML_ZSTD_ENC_FINISH",
+            ));
+        }
         self.inner.finish().map_err(|_| {
             CompressionError::new(
                 CompressionFailureKind::CorruptStream,
@@ -156,11 +174,29 @@ impl<W: Write> ZstdXmlStreamWriter<W> {
 
 impl<W: Write> Write for ZstdXmlStreamWriter<W> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.inner.write(buf)
+        if self.faulted {
+            return Err(std::io::Error::other("ZstdXmlStreamWriter is faulted"));
+        }
+        match self.inner.write(buf) {
+            Ok(n) => Ok(n),
+            Err(err) => {
+                self.faulted = true;
+                Err(err)
+            }
+        }
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        self.inner.flush()
+        if self.faulted {
+            return Err(std::io::Error::other("ZstdXmlStreamWriter is faulted"));
+        }
+        match self.inner.flush() {
+            Ok(()) => Ok(()),
+            Err(err) => {
+                self.faulted = true;
+                Err(err)
+            }
+        }
     }
 }
 

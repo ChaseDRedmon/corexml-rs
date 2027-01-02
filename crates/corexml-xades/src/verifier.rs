@@ -8,8 +8,6 @@
 
 use std::collections::{HashMap, HashSet};
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use corexml_c14n::{
     XmlCanonicalizationAlgorithm, canonicalize_element, canonicalize_element_excluding_to_sink,
     canonicalize_element_to_sink,
@@ -1545,28 +1543,19 @@ fn optional_single_child<'a>(
 }
 
 fn decode_b64_budgeted(input: &str, budget: &mut usize) -> Result<Vec<u8>, XmlSecurityError> {
-    let compact: String = input.chars().filter(|c| !c.is_ascii_whitespace()).collect();
-    let est = compact.len().saturating_div(4).saturating_mul(3);
-    if est > budget.saturating_add(3) {
-        return Err(XmlSecurityError::new(
-            XmlSecurityFailureKind::LimitExceeded,
-            "CXML_XADES_LIMIT_BASE64",
-        ));
-    }
-    let decoded = BASE64_STD.decode(compact.as_bytes()).map_err(|_| {
-        XmlSecurityError::new(
-            XmlSecurityFailureKind::InvalidInput,
-            "CXML_XADES_INVALID_BASE64",
-        )
-    })?;
-    if decoded.len() > *budget {
-        return Err(XmlSecurityError::new(
-            XmlSecurityFailureKind::LimitExceeded,
-            "CXML_XADES_LIMIT_BASE64",
-        ));
-    }
-    *budget = budget.saturating_sub(decoded.len());
-    Ok(decoded)
+    let decoded = corexml_core::decode_strict_base64_budgeted(input, budget, true).map_err(
+        |err| match err.kind {
+            XmlProcessingFailureKind::MaxSizeExceeded => XmlSecurityError::new(
+                XmlSecurityFailureKind::LimitExceeded,
+                "CXML_XADES_LIMIT_BASE64",
+            ),
+            _ => XmlSecurityError::new(
+                XmlSecurityFailureKind::InvalidInput,
+                "CXML_XADES_INVALID_BASE64",
+            ),
+        },
+    )?;
+    Ok(decoded.as_slice().to_vec())
 }
 
 struct VecBufSink {

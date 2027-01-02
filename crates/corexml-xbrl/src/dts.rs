@@ -504,11 +504,11 @@ where
             resolver: Some(&mem_resolver),
             ..XmlSchemaCompilationOptions::default()
         };
-        Some(set.compile(&opts).map_err(|e| {
+        Some(set.compile(&opts).map_err(|_e| {
             XbrlError::new(
                 XbrlFailureKind::InvalidTaxonomy,
                 "CXML_XBRL_XSD_COMPILE",
-                format!("Failed to compile DTS XSD schemas: {e}"),
+                "Failed to compile DTS XSD schemas.".to_owned(),
             )
         })?)
     } else {

@@ -44,10 +44,15 @@ pub use envelope::{
     WsAddressingHeaders, parse_soap_envelope, write_soap_envelope,
 };
 pub use error::{SoapSecurityError, SoapSecurityFailureKind, build_soap_fault_xml};
+#[allow(deprecated)]
 pub use middleware::{WsSecurityLayer, WsSecurityService};
+pub use pipeline::{
+    COREXML_SOAP_PIPELINE_TELEMETRY_TARGET, SoapPipelineTelemetry, SoapPipelineTelemetrySnapshot,
+    parse_soap_fault, parse_soap_fault_from_body, strip_xml_decl, strip_xml_decl_str,
+};
 pub use protector::{
-    ValidatedSoapEnvelope, WsSecurityProtectRequest, WsSecuritySoapProtector,
-    WsSecurityValidateRequest,
+    ValidatedSoapEnvelope, WsSecurityAsyncProtectRequest, WsSecurityProtectRequest,
+    WsSecuritySoapProtector, WsSecurityValidateRequest,
 };
 pub use ws_security::{
     AuthenticatedWsSecurityContext, InMemorySoapReplayCache, SoapProtectOptions, SoapReplayCache,
@@ -61,6 +66,6 @@ pub use ws_trust::{
     write_rst, write_rstr, write_rstrc,
 };
 pub use xua::{
-    ValidatedXuaAssertion, XuaAllowedConfirmations, XuaConfirmedMethod, XuaProofOfPossession,
-    XuaSamlAssertionValidator, XuaSamlValidationOptions,
+    CodedAttributeValue, ValidatedXuaAssertion, XuaAllowedConfirmations, XuaConfirmedMethod,
+    XuaProofOfPossession, XuaSamlAssertionValidator, XuaSamlValidationOptions,
 };

@@ -69,6 +69,7 @@ pub fn audit_and_fix_directory(
         let path_str = file.display().to_string();
         let src = fs::read_to_string(&file).map_err(|e| LintError {
             path: path_str.clone(),
+            // corexml-lint: allow(CXML1016) -- local CLI filesystem diagnostic, never exposed on wire
             message: format!("Failed to read file: {e}"),
         })?;
         let diags = audit_source(&path_str, &src, options)?;
@@ -76,6 +77,7 @@ pub fn audit_and_fix_directory(
         if applied > 0 {
             fs::write(&file, &updated).map_err(|e| LintError {
                 path: path_str.clone(),
+                // corexml-lint: allow(CXML1016) -- local CLI filesystem diagnostic, never exposed on wire
                 message: format!("Failed to write fixed file: {e}"),
             })?;
             total_applied = total_applied.saturating_add(applied);

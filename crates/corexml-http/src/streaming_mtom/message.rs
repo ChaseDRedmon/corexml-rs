@@ -23,6 +23,13 @@ pub struct AttachmentHandle {
 }
 
 /// Inbound SOAP 1.2 message after MTOM/XOP framing has been stripped and attachments spooled.
+///
+/// # Memory Residency Note
+///
+/// `root_xml` uses reference-counted [`Bytes`] so Layer 3–5 Tower services can share the
+/// bounded root envelope without redundant copies. Unlike [`corexml_core::ScrubbedBuf`],
+/// [`Bytes`] does not zero its backing heap slab on drop; regulated PHI/HIPAA deployments
+/// should pair `corexml-http` with a zero-on-free `#[global_allocator]` at the binary host layer.
 #[derive(Debug, Clone)]
 pub struct FramedSoapMessage {
     /// Bounded root SOAP XML envelope bytes (still containing any `<xop:Include/>` elements).

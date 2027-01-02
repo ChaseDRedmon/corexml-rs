@@ -6,7 +6,7 @@ use corexml_core::{
     XmlEvent, XmlProcessingFailureKind, is_valid_xml_10_char,
 };
 
-use super::fault::{SoapFault, sanitize_xml10};
+use super::fault::{SoapFault, parse_soap_fault_from_body, sanitize_xml10};
 use super::qname::{
     QName, SOAP_1_1_ENV_NS, SOAP_1_2_ENV_NS, SOAP_1_2_ROLE_NEXT, SOAP_1_2_ROLE_NONE,
     SOAP_1_2_ROLE_ULTIMATE_RECEIVER, WSA_NS,
@@ -43,11 +43,18 @@ pub struct SoapEnvelopeConfig {
     /// Hard structural and byte quotas.
     pub quotas: SoapQuotas,
     /// Header block QNames whose `mustUnderstand` enforcement is deferred to Layer 4
-    /// (`corehie-ws-security`). Defaults to `[QName::wsse_security()]`.
+    /// (e.g., WS-Security). Defaults to `[QName::wsse_security()]`.
     pub deferred_must_understand: Vec<QName>,
     /// SOAP 1.2 roles played by this node in addition to the implicit ultimate receiver role.
     /// Defaults to `[SOAP_1_2_ROLE_ULTIMATE_RECEIVER, SOAP_1_2_ROLE_NEXT]`.
     pub handled_roles: Vec<String>,
+    /// Permit SOAP 1.2 Fault envelopes (`<s:Body><s:Fault>...`) to omit `<wsa:Action>` and
+    /// `<wsa:MessageID>` headers (defaults to `true`).
+    pub allow_missing_wsa_on_fault: bool,
+    /// Cross-check any HTTP `Content-Type` `action="..."` parameter (or MTOM `start-info`
+    /// `action="..."` parameter) against `<wsa:Action>` per WS-Addressing 1.0 SOAP Binding §5
+    /// (defaults to `true`).
+    pub validate_http_action_header: bool,
 }
 
 impl Default for SoapEnvelopeConfig {
@@ -59,6 +66,8 @@ impl Default for SoapEnvelopeConfig {
                 SOAP_1_2_ROLE_ULTIMATE_RECEIVER.to_owned(),
                 SOAP_1_2_ROLE_NEXT.to_owned(),
             ],
+            allow_missing_wsa_on_fault: true,
+            validate_http_action_header: true,
         }
     }
 }
@@ -85,6 +94,73 @@ pub struct ParsedEnvelope {
     pub deferred_must_understand: Vec<QName>,
     /// Raw inner XML bytes of `<s:Body>`.
     pub body_xml: Bytes,
+}
+
+impl ParsedEnvelope {
+    /// Returns `true` if `<s:Body>` contains a SOAP 1.2 `<Fault>` root element.
+    #[must_use]
+    pub fn is_fault(&self) -> bool {
+        body_starts_with_soap_fault(self.body_xml.as_ref())
+    }
+
+    /// Parses `<s:Body>` as a structured [`SoapFault`] when [`Self::is_fault`] is `true`,
+    /// returning `Ok(None)` for non-fault bodies.
+    pub fn parse_fault(&self, quotas: &SoapQuotas) -> Result<Option<SoapFault>, SoapFault> {
+        if !self.is_fault() {
+            return Ok(None);
+        }
+        parse_soap_fault_from_body(self.body_xml.as_ref(), quotas).map(Some)
+    }
+}
+
+/// Strips a single leading UTF-8 BOM (`0xEF 0xBB 0xBF`) and optional leading XML declaration
+/// (`<?xml ...?>`, plus any immediately following ASCII whitespace) from `input`.
+///
+/// If no XML declaration is present, preserves any leading whitespace after BOM removal.
+/// Unclosed `<?xml ...` declarations are left intact so downstream XML parsers fail closed.
+#[must_use]
+pub fn strip_xml_decl(input: &[u8]) -> &[u8] {
+    corexml_core::trim_leading_bom_and_xml_declaration(input)
+}
+
+/// String variant of [`strip_xml_decl`] stripping a leading UTF-8 BOM and optional `<?xml ...?>`
+/// declaration.
+#[must_use]
+pub fn strip_xml_decl_str(input: &str) -> &str {
+    corexml_core::trim_leading_bom_and_xml_declaration_str(input)
+}
+
+fn trim_leading_ascii_ws(mut bytes: &[u8]) -> &[u8] {
+    while let Some((first, rest)) = bytes.split_first() {
+        if first.is_ascii_whitespace() {
+            bytes = rest;
+        } else {
+            break;
+        }
+    }
+    bytes
+}
+
+fn body_starts_with_soap_fault(body_xml: &[u8]) -> bool {
+    let trimmed = strip_xml_decl(body_xml);
+    let trimmed = trim_leading_ascii_ws(trimmed);
+    let Ok(s) = std::str::from_utf8(trimmed) else {
+        return false;
+    };
+    let Some(after_lt) = s.strip_prefix('<') else {
+        return false;
+    };
+    let tag_end = after_lt
+        .find(|c: char| c.is_ascii_whitespace() || c == '>' || c == '/')
+        .unwrap_or(after_lt.len());
+    let Some(qname) = after_lt.get(..tag_end) else {
+        return false;
+    };
+    let local = match qname.split_once(':') {
+        Some((_, l)) => l,
+        None => qname,
+    };
+    local == "Fault"
 }
 
 /// Parses and validates a SOAP 1.2 envelope using `config`, extracting WS-Addressing 1.0
@@ -146,9 +222,9 @@ pub fn parse_soap_envelope(
     };
     let mut reader = Utf8XmlReader::from_str(xml, reader_opts).map_err(|err| {
         if err.kind == XmlProcessingFailureKind::InvalidEncoding {
-            SoapFault::data_encoding_unknown(format!("unsupported XML encoding: {err}"))
+            SoapFault::data_encoding_unknown("unsupported XML encoding")
         } else {
-            SoapFault::sender(None, format!("malformed XML: {err}"))
+            SoapFault::sender(None, "malformed XML")
         }
     })?;
 
@@ -158,6 +234,8 @@ pub fn parse_soap_envelope(
     let mut seen_header = false;
     let mut seen_body = false;
     let mut body_is_empty = false;
+    let mut seen_body_first_child = false;
+    let mut body_is_fault = false;
 
     let mut header_blocks = Vec::new();
     let mut wsa_builder = WsaBuilder::default();
@@ -168,13 +246,11 @@ pub fn parse_soap_envelope(
     loop {
         let ev_opt = reader.read_event().map_err(|err| {
             if err.kind == XmlProcessingFailureKind::InvalidEncoding {
-                SoapFault::data_encoding_unknown(format!(
-                    "unsupported XML encoding; only UTF-8 is accepted: {err}"
-                ))
+                SoapFault::data_encoding_unknown("unsupported XML encoding; only UTF-8 is accepted")
             } else if err.kind == XmlProcessingFailureKind::DtdProhibited {
                 SoapFault::sender(None, "XML DTD declarations are forbidden")
             } else {
-                SoapFault::sender(None, format!("malformed XML: {err}"))
+                SoapFault::sender(None, "malformed XML")
             }
         })?;
         let pos_before = bom_offset.saturating_add(reader.last_event_start_offset());
@@ -351,10 +427,15 @@ pub fn parse_soap_envelope(
                     }
                     ParseState::InHeaderBlock => {
                         if let Some(hdr) = active_header.as_mut() {
-                            hdr.on_child_start(depth, &ns, &local)?;
+                            hdr.on_child_start(depth, &ns, &local, is_empty, pos_after)?;
                         }
                     }
-                    ParseState::InBody => {}
+                    ParseState::InBody => {
+                        if depth == 3 && !seen_body_first_child {
+                            seen_body_first_child = true;
+                            body_is_fault = ns == SOAP_1_2_ENV_NS && local == "Fault";
+                        }
+                    }
                     ParseState::AfterRoot => {
                         return Err(SoapFault::sender(
                             None,
@@ -373,12 +454,18 @@ pub fn parse_soap_envelope(
                             return Err(SoapFault::sender(None, "corrupt header parser state"));
                         };
                         let raw_xml = slice_bytes(envelope, hdr.start_offset, pos_after)?;
-                        finalize_header_block(hdr, raw_xml, &mut header_blocks, &mut wsa_builder)?;
+                        finalize_header_block(
+                            envelope,
+                            hdr,
+                            raw_xml,
+                            &mut header_blocks,
+                            &mut wsa_builder,
+                        )?;
                         state = ParseState::InHeader;
                     }
                     ParseState::InHeaderBlock => {
                         if let Some(hdr) = active_header.as_mut() {
-                            hdr.on_child_end(depth);
+                            hdr.on_child_end(depth, pos_before);
                         }
                     }
                     ParseState::InHeader if depth == 2 => {
@@ -437,7 +524,7 @@ pub fn parse_soap_envelope(
         ));
     }
 
-    let wsa = wsa_builder.finish()?;
+    let wsa = wsa_builder.finish_for_body(body_is_fault && config.allow_missing_wsa_on_fault)?;
 
     Ok(ParsedEnvelope {
         wsa,
@@ -447,22 +534,25 @@ pub fn parse_soap_envelope(
     })
 }
 
-/// Builds a SOAP 1.2 envelope containing WS-Addressing 1.0 headers and raw `body_xml`.
+/// Builds a SOAP 1.2 envelope containing WS-Addressing 1.0 headers and raw `body_xml`
+/// (stripping any leading UTF-8 BOM or `<?xml ...?>` declaration from `body_xml`).
 #[must_use]
 pub fn build_soap_envelope(wsa: &WsAddressingHeaders, body_xml: &[u8]) -> Bytes {
     build_soap_envelope_with_headers(Some(wsa), &[], body_xml)
 }
 
 /// Builds a SOAP 1.2 envelope with optional WS-Addressing headers, optional raw extra header
-/// XML fragments, and raw `body_xml`.
+/// XML fragments, and raw `body_xml` (stripping any leading UTF-8 BOM or `<?xml ...?>`
+/// declaration from extra headers and `body_xml`).
 #[must_use]
 pub fn build_soap_envelope_with_headers(
     wsa: Option<&WsAddressingHeaders>,
     extra_headers_xml: &[&[u8]],
     body_xml: &[u8],
 ) -> Bytes {
+    let body_stripped = strip_xml_decl(body_xml);
     let mut writer = Utf8XmlWriter::with_capacity(
-        body_xml.len().saturating_add(512),
+        body_stripped.len().saturating_add(512),
         Utf8XmlWriterOptions::default(),
     );
     let _ = writer.write_xml_declaration(Some("UTF-8"), None);
@@ -477,7 +567,8 @@ pub fn build_soap_envelope_with_headers(
             wsa_headers.write_header_elements(&mut writer);
         }
         for raw_hdr in extra_headers_xml {
-            if let Ok(text) = std::str::from_utf8(raw_hdr) {
+            let hdr_stripped = strip_xml_decl(raw_hdr);
+            if let Ok(text) = std::str::from_utf8(hdr_stripped) {
                 // corexml-lint: allow(CXML8020) -- splices XML 1.0 sanitized SOAP header block into `<s:Header>`
                 let _ = writer.write_raw_xml(&sanitize_xml10(text));
             }
@@ -486,7 +577,7 @@ pub fn build_soap_envelope_with_headers(
     }
 
     let _ = writer.write_start_element("s:Body");
-    if let Ok(text) = std::str::from_utf8(body_xml) {
+    if let Ok(text) = std::str::from_utf8(body_stripped) {
         // corexml-lint: allow(CXML8020) -- splices XML 1.0 sanitized SOAP body XML into `<s:Body>`
         let _ = writer.write_raw_xml(&sanitize_xml10(text));
     }
@@ -509,6 +600,23 @@ enum ParseState {
     AfterRoot,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EprKind {
+    ReplyTo,
+    FaultTo,
+    From,
+}
+
+impl EprKind {
+    const fn header_local(self) -> &'static str {
+        match self {
+            Self::ReplyTo => "ReplyTo",
+            Self::FaultTo => "FaultTo",
+            Self::From => "From",
+        }
+    }
+}
+
 #[derive(Debug)]
 enum WsaCapture {
     None,
@@ -520,10 +628,14 @@ enum WsaCapture {
         relationship_type: Option<String>,
     },
     Epr {
-        is_reply_to: bool,
+        kind: EprKind,
         in_address: bool,
         seen_address: bool,
         address: String,
+        in_ref_params: bool,
+        ref_params_span: Option<(usize, usize)>,
+        in_metadata: bool,
+        metadata_span: Option<(usize, usize)>,
     },
 }
 
@@ -556,16 +668,34 @@ impl ActiveHeader {
                     relationship_type: rel_type,
                 },
                 "ReplyTo" => WsaCapture::Epr {
-                    is_reply_to: true,
+                    kind: EprKind::ReplyTo,
                     in_address: false,
                     seen_address: false,
                     address: String::new(),
+                    in_ref_params: false,
+                    ref_params_span: None,
+                    in_metadata: false,
+                    metadata_span: None,
                 },
                 "FaultTo" => WsaCapture::Epr {
-                    is_reply_to: false,
+                    kind: EprKind::FaultTo,
                     in_address: false,
                     seen_address: false,
                     address: String::new(),
+                    in_ref_params: false,
+                    ref_params_span: None,
+                    in_metadata: false,
+                    metadata_span: None,
+                },
+                "From" => WsaCapture::Epr {
+                    kind: EprKind::From,
+                    in_address: false,
+                    seen_address: false,
+                    address: String::new(),
+                    in_ref_params: false,
+                    ref_params_span: None,
+                    in_metadata: false,
+                    metadata_span: None,
                 },
                 _ => WsaCapture::None,
             }
@@ -597,65 +727,126 @@ impl ActiveHeader {
         }
     }
 
-    fn on_child_start(&mut self, depth: usize, ns: &str, local: &str) -> Result<(), SoapFault> {
+    fn on_child_start(
+        &mut self,
+        depth: usize,
+        ns: &str,
+        local: &str,
+        is_empty: bool,
+        pos_after: usize,
+    ) -> Result<(), SoapFault> {
         if let WsaCapture::Epr {
-            is_reply_to,
+            kind,
             in_address,
             seen_address,
+            in_ref_params,
+            ref_params_span,
+            in_metadata,
+            metadata_span,
             ..
         } = &mut self.wsa
             && depth == 4
             && ns == WSA_NS
-            && local == "Address"
         {
-            if *seen_address {
-                let hdr_name = if *is_reply_to { "ReplyTo" } else { "FaultTo" };
-                return Err(SoapFault::invalid_addressing_header(
-                    Some(QName::new(WSA_NS, hdr_name)),
-                    format!("duplicate wsa:Address inside wsa:{hdr_name}"),
-                ));
+            match local {
+                "Address" => {
+                    if *seen_address {
+                        let hdr_name = kind.header_local();
+                        return Err(SoapFault::invalid_addressing_header(
+                            Some(QName::new(WSA_NS, hdr_name)),
+                            format!("duplicate wsa:Address inside wsa:{hdr_name}"),
+                        ));
+                    }
+                    *seen_address = true;
+                    *in_address = true;
+                }
+                "ReferenceParameters" if !is_empty => {
+                    *in_ref_params = true;
+                    *ref_params_span = Some((pos_after, pos_after));
+                }
+                "Metadata" if !is_empty => {
+                    *in_metadata = true;
+                    *metadata_span = Some((pos_after, pos_after));
+                }
+                _ => {}
             }
-            *seen_address = true;
-            *in_address = true;
         }
         Ok(())
     }
 
-    fn on_child_end(&mut self, depth: usize) {
-        if let WsaCapture::Epr { in_address, .. } = &mut self.wsa
+    fn on_child_end(&mut self, depth: usize, pos_before: usize) {
+        if let WsaCapture::Epr {
+            in_address,
+            in_ref_params,
+            ref_params_span,
+            in_metadata,
+            metadata_span,
+            ..
+        } = &mut self.wsa
             && depth == 4
         {
             *in_address = false;
+            if *in_ref_params {
+                if let Some((start, _)) = *ref_params_span {
+                    *ref_params_span = Some((start, pos_before));
+                }
+                *in_ref_params = false;
+            }
+            if *in_metadata {
+                if let Some((start, _)) = *metadata_span {
+                    *metadata_span = Some((start, pos_before));
+                }
+                *in_metadata = false;
+            }
         }
     }
 }
 
 fn finalize_header_block(
+    envelope: &Bytes,
     hdr: ActiveHeader,
     raw_xml: Bytes,
     header_blocks: &mut Vec<HeaderBlock>,
     wsa_builder: &mut WsaBuilder,
 ) -> Result<(), SoapFault> {
+    let extract_span = |span: Option<(usize, usize)>| -> Result<Option<String>, SoapFault> {
+        let Some((s, e)) = span else {
+            return Ok(None);
+        };
+        let sliced = slice_bytes(envelope, s, e)?;
+        let text = std::str::from_utf8(sliced.as_ref())
+            .map_err(|_| SoapFault::sender(None, "invalid UTF-8 inside WS-Addressing EPR"))?;
+        if text.trim().is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(text.to_owned()))
+        }
+    };
+
     match hdr.wsa {
         WsaCapture::None => {}
         WsaCapture::Action(text) => wsa_builder.set_action(&text)?,
         WsaCapture::MessageId(text) => wsa_builder.set_message_id(&text)?,
-        WsaCapture::To(text) => wsa_builder.set_to(&text)?,
+        WsaCapture::To(text) => wsa_builder.set_to(&text, hdr.must_understand)?,
         WsaCapture::RelatesTo {
             text,
             relationship_type,
         } => wsa_builder.push_relates_to(&text, relationship_type.as_deref())?,
         WsaCapture::Epr {
-            is_reply_to,
+            kind,
             seen_address,
             address,
+            ref_params_span,
+            metadata_span,
             ..
         } => {
             let addr_opt = seen_address.then_some(address.as_str());
-            if is_reply_to {
-                wsa_builder.set_reply_to(addr_opt)?;
-            } else {
-                wsa_builder.set_fault_to(addr_opt)?;
+            let ref_params = extract_span(ref_params_span)?;
+            let metadata = extract_span(metadata_span)?;
+            match kind {
+                EprKind::ReplyTo => wsa_builder.set_reply_to(addr_opt, ref_params, metadata)?,
+                EprKind::FaultTo => wsa_builder.set_fault_to(addr_opt, ref_params, metadata)?,
+                EprKind::From => wsa_builder.set_from(addr_opt, ref_params, metadata)?,
             }
         }
     }
@@ -674,7 +865,7 @@ fn is_layer3_understood_header(qname: &QName) -> bool {
     qname.namespace == WSA_NS
         && matches!(
             qname.local_name.as_str(),
-            "Action" | "MessageID" | "To" | "ReplyTo" | "RelatesTo" | "FaultTo"
+            "Action" | "MessageID" | "To" | "From" | "ReplyTo" | "RelatesTo" | "FaultTo"
         )
 }
 

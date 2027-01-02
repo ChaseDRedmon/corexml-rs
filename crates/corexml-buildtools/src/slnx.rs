@@ -181,12 +181,13 @@ impl SlnxDocument {
                 .resolve_and_ensure_contained(project_path, None)
                 .map_err(BuildXmlError::from_containment)?;
         }
-        let type_attr = type_id
-            .map(|t| format!(" Type=\"{}\"", escape_attr(t)))
-            .unwrap_or_default();
+        let type_attr = match type_id {
+            Some(t) => format!(" Type=\"{}\"", escape_attr(t)?),
+            None => String::new(),
+        };
         let proj_xml = format!(
             "<Project Path=\"{}\"{type_attr} />",
-            escape_attr(project_path)
+            escape_attr(project_path)?
         );
         if let Some(fname) = folder_name {
             if let Some(folder) = self.folders().into_iter().find(|f| f.name == fname) {
@@ -199,7 +200,7 @@ impl SlnxDocument {
                     elem_idx: self.doc.root_index(),
                     xml: format!(
                         "<Folder Name=\"{}\">{proj_xml}</Folder>",
-                        escape_attr(fname)
+                        escape_attr(fname)?
                     ),
                 });
             }

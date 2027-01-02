@@ -1,0 +1,117 @@
+name: Nightly Benchmarks
+
+on:
+  schedule:
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+    inputs:
+      baseline_ref:
+        description: "Git ref or tag to compare against (defaults to latest v* release tag)"
+        required: false
+        default: ""
+        type: string
+      max_regression_pct:
+        description: "Maximum permitted median latency regression percentage"
+        required: false
+        default: "20.0"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compare-benchmarks:
+    name: Compare HEAD vs Latest Release Tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Resolve baseline release tag
+        id: baseline
+        shell: bash
+        env:
+          INPUT_REF: ${{ inputs.baseline_ref }}
+        run: |
+          set -euo pipefail
+          if [ -n "$INPUT_REF" ]; then
+            REF="$INPUT_REF"
+          else
+            REF="$(git tag --list 'v*' --sort=-version:refname | head -n 1)"
+          fi
+          if [ -z "$REF" ]; then
+            echo "ERROR: no baseline v* tag found" >&2
+            exit 1
+          fi
+          echo "ref=$REF" >> "$GITHUB_OUTPUT"
+          echo "Resolved baseline ref: $REF"
+
+      - name: Run candidate (HEAD) benchmarks
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/bench-candidate
+          (cd benchmarks && RUSTFLAGS="-C target-cpu=native" cargo build --release)
+          BIN="benchmarks/target/release/corexml-benchmarks"
+          "$BIN" verify
+          "$BIN" micro > /tmp/bench-candidate/micro.jsonl
+          "$BIN" crypto > /tmp/bench-candidate/crypto.jsonl
+          "$BIN" companions > /tmp/bench-candidate/companions.jsonl
+
+      - name: Run baseline (${{ steps.baseline.outputs.ref }}) benchmarks in detached worktree
+        shell: bash
+        env:
+          BASELINE_REF: ${{ steps.baseline.outputs.ref }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/bench-baseline
+          git worktree add --detach /tmp/baseline-wt "$BASELINE_REF"
+          trap 'git worktree remove --force /tmp/baseline-wt || true' EXIT
+          (cd /tmp/baseline-wt/benchmarks && RUSTFLAGS="-C target-cpu=native" cargo build --release)
+          BIN="/tmp/baseline-wt/benchmarks/target/release/corexml-benchmarks"
+          "$BIN" micro > /tmp/bench-baseline/micro.jsonl
+          "$BIN" crypto > /tmp/bench-baseline/crypto.jsonl
+          "$BIN" companions > /tmp/bench-baseline/companions.jsonl
+
+      - name: Compare baseline vs candidate JSONL and publish summary
+        id: compare
+        shell: bash
+        env:
+          MAX_PCT: ${{ inputs.max_regression_pct || '20.0' }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/bench-report
+          set +e
+          python3 -I -B tools/benchmarks/compare_jsonl.py \
+            --baseline /tmp/bench-baseline/micro.jsonl /tmp/bench-baseline/crypto.jsonl /tmp/bench-baseline/companions.jsonl \
+            --candidate /tmp/bench-candidate/micro.jsonl /tmp/bench-candidate/crypto.jsonl /tmp/bench-candidate/companions.jsonl \
+            --max-regression-pct "$MAX_PCT" \
+            --min-abs-ns 25.0 \
+            --markdown-out /tmp/bench-report/summary.md
+          RC=$?
+          set -e
+          if [ -f /tmp/bench-report/summary.md ]; then
+            cat /tmp/bench-report/summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+          cp /tmp/bench-baseline/*.jsonl /tmp/bench-report/
+          for f in /tmp/bench-candidate/*.jsonl; do
+            cp "$f" "/tmp/bench-report/candidate-$(basename "$f")"
+          done
+          exit "$RC"
+
+      - name: Upload benchmark artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nightly-benchmark-comparison
+          path: /tmp/bench-report
+          retention-days: 30

@@ -3,8 +3,7 @@
 //! sanitization, and opt-in catalog-jailed DTD `NDATA` unparsed-entity extraction.
 
 use std::collections::{BTreeMap, HashSet};
-use std::fs::{self, File};
-use std::io::Read;
+use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use corexml_catalogs::{XmlCatalog, XmlCatalogOptions};
@@ -682,46 +681,23 @@ fn reject_symlink_ancestors(path: &Path) -> Result<(), S1000DError> {
 }
 
 fn read_bounded(path: &Path, max_bytes: u64) -> Result<Vec<u8>, S1000DError> {
-    let f = File::open(path).map_err(|_| {
-        S1000DError::new(
-            S1000DFailureKind::InvalidPackage,
-            "S1000D_CSDB_IO",
-            "Failed to open CSDB file.",
-        )
-    })?;
-    let mut buf = Vec::new();
-    f.take(max_bytes.saturating_add(1))
-        .read_to_end(&mut buf)
-        .map_err(|_| {
-            S1000DError::new(
-                S1000DFailureKind::InvalidPackage,
-                "S1000D_CSDB_IO",
-                "Failed to read CSDB file.",
-            )
-        })?;
-    if (buf.len() as u64) > max_bytes {
-        return Err(S1000DError::new(
+    let cap = usize::try_from(max_bytes).unwrap_or(usize::MAX);
+    corexml_core::read_bounded_file(path, cap).map_err(|e| match e.kind {
+        corexml_core::XmlProcessingFailureKind::MaxSizeExceeded => S1000DError::new(
             S1000DFailureKind::LimitExceeded,
             "S1000D_CSDB_FILE_LIMIT",
             "CSDB file exceeded configured byte limit.",
-        ));
-    }
-    Ok(buf)
+        ),
+        _ => S1000DError::new(
+            S1000DFailureKind::InvalidPackage,
+            "S1000D_CSDB_IO",
+            "Failed to read CSDB file.",
+        ),
+    })
 }
 
 fn validate_relative_path(path: &str) -> Result<(), S1000DError> {
-    if path.is_empty() || path.len() > MAX_PATH_LENGTH {
-        return Err(S1000DError::new(
-            S1000DFailureKind::PathTraversalBlocked,
-            "S1000D_PATH_INVALID",
-            "CSDB entry path is empty or exceeds maximum length.",
-        ));
-    }
-    if path.bytes().any(|b| b <= 0x1F || b == 0x7F)
-        || path.contains('%')
-        || path.contains('?')
-        || path.contains('#')
-    {
+    if path.contains('%') || path.contains('?') || path.contains('#') {
         return Err(S1000DError::new(
             S1000DFailureKind::PathTraversalBlocked,
             "S1000D_PATH_DISALLOWED",
@@ -729,12 +705,7 @@ fn validate_relative_path(path: &str) -> Result<(), S1000DError> {
         ));
     }
     let trimmed_start = path.trim_start();
-    if path.starts_with('/')
-        || path.starts_with('\\')
-        || trimmed_start.starts_with('/')
-        || trimmed_start.starts_with('\\')
-        || path.contains('\\')
-    {
+    if trimmed_start.starts_with('/') || trimmed_start.starts_with('\\') {
         return Err(S1000DError::new(
             S1000DFailureKind::PathTraversalBlocked,
             "S1000D_PATH_INVALID",
@@ -748,14 +719,33 @@ fn validate_relative_path(path: &str) -> Result<(), S1000DError> {
             "External URI schemes are prohibited inside an air-gapped CSDB package.",
         ));
     }
-    for seg in path.split('/') {
-        if seg.is_empty() || seg == "." || seg == ".." || seg.contains(':') {
-            return Err(S1000DError::new(
-                S1000DFailureKind::PathTraversalBlocked,
-                "S1000D_PATH_TRAVERSAL",
-                "Traversal or drive-qualified segment prohibited in CSDB path.",
-            ));
-        }
-    }
-    Ok(())
+    let policy = corexml_core::RelativePathPolicy {
+        max_len: MAX_PATH_LENGTH,
+        max_segments: usize::MAX,
+        ..corexml_core::RelativePathPolicy::default()
+    };
+    corexml_core::validate_relative_path(path, &policy).map_err(|v| match v {
+        corexml_core::RelativePathViolation::Empty
+        | corexml_core::RelativePathViolation::TooLong => S1000DError::new(
+            S1000DFailureKind::PathTraversalBlocked,
+            "S1000D_PATH_INVALID",
+            "CSDB entry path is empty or exceeds maximum length.",
+        ),
+        corexml_core::RelativePathViolation::ControlCharacter => S1000DError::new(
+            S1000DFailureKind::PathTraversalBlocked,
+            "S1000D_PATH_DISALLOWED",
+            "CSDB path contains disallowed characters (control, %, ?, or #).",
+        ),
+        corexml_core::RelativePathViolation::AbsoluteOrLeadingSlash
+        | corexml_core::RelativePathViolation::Backslash => S1000DError::new(
+            S1000DFailureKind::PathTraversalBlocked,
+            "S1000D_PATH_INVALID",
+            "CSDB entry path must be relative with forward slashes.",
+        ),
+        _ => S1000DError::new(
+            S1000DFailureKind::PathTraversalBlocked,
+            "S1000D_PATH_TRAVERSAL",
+            "Traversal or drive-qualified segment prohibited in CSDB path.",
+        ),
+    })
 }

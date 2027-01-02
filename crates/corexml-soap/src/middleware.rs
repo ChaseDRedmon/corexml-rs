@@ -33,6 +33,10 @@ use crate::ws_security::{
 type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
 /// Tower [`Layer`] enforcing WS-Security verification prior to invoking downstream services.
+#[deprecated(
+    since = "0.2.0",
+    note = "Use `corexml_soap::pipeline::{SoapEnvelopeAndWsaLayer, SecurityEnforcementLayer, WsaActionRouter}` with `corexml_http::streaming_mtom::MtomFramingLayer` instead."
+)]
 #[derive(Clone)]
 pub struct WsSecurityLayer {
     profile: WsSecuritySoapProfile,
@@ -44,6 +48,7 @@ pub struct WsSecurityLayer {
     clock: Arc<dyn Fn() -> i64 + Send + Sync>,
 }
 
+#[allow(deprecated)]
 impl fmt::Debug for WsSecurityLayer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WsSecurityLayer")
@@ -53,6 +58,7 @@ impl fmt::Debug for WsSecurityLayer {
     }
 }
 
+#[allow(deprecated)]
 impl WsSecurityLayer {
     /// Creates a new [`WsSecurityLayer`] with the given profile, signer trust policy, and a
     /// bounded process-local [`InMemorySoapReplayCache`] active by default.
@@ -125,6 +131,7 @@ impl WsSecurityLayer {
     }
 }
 
+#[allow(deprecated)]
 impl<S> Layer<S> for WsSecurityLayer {
     type Service = WsSecurityService<S>;
 
@@ -143,6 +150,10 @@ impl<S> Layer<S> for WsSecurityLayer {
 }
 
 /// Tower [`Service`] wrapping an inner HTTP service with pre-dispatch WS-Security checks.
+#[deprecated(
+    since = "0.2.0",
+    note = "Use `corexml_soap::pipeline::{SoapEnvelopeAndWsaLayer, SecurityEnforcementLayer, WsaActionRouter}` with `corexml_http::streaming_mtom::MtomFramingLayer` instead."
+)]
 #[derive(Clone)]
 pub struct WsSecurityService<S> {
     inner: S,
@@ -155,6 +166,7 @@ pub struct WsSecurityService<S> {
     clock: Arc<dyn Fn() -> i64 + Send + Sync>,
 }
 
+#[allow(deprecated)]
 impl<S: fmt::Debug> fmt::Debug for WsSecurityService<S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WsSecurityService")
@@ -163,6 +175,7 @@ impl<S: fmt::Debug> fmt::Debug for WsSecurityService<S> {
     }
 }
 
+#[allow(deprecated)]
 impl<S, ReqBody, RespBody> Service<Request<ReqBody>> for WsSecurityService<S>
 where
     S: Service<Request<Full<Bytes>>, Response = Response<RespBody>> + Clone + Send + 'static,

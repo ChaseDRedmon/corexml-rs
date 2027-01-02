@@ -501,3 +501,144 @@ fn x509_policy_preparses_crls_bounds_lru_leaf_cache_and_rechecks_freshness() {
         .unwrap_err();
     assert_eq!(exp_err.code, "CXML_TRUST_CERT_EXPIRED");
 }
+
+#[derive(Debug)]
+struct PanickingXmlAuditSink;
+
+impl corexml_crypto::XmlSecurityAuditSink for PanickingXmlAuditSink {
+    #[allow(clippy::panic)]
+    fn record(&self, _event: &corexml_crypto::XmlSecurityAuditEvent) {
+        panic!("simulated XmlSecurityAuditSink panic must be isolated");
+    }
+}
+
+#[test]
+fn parity_1521_1522_1497_required_key_usage_ec_curves_audit_isolation_and_raw_sig() {
+    use corexml_crypto::{
+        EcCurve, X509RequiredKeyUsage, XmlKeyInfo, XmlTrustPolicy, sign_raw_bytes,
+        verify_raw_signature_with_key,
+    };
+
+    const KU_CRL_SIGN_ONLY: u8 = 0x02; // bit 6 (cRLSign) only, without bit 0 (digitalSignature)
+    let root_key =
+        AwsLcEcdsaSigner::generate(XmlSignatureAlgorithm::EcdsaP256Sha256, None).unwrap();
+    let root_der = make_cert_der(
+        1,
+        "Usage Root CA",
+        "Usage Root CA",
+        &root_key,
+        &root_key,
+        true,
+        KU_KEY_CERT_SIGN | KU_CRL_SIGN,
+        NOT_BEFORE,
+        NOT_AFTER,
+    );
+    let crl_issuer_key =
+        AwsLcEcdsaSigner::generate(XmlSignatureAlgorithm::EcdsaP256Sha256, None).unwrap();
+    let crl_issuer_der = make_cert_der(
+        2,
+        "CRL-Only Issuer",
+        "Usage Root CA",
+        &crl_issuer_key,
+        &root_key,
+        false,
+        KU_CRL_SIGN_ONLY,
+        NOT_BEFORE,
+        NOT_AFTER,
+    );
+
+    let policy = X509ChainTrustPolicy::new(X509ChainTrustPolicyOptions {
+        trusted_root_certificates_der: vec![root_der.clone()],
+        revocation_policy: X509RevocationPolicy::NoCheck,
+        evaluation_time_unix: Some(BASE_TIME),
+        ..X509ChainTrustPolicyOptions::default()
+    })
+    .unwrap();
+
+    let ki = XmlKeyInfo::from_certificates(vec![crl_issuer_der.clone()]);
+    // CRL-only cert succeeds for CrlSign, fails for DigitalSignature even AFTER caching CrlSign!
+    assert!(
+        policy
+            .resolve_verification_keys_for_usage(&ki, X509RequiredKeyUsage::CrlSign)
+            .is_ok()
+    );
+    assert_eq!(policy.cached_leaf_count(), 1);
+    let ds_err = policy
+        .resolve_verification_keys_for_usage(&ki, X509RequiredKeyUsage::DigitalSignature)
+        .unwrap_err();
+    assert_eq!(ds_err.code, "CXML_TRUST_KEY_USAGE_INVALID");
+    assert_eq!(policy.cached_leaf_count(), 1);
+
+    // allowed_ec_curves rejects P-256 when only P-384 is permitted.
+    let p384_only = X509ChainTrustPolicy::new(X509ChainTrustPolicyOptions {
+        trusted_root_certificates_der: vec![root_der],
+        revocation_policy: X509RevocationPolicy::NoCheck,
+        evaluation_time_unix: Some(BASE_TIME),
+        allowed_ec_curves: vec![EcCurve::P384],
+        ..X509ChainTrustPolicyOptions::default()
+    })
+    .unwrap();
+    let curve_err = p384_only
+        .resolve_verification_keys_for_usage(&ki, X509RequiredKeyUsage::CrlSign)
+        .unwrap_err();
+    assert_eq!(curve_err.code, "CXML_TRUST_ALGORITHM_UNSUPPORTED");
+
+    // Shared raw sign/verify helpers (#1497) roundtrip both fixed P1363 and ASN.1 DER ECDSA.
+    let p384_signer =
+        AwsLcEcdsaSigner::generate(XmlSignatureAlgorithm::EcdsaP384Sha384, None).unwrap();
+    let pk = p384_signer.public_key();
+    let msg = b"canonical-raw-payload";
+    let raw_sig = sign_raw_bytes(&p384_signer, msg, false).unwrap();
+    verify_raw_signature_with_key(
+        &pk,
+        XmlSignatureAlgorithm::EcdsaP384Sha384,
+        2048,
+        msg,
+        &raw_sig,
+        false,
+    )
+    .unwrap();
+    let der_sig = sign_raw_bytes(&p384_signer, msg, true).unwrap();
+    verify_raw_signature_with_key(
+        &pk,
+        XmlSignatureAlgorithm::EcdsaP384Sha384,
+        2048,
+        msg,
+        &der_sig,
+        true,
+    )
+    .unwrap();
+    assert!(
+        verify_raw_signature_with_key(
+            &pk,
+            XmlSignatureAlgorithm::EcdsaP384Sha384,
+            2048,
+            b"tampered",
+            &der_sig,
+            true,
+        )
+        .is_err()
+    );
+
+    // Panicking XmlSecurityAuditSink is isolated during XMLDSig verify (#1522).
+    let signed = sign_enveloped_xml(
+        b"<Doc/>",
+        None,
+        XmlCanonicalizationAlgorithm::ExclusiveC14n10WithoutComments,
+        &[],
+        XmlDigestAlgorithm::Sha384,
+        &p384_signer,
+    )
+    .unwrap();
+    let trust = StaticPublicKeyTrustPolicy::new(vec![pk]);
+    let panic_sink = PanickingXmlAuditSink;
+    let verified = verify_xml_signature_with_audit(
+        signed.as_slice(),
+        &XmlSignatureProfile::strict_classical_enveloped(),
+        &trust,
+        None,
+        None,
+        Some(&panic_sink),
+    );
+    assert!(verified.is_ok());
+}

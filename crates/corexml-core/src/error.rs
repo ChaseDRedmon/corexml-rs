@@ -4,6 +4,7 @@
 use thiserror::Error;
 
 /// Classification of bounded XML processing failures.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum XmlProcessingFailureKind {
     /// A general or unclassified XML processing failure.
@@ -30,6 +31,9 @@ pub enum XmlProcessingFailureKind {
     IllegalCharacter,
     /// An unknown or disallowed named XML entity reference was encountered.
     UnknownEntity,
+    /// The XML declaration specifies a syntactically valid XML version not supported by the
+    /// configured parser mode (for example, `version="1.1"` in XML 1.0 mode or `version="2.0"`).
+    UnsupportedXmlVersion,
 }
 
 impl XmlProcessingFailureKind {
@@ -51,6 +55,7 @@ impl XmlProcessingFailureKind {
             Self::DuplicateAttribute => "Element contains a duplicate XML attribute.",
             Self::IllegalCharacter => "XML input contains a disallowed character.",
             Self::UnknownEntity => "Unknown or disallowed XML entity reference.",
+            Self::UnsupportedXmlVersion => "Unsupported XML version.",
         }
     }
 }

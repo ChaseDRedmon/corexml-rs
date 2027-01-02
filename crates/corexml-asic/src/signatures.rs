@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, HashSet};
 
 use corexml_core::{
     ScrubbedBuf, Utf8XmlReader, Utf8XmlReaderOptions, Utf8XmlWriter, Utf8XmlWriterOptions,
-    XmlEvent, is_xml_whitespace,
+    XmlEvent, is_xml_whitespace, trim_leading_bom_and_xml_declaration,
+    write_namespace_decl_fragment,
 };
 use corexml_dom::{XML_NS_URI, XmlDocument, XmlDocumentOptions, XmlElementView};
 
@@ -34,7 +35,7 @@ pub fn write_asic_signatures_xml(signatures_utf8: &[&[u8]]) -> Result<ScrubbedBu
     w.write_start_element("asic:XAdESSignatures")?;
     w.write_attribute("xmlns:asic", ASIC_NS)?;
     for &sig in signatures_utf8 {
-        let stripped = strip_leading_bom_and_xml_decl(sig);
+        let stripped = trim_leading_bom_and_xml_declaration(sig);
         let s = std::str::from_utf8(stripped).map_err(|_| {
             AsicError::new(
                 AsicFailureKind::InvalidSignaturesWrapper,
@@ -228,27 +229,12 @@ fn extract_standalone_signature(
         return Ok(buf);
     }
 
-    let mut attr_writer = Utf8XmlWriter::new(Utf8XmlWriterOptions {
-        zero_buffers_on_drop: true,
-        validate_names: true,
-        prevent_breakouts: true,
-        ..Utf8XmlWriterOptions::default()
-    });
-    attr_writer.write_start_element("_")?;
+    let mut extra_attrs_buf = ScrubbedBuf::with_capacity(missing.len().saturating_mul(48));
     for (prefix, uri) in &missing {
-        if prefix.is_empty() {
-            attr_writer.write_attribute("xmlns", uri)?;
-        } else {
-            attr_writer.write_attribute(&format!("xmlns:{prefix}"), uri)?;
-        }
+        let opt_prefix = (!prefix.is_empty()).then_some(*prefix);
+        write_namespace_decl_fragment(&mut extra_attrs_buf, opt_prefix, uri)?;
     }
-    attr_writer.write_end_element()?;
-    let rendered = attr_writer.finish()?;
-    let rendered_bytes = rendered.as_slice();
-    // rendered looks like `<_ xmlns:ds="..."/>` — extract strictly between `<_` and `/>`.
-    let extra_attrs = rendered_bytes
-        .get(2..rendered_bytes.len().saturating_sub(2))
-        .unwrap_or(&[]);
+    let extra_attrs = extra_attrs_buf.as_slice();
 
     let is_self_closing =
         first_tag_end >= 2 && raw.get(first_tag_end.saturating_sub(2)) == Some(&b'/');
@@ -267,26 +253,4 @@ fn extract_standalone_signature(
         out.extend_from_slice(tail);
     }
     Ok(out)
-}
-
-fn strip_leading_bom_and_xml_decl(mut utf8: &[u8]) -> &[u8] {
-    if utf8.starts_with(&[0xEF, 0xBB, 0xBF]) {
-        utf8 = utf8.get(3..).unwrap_or(&[]);
-    }
-    let mut pos = 0usize;
-    while pos < utf8.len() && utf8.get(pos).is_some_and(|&b| is_xml_whitespace(b)) {
-        pos = pos.saturating_add(1);
-    }
-    let trimmed = utf8.get(pos..).unwrap_or(&[]);
-    if trimmed.starts_with(b"<?xml")
-        && trimmed.get(5).is_some_and(|&b| is_xml_whitespace(b))
-        && let Some(rel_end) = trimmed.windows(2).position(|w| w == b"?>")
-    {
-        let mut after = trimmed.get(rel_end.saturating_add(2)..).unwrap_or(&[]);
-        while after.first().is_some_and(|&b| is_xml_whitespace(b)) {
-            after = after.get(1..).unwrap_or(&[]);
-        }
-        return after;
-    }
-    utf8
 }

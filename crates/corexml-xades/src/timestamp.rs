@@ -2,8 +2,8 @@
 //! DER codec and strict validator backed by `der`, `x509-cert`, and `aws-lc-rs`.
 
 use corexml_crypto::{
-    XmlDigestAlgorithm, XmlDigestSigner, XmlKeyInfo, XmlSecurityError, XmlSecurityFailureKind,
-    XmlTrustPolicy,
+    X509RequiredKeyUsage, XmlDigestAlgorithm, XmlDigestSigner, XmlKeyInfo, XmlSecurityError,
+    XmlSecurityFailureKind, XmlTrustPolicy, verify_raw_signature_with_key,
 };
 
 use crate::constants::{
@@ -16,7 +16,7 @@ use crate::der_codec::{
     decode_octets, decode_oid_tlv, decode_time_unix, der_alg_id_digest, der_alg_id_sig,
     der_ctx_constructed, der_generalized_time_unix, der_int_u64, der_int_unsigned_be, der_octets,
     der_oid_str, der_seq, der_set, load_cert_bounded, parse_digest_alg_id, parse_sig_alg_id,
-    read_seq_children, read_single_tlv, serial_bytes_eq, sign_cms_der, verify_cms_or_x509_sig,
+    read_seq_children, read_single_tlv, serial_bytes_eq, sign_cms_der,
 };
 use crate::models::{XadesLimits, XadesTimestampInfo};
 
@@ -381,12 +381,6 @@ pub fn parse_and_validate_timestamp_token(
             "CXML_XADES_TST_DIGEST_MISMATCH",
         ));
     }
-    if !ct_eq(expected_imprint, &parsed.message_imprint) {
-        return Err(XmlSecurityError::new(
-            XmlSecurityFailureKind::AuthenticationFailed,
-            "CXML_XADES_TST_IMPRINT_MISMATCH",
-        ));
-    }
 
     let tsa_cert = load_cert_bounded(&parsed.tsa_cert_der, limits.max_certificate_der_bytes)?;
     let cert_issuer = cert_issuer_der(&tsa_cert)?;
@@ -402,20 +396,49 @@ pub fn parse_and_validate_timestamp_token(
         ));
     }
 
-    verify_cms_or_x509_sig(
-        &parsed.tst_info_der,
-        &parsed.signature_bytes,
-        parsed.signer_sig_alg,
-        &tsa_cert,
-        min_rsa_bits,
-    )
-    .map_err(|_| {
-        XmlSecurityError::new(
+    // 1. Evaluate TSA trust policy FIRST (before verifying signatures or leaking imprint/EKU/window oracles).
+    let key_info = XmlKeyInfo::from_certificates(vec![parsed.tsa_cert_der.clone()]);
+    let trusted_keys = trust
+        .resolve_verification_keys_for_usage(&key_info, X509RequiredKeyUsage::DigitalSignature)?;
+    if trusted_keys.is_empty() {
+        return Err(XmlSecurityError::new(
+            XmlSecurityFailureKind::UntrustedSigner,
+            "CXML_XADES_TSA_UNTRUSTED",
+        ));
+    }
+
+    // 2. Verify CMS signature against trusted key(s) within candidate verification cap.
+    let mut sig_ok = false;
+    for (attempt, key) in trusted_keys.iter().enumerate() {
+        if attempt >= limits.max_candidate_verification_attempts {
+            return Err(XmlSecurityError::new(
+                XmlSecurityFailureKind::LimitExceeded,
+                "CXML_XADES_CANDIDATE_KEY_LIMIT",
+            ));
+        }
+        if verify_raw_signature_with_key(
+            key,
+            parsed.signer_sig_alg,
+            min_rsa_bits,
+            &parsed.tst_info_der,
+            &parsed.signature_bytes,
+            true,
+        )
+        .is_ok()
+        {
+            sig_ok = true;
+            break;
+        }
+    }
+    if !sig_ok {
+        return Err(XmlSecurityError::new(
             XmlSecurityFailureKind::AuthenticationFailed,
             "CXML_XADES_TST_SIGNATURE_INVALID",
-        )
-    })?;
+        ));
+    }
 
+    // 3. Enforce critical timeStamping EKU, TSA certificate validity window, and message imprint
+    //    strictly AFTER trust and signature verification succeed.
     if !cert_has_eku(&tsa_cert, TIME_STAMPING_EKU_OID, true) {
         return Err(XmlSecurityError::new(
             XmlSecurityFailureKind::UntrustedSigner,
@@ -435,12 +458,10 @@ pub fn parse_and_validate_timestamp_token(
         ));
     }
 
-    let key_info = XmlKeyInfo::from_certificates(vec![parsed.tsa_cert_der.clone()]);
-    let trusted_keys = trust.resolve_verification_keys(&key_info)?;
-    if trusted_keys.is_empty() {
+    if !ct_eq(expected_imprint, &parsed.message_imprint) {
         return Err(XmlSecurityError::new(
-            XmlSecurityFailureKind::UntrustedSigner,
-            "CXML_XADES_TSA_UNTRUSTED",
+            XmlSecurityFailureKind::AuthenticationFailed,
+            "CXML_XADES_TST_IMPRINT_MISMATCH",
         ));
     }
 

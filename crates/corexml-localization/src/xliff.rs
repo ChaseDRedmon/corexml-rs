@@ -316,9 +316,15 @@ impl Xliff12Document {
             } else {
                 ""
             };
+            let esc = corexml_core::escape_xml_text(target_text).map_err(|_| {
+                XliffError::new(
+                    "XLIFF_XML_ILLEGAL_CHAR",
+                    "Element text contains an illegal XML 1.0 character.",
+                )
+            })?;
             self.edits.push(XliffEdit::InsertChild {
                 elem_idx: unit.element_index,
-                xml: format!("<target{sp}>{}</target>", escape_xml(target_text)),
+                xml: format!("<target{sp}>{esc}</target>"),
             });
         }
         Ok(self)
@@ -515,9 +521,15 @@ impl Xliff2Document {
             } else {
                 ""
             };
+            let esc = corexml_core::escape_xml_text(target_text).map_err(|_| {
+                XliffError::new(
+                    "XLIFF_XML_ILLEGAL_CHAR",
+                    "Element text contains an illegal XML 1.0 character.",
+                )
+            })?;
             self.edits.push(XliffEdit::InsertChild {
                 elem_idx: seg.element_index,
-                xml: format!("<target{sp}>{}</target>", escape_xml(target_text)),
+                xml: format!("<target{sp}>{esc}</target>"),
             });
         }
         Ok(self)
@@ -750,18 +762,4 @@ fn apply_edits(doc: &XmlTriviaDocument, edits: &[XliffEdit]) -> Result<ScrubbedB
         }
     }
     patcher.apply().map_err(XliffError::from_trivia)
-}
-
-fn escape_xml(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            _ => out.push(ch),
-        }
-    }
-    out
 }

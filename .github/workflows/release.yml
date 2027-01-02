@@ -4,7 +4,11 @@ name: Release (crates.io Trusted Publishing & Provenance)
 # scoped crates.io token) because crates.io Trusted Publishing only binds to
 # crates that already exist. Once all 52 crates exist and are bound to this
 # workflow and the `crates-io` GitHub Environment, tag pushes (`v*`) publish
-# tokenlessly via OIDC Trusted Publishing.
+# tokenlessly via OIDC Trusted Publishing across two sequential jobs
+# (`publish-crates-io-batch-1` for Tiers 0–2 [22 crates] and
+# `publish-crates-io-batch-2` for Tiers 3–4 [20 crates] + a refreshed OIDC
+# token for Tiers 5–6 [10 crates]) using `tools/publish-tiers.sh` for
+# idempotent sparse-index skips and automatic crates.io 429 retry-after waits.
 # Manual workflow_dispatch keeps dry_run = true by default.
 on:
   push:
@@ -86,10 +90,11 @@ jobs:
           path: artifacts/release/
           retention-days: 14
 
-  publish-crates-io:
-    name: Publish 52 Crates in Topological Order (Tier 0–6)
+  publish-crates-io-batch-1:
+    name: Publish Batch 1 — Tiers 0–2 (22 Crates)
     needs: pre-release-verify
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     environment: crates-io
     permissions:
       contents: read
@@ -100,62 +105,91 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: Authenticate with crates.io Trusted Publishing (OIDC)
+      - name: Authenticate with crates.io Trusted Publishing (OIDC — Batch 1)
         if: ${{ github.event_name == 'push' || inputs.dry_run == false }}
-        id: auth
+        id: auth_b1
         uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
-      - name: Publish (or dry-run) crates in topological Tier 0–6 order
+      - name: Publish (or dry-run) Tiers 0–2 (22 crates)
         shell: bash
         env:
-          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
-          # Override .cargo/config.toml's 7-day min-publish-age cooldown so
-          # Tiers 1-6 can verify against freshly published Tier 0-5 crates.
-          CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE: allow
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth_b1.outputs.token }}
           EVENT_NAME: ${{ github.event_name }}
           DRY_RUN: ${{ inputs.dry_run }}
           TIER_DELAY: ${{ inputs.tier_delay_seconds || '25' }}
         run: |
           set -euo pipefail
-
-          TIERS=(
-            "corexml-core corexml-derive corexml-lint"
-            "corexml-broadcast corexml-dom corexml-gpx corexml-json corexml-serialization corexml-timedtext corexml-trivia"
-            "corexml-buildtools corexml-c14n corexml-catalogs corexml-compression corexml-http corexml-legaldocml corexml-linking corexml-localization corexml-rm corexml-svg-sanitizer corexml-xpath corexml-zip"
-            "corexml-axum corexml-crypto corexml-dash corexml-dtd-infoset corexml-gml corexml-kml corexml-manufacturing corexml-schema corexml-schematron corexml-taxfiling"
-            "corexml-as4 corexml-crypto-legacy corexml-epub corexml-imf corexml-iso20022 corexml-niem corexml-relaxng corexml-saml2 corexml-wsdl corexml-xades corexml-xpath2"
-            "corexml-asic corexml-codelists corexml-fpml corexml-geo-metadata corexml-publishing corexml-s1000d corexml-soap corexml-xbrl"
-            "corexml-einvoicing"
-          )
-
+          EXTRA_ARGS=()
           if [ "$EVENT_NAME" != "push" ] && [ "$DRY_RUN" = "true" ]; then
-            echo "=== DRY RUN: verifying Tier 0 cargo publish --dry-run and full 52-crate cargo package --list ==="
-            for crate in ${TIERS[0]}; do
-              cargo publish --dry-run -p "$crate"
-            done
-            for tier in "${TIERS[@]}"; do
-              for crate in $tier; do
-                cargo package --list -p "$crate" > /dev/null
-              done
-            done
-            echo "DRY_RUN_RELEASE_OK"
-            exit 0
+            EXTRA_ARGS+=(--dry-run)
           fi
+          ./tools/publish-tiers.sh \
+            --tiers 0,1,2 \
+            --tier-delay "$TIER_DELAY" \
+            --wait-after-last \
+            "${EXTRA_ARGS[@]}"
 
-          for idx in "${!TIERS[@]}"; do
-            echo "=== Publishing Tier ${idx}: ${TIERS[$idx]} ==="
-            for crate in ${TIERS[$idx]}; do
-              cargo publish -p "$crate"
-            done
-            if [ "$idx" -lt "$(( ${#TIERS[@]} - 1 ))" ]; then
-              echo "Waiting ${TIER_DELAY}s for crates.io index propagation..."
-              sleep "${TIER_DELAY}"
-            fi
-          done
-          echo "LIVE_RELEASE_ALL_52_CRATES_OK"
+  publish-crates-io-batch-2:
+    name: Publish Batch 2 — Tiers 3–6 (30 Crates)
+    needs: [pre-release-verify, publish-crates-io-batch-1]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: crates-io
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Authenticate with crates.io Trusted Publishing (OIDC — Tiers 3–4)
+        if: ${{ github.event_name == 'push' || inputs.dry_run == false }}
+        id: auth_b2a
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+      - name: Publish (or dry-run) Tiers 3–4 (20 crates)
+        shell: bash
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth_b2a.outputs.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          TIER_DELAY: ${{ inputs.tier_delay_seconds || '25' }}
+        run: |
+          set -euo pipefail
+          EXTRA_ARGS=()
+          if [ "$EVENT_NAME" != "push" ] && [ "$DRY_RUN" = "true" ]; then
+            EXTRA_ARGS+=(--dry-run)
+          fi
+          ./tools/publish-tiers.sh \
+            --tiers 3,4 \
+            --tier-delay "$TIER_DELAY" \
+            --wait-after-last \
+            "${EXTRA_ARGS[@]}"
+      - name: Refresh crates.io Trusted Publishing token (OIDC — Tiers 5–6)
+        if: ${{ github.event_name == 'push' || inputs.dry_run == false }}
+        id: auth_b2b
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+      - name: Publish (or dry-run) Tiers 5–6 (10 crates)
+        shell: bash
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth_b2b.outputs.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          TIER_DELAY: ${{ inputs.tier_delay_seconds || '25' }}
+        run: |
+          set -euo pipefail
+          EXTRA_ARGS=()
+          if [ "$EVENT_NAME" != "push" ] && [ "$DRY_RUN" = "true" ]; then
+            EXTRA_ARGS+=(--dry-run)
+          fi
+          ./tools/publish-tiers.sh \
+            --tiers 5,6 \
+            --tier-delay "$TIER_DELAY" \
+            "${EXTRA_ARGS[@]}"
 
   draft-github-release:
     name: Create Draft GitHub Release (Optional)
-    needs: [pre-release-verify, publish-crates-io]
+    needs: [pre-release-verify, publish-crates-io-batch-1, publish-crates-io-batch-2]
     if: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (inputs.dry_run == false && inputs.create_github_release == true) }}
     runs-on: ubuntu-latest
     permissions:

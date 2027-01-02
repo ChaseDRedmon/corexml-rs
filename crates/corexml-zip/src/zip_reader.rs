@@ -313,7 +313,7 @@ impl<'a> XmlZipPackageReader<'a> {
                 .to_owned();
             let is_directory = validate_zip_entry_path(&name, &limits)?;
             let ckey = zip_collision_key(&name);
-            if !collision_keys.insert(ckey) || index_by_name.contains_key(&name) {
+            if !collision_keys.insert(ckey) {
                 return Err(ZipError::new(
                     ZipFailureKind::DuplicateEntry,
                     "CXML_ZIP_DUP_ENTRY",
@@ -396,7 +396,12 @@ impl<'a> XmlZipPackageReader<'a> {
                 ));
             }
             spans.push((lfh_off, data_end));
-            index_by_name.insert(name.clone(), idx);
+            if index_by_name.insert(name.clone(), idx).is_some() {
+                return Err(ZipError::new(
+                    ZipFailureKind::DuplicateEntry,
+                    "CXML_ZIP_DUP_ENTRY",
+                ));
+            }
             entries.push(ZipEntryInfo {
                 index: idx,
                 name,

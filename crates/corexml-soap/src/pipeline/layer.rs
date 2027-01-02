@@ -5,6 +5,7 @@ use std::future::Future;
 use std::marker::PhantomData;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll};
 use std::time::Instant;
 
@@ -26,10 +27,109 @@ use crate::audit::{
 use crate::error::SoapSecurityFailureKind;
 
 use super::envelope::{HeaderBlock, SoapEnvelopeConfig, parse_soap_envelope};
-use super::fault::SoapFault;
-use super::qname::{QName, SOAP_1_2_CONTENT_TYPE};
+use super::fault::{SoapFault, parse_soap_fault};
+use super::qname::{QName, SOAP_1_2_CONTENT_TYPE, WSA_NS};
 use super::quotas::SoapQuotas;
 use super::wsa::WsAddressingHeaders;
+
+/// Structured `tracing` target used by [`SoapPipelineTelemetry`].
+pub const COREXML_SOAP_PIPELINE_TELEMETRY_TARGET: &str = "corexml.soap.pipeline";
+
+/// Point-in-time snapshot of process-wide [`SoapPipelineTelemetry`] counters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SoapPipelineTelemetrySnapshot {
+    /// Successful SOAP 1.2 envelope / WSA Layer 3 dispatches.
+    pub requests_ok: u64,
+    /// Rejected SOAP 1.2 envelope / WSA Layer 3 faults.
+    pub requests_fault: u64,
+}
+
+#[repr(align(64))]
+struct CachePaddedAtomicU64(AtomicU64);
+
+impl CachePaddedAtomicU64 {
+    const fn new(v: u64) -> Self {
+        Self(AtomicU64::new(v))
+    }
+
+    #[inline]
+    fn fetch_add(&self, v: u64, ord: Ordering) -> u64 {
+        self.0.fetch_add(v, ord)
+    }
+
+    #[inline]
+    fn load(&self, ord: Ordering) -> u64 {
+        self.0.load(ord)
+    }
+}
+
+static PIPELINE_REQUESTS_OK: CachePaddedAtomicU64 = CachePaddedAtomicU64::new(0);
+static PIPELINE_REQUESTS_FAULT: CachePaddedAtomicU64 = CachePaddedAtomicU64::new(0);
+
+/// Privacy-safe, listener-gated operational telemetry for [`SoapEnvelopeAndWsaLayer`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SoapPipelineTelemetry;
+
+impl SoapPipelineTelemetry {
+    /// Returns `true` if a `tracing` subscriber is listening on
+    /// [`COREXML_SOAP_PIPELINE_TELEMETRY_TARGET`].
+    #[must_use]
+    pub fn is_tracing_enabled() -> bool {
+        tracing::enabled!(target: COREXML_SOAP_PIPELINE_TELEMETRY_TARGET, tracing::Level::INFO)
+            || tracing::enabled!(
+                target: COREXML_SOAP_PIPELINE_TELEMETRY_TARGET,
+                tracing::Level::WARN
+            )
+    }
+
+    /// Starts a wall-clock timer strictly when a `tracing` subscriber is active.
+    #[must_use]
+    pub fn start_timer() -> Option<Instant> {
+        Self::is_tracing_enabled().then(Instant::now)
+    }
+
+    /// Records a successful SOAP 1.2 pipeline dispatch.
+    pub fn record_ok(started: Option<Instant>) {
+        PIPELINE_REQUESTS_OK.fetch_add(1, Ordering::Relaxed);
+        if tracing::enabled!(target: COREXML_SOAP_PIPELINE_TELEMETRY_TARGET, tracing::Level::INFO) {
+            let elapsed_micros = started
+                .map(|t| u64::try_from(t.elapsed().as_micros()).unwrap_or(u64::MAX))
+                .unwrap_or(0);
+            tracing::info!(
+                target: COREXML_SOAP_PIPELINE_TELEMETRY_TARGET,
+                outcome = "succeeded",
+                elapsed_micros = elapsed_micros,
+                "corexml_soap_pipeline_dispatch"
+            );
+        }
+    }
+
+    /// Records a SOAP 1.2 pipeline fault rejection with strictly low-cardinality non-PHI fields.
+    pub fn record_fault(fault_code: &'static str, started: Option<Instant>) {
+        PIPELINE_REQUESTS_FAULT.fetch_add(1, Ordering::Relaxed);
+        if tracing::enabled!(target: COREXML_SOAP_PIPELINE_TELEMETRY_TARGET, tracing::Level::WARN) {
+            let elapsed_micros = started
+                .map(|t| u64::try_from(t.elapsed().as_micros()).unwrap_or(u64::MAX))
+                .unwrap_or(0);
+            tracing::warn!(
+                target: COREXML_SOAP_PIPELINE_TELEMETRY_TARGET,
+                outcome = "fault",
+                fault_code = fault_code,
+                elapsed_micros = elapsed_micros,
+                "corexml_soap_pipeline_dispatch"
+            );
+        }
+    }
+
+    /// Returns a point-in-time [`SoapPipelineTelemetrySnapshot`].
+    #[must_use]
+    pub fn snapshot() -> SoapPipelineTelemetrySnapshot {
+        SoapPipelineTelemetrySnapshot {
+            requests_ok: PIPELINE_REQUESTS_OK.load(Ordering::Relaxed),
+            requests_fault: PIPELINE_REQUESTS_FAULT.load(Ordering::Relaxed),
+        }
+    }
+}
 
 /// Boxed `Send` future alias shared across pipeline traits and handlers.
 pub use corexml_http::streaming_mtom::BoxFuture;
@@ -146,6 +246,34 @@ impl ParsedSoapRequest {
         &self.content_type
     }
 
+    /// Returns `true` if this envelope carries a SOAP 1.2 `<s:Fault>` body.
+    #[must_use]
+    pub fn is_fault(&self) -> bool {
+        parse_soap_fault(&self.root_xml, &SoapQuotas::default()).is_ok()
+    }
+
+    /// Parses this envelope as a structured [`SoapFault`] when `<s:Body>` contains a
+    /// SOAP 1.2 Fault, returning `Ok(None)` for non-fault envelopes.
+    pub fn parse_fault(&self, quotas: &SoapQuotas) -> Result<Option<SoapFault>, SoapFault> {
+        let trimmed = super::envelope::strip_xml_decl(self.body_xml.as_ref());
+        let Ok(s) = std::str::from_utf8(trimmed) else {
+            return Ok(None);
+        };
+        let s = s.trim_start();
+        let Some(after_lt) = s.strip_prefix('<') else {
+            return Ok(None);
+        };
+        let end = after_lt
+            .find(|c: char| c.is_ascii_whitespace() || c == '>' || c == '/')
+            .unwrap_or(after_lt.len());
+        let qname = after_lt.get(..end).unwrap_or("");
+        let local = qname.split_once(':').map_or(qname, |(_, l)| l);
+        if local != "Fault" {
+            return Ok(None);
+        }
+        parse_soap_fault(&self.root_xml, quotas).map(Some)
+    }
+
     /// Consumes this request and returns its owned components.
     #[must_use]
     pub fn into_parts(self) -> ParsedSoapRequestParts {
@@ -167,6 +295,17 @@ pub(crate) fn parse_framed_request(
     config: &SoapEnvelopeConfig,
 ) -> Result<ParsedSoapRequest, SoapFault> {
     let parsed = parse_soap_envelope(&framed.root_xml, config)?;
+    if config.validate_http_action_header
+        && !parsed.wsa.action.is_empty()
+        && let Some(http_action) = extract_http_content_type_action(&framed.content_type)?
+        && !http_action.is_empty()
+        && http_action != parsed.wsa.action
+    {
+        return Err(SoapFault::invalid_addressing_header(
+            Some(QName::new(WSA_NS, "Action")),
+            "HTTP Content-Type action parameter does not match wsa:Action header",
+        ));
+    }
     Ok(ParsedSoapRequest::new(ParsedSoapRequestParts {
         wsa: parsed.wsa,
         header_blocks: parsed.header_blocks,
@@ -176,6 +315,33 @@ pub(crate) fn parse_framed_request(
         attachments: framed.attachments,
         content_type: framed.content_type,
     }))
+}
+
+fn extract_http_content_type_action(content_type: &str) -> Result<Option<String>, SoapFault> {
+    let Ok(parsed) = corexml_http::parse_media_type(content_type) else {
+        return Ok(None);
+    };
+    let essence = parsed.essence();
+    if essence == "application/soap+xml" {
+        return Ok(parsed.param("action").map(str::to_owned));
+    }
+    if essence == "multipart/related" {
+        let top_action = parsed.param("action").map(str::to_owned);
+        let start_info_action = parsed
+            .param("start-info")
+            .and_then(|si| corexml_http::parse_media_type(si).ok())
+            .and_then(|inner| inner.param("action").map(str::to_owned));
+        return match (top_action, start_info_action) {
+            (Some(top), Some(si)) if top != si => Err(SoapFault::invalid_addressing_header(
+                Some(QName::new(WSA_NS, "Action")),
+                "Conflicting action parameters in multipart/related Content-Type and start-info",
+            )),
+            (Some(top), _) => Ok(Some(top)),
+            (None, Some(si)) => Ok(Some(si)),
+            (None, None) => Ok(None),
+        };
+    }
+    Ok(None)
 }
 
 /// Layer 3 Tower [`Layer`] enforcing hardened SOAP 1.2 envelope parsing,
@@ -271,19 +437,23 @@ where
         let config = Arc::clone(&self.config);
 
         Box::pin(async move {
+            let started = SoapPipelineTelemetry::start_timer();
             let Some(framed) = req.extensions_mut().remove::<FramedSoapMessage>() else {
                 let fault =
                     SoapFault::receiver(None, "missing FramedSoapMessage request extension");
+                SoapPipelineTelemetry::record_fault(fault.code.as_local_name(), started);
                 warn!(code = %fault.code, "Layer 3 rejected request without FramedSoapMessage");
                 return Ok(fault.into_http_response());
             };
 
             match parse_framed_request(framed, &config) {
                 Ok(parsed) => {
+                    SoapPipelineTelemetry::record_ok(started);
                     req.extensions_mut().insert(parsed);
                     inner.call(req).await
                 }
                 Err(fault) => {
+                    SoapPipelineTelemetry::record_fault(fault.code.as_local_name(), started);
                     warn!(
                         code = %fault.code,
                         subcode = ?fault.subcode,
@@ -414,6 +584,34 @@ impl<P, A> AuthenticatedSoapRequest<P, A> {
     #[must_use]
     pub fn content_type(&self) -> &str {
         &self.content_type
+    }
+
+    /// Returns `true` if this envelope carries a SOAP 1.2 `<s:Fault>` body.
+    #[must_use]
+    pub fn is_fault(&self) -> bool {
+        parse_soap_fault(&self.root_xml, &SoapQuotas::default()).is_ok()
+    }
+
+    /// Parses this envelope as a structured [`SoapFault`] when `<s:Body>` contains a
+    /// SOAP 1.2 Fault, returning `Ok(None)` for non-fault envelopes.
+    pub fn parse_fault(&self, quotas: &SoapQuotas) -> Result<Option<SoapFault>, SoapFault> {
+        let trimmed = super::envelope::strip_xml_decl(self.body_xml.as_ref());
+        let Ok(s) = std::str::from_utf8(trimmed) else {
+            return Ok(None);
+        };
+        let s = s.trim_start();
+        let Some(after_lt) = s.strip_prefix('<') else {
+            return Ok(None);
+        };
+        let end = after_lt
+            .find(|c: char| c.is_ascii_whitespace() || c == '>' || c == '/')
+            .unwrap_or(after_lt.len());
+        let qname = after_lt.get(..end).unwrap_or("");
+        let local = qname.split_once(':').map_or(qname, |(_, l)| l);
+        if local != "Fault" {
+            return Ok(None);
+        }
+        parse_soap_fault(&self.root_xml, quotas).map(Some)
     }
 
     /// Consumes this request and returns its owned components.

@@ -368,10 +368,10 @@ impl CvaCompiler {
                             Some(&raw.namespaces),
                             opts.xpath2_options.as_ref(),
                         )
-                        .map_err(|e| {
+                        .map_err(|_e| {
                             CodeListsError::new(
                                 CodeListsFailureKind::CompilationError,
-                                format!("Invalid XPath 2.0 scope expression in CVA: {e}"),
+                                "Invalid XPath 2.0 scope expression in CVA.".to_owned(),
                             )
                         })?,
                     );
@@ -382,10 +382,10 @@ impl CvaCompiler {
                         Some(&raw.namespaces),
                         opts.xpath2_options.as_ref(),
                     )
-                    .map_err(|e| {
+                    .map_err(|_e| {
                         CodeListsError::new(
                             CodeListsFailureKind::CompilationError,
-                            format!("Invalid XPath 2.0 item expression in CVA: {e}"),
+                            "Invalid XPath 2.0 item expression in CVA.".to_owned(),
                         )
                     })?,
                 );
@@ -397,10 +397,10 @@ impl CvaCompiler {
                             Some(&raw.namespaces),
                             opts.xpath1_options.as_ref(),
                         )
-                        .map_err(|e| {
+                        .map_err(|_e| {
                             CodeListsError::new(
                                 CodeListsFailureKind::CompilationError,
-                                format!("Invalid XPath 1.0 scope expression in CVA: {e}"),
+                                "Invalid XPath 1.0 scope expression in CVA.".to_owned(),
                             )
                         })?,
                     );
@@ -411,10 +411,10 @@ impl CvaCompiler {
                         Some(&raw.namespaces),
                         opts.xpath1_options.as_ref(),
                     )
-                    .map_err(|e| {
+                    .map_err(|_e| {
                         CodeListsError::new(
                             CodeListsFailureKind::CompilationError,
-                            format!("Invalid XPath 1.0 item expression in CVA: {e}"),
+                            "Invalid XPath 1.0 item expression in CVA.".to_owned(),
                         )
                     })?,
                 );
@@ -489,10 +489,7 @@ impl<'a> CvaValidator<'a> {
             } else {
                 CodeListsFailureKind::SyntaxError
             };
-            CodeListsError::new(
-                kind,
-                format!("Invalid XML instance for CVA validation: {e}"),
-            )
+            CodeListsError::new(kind, "Invalid XML instance for CVA validation.".to_owned())
         })?;
         self.validate_document(&doc, options)
     }
@@ -543,10 +540,10 @@ impl<'a> CvaValidator<'a> {
                     let scopes = scope_expr
                         .evaluate(&xp_doc, root_node, &xp2_ctx)
                         .and_then(|s| s.as_nodes())
-                        .map_err(|e| {
+                        .map_err(|_e| {
                             CodeListsError::new(
                                 CodeListsFailureKind::CompilationError,
-                                format!("XPath 2.0 scope evaluation failed: {e}"),
+                                "XPath 2.0 scope evaluation failed.".to_owned(),
                             )
                         })?;
                     for scope_node in scopes {
@@ -556,10 +553,10 @@ impl<'a> CvaValidator<'a> {
                         let nodes = item_expr
                             .evaluate(&xp_doc, scope_node, &xp2_ctx)
                             .and_then(|s| s.as_nodes())
-                            .map_err(|e| {
+                            .map_err(|_e| {
                                 CodeListsError::new(
                                     CodeListsFailureKind::CompilationError,
-                                    format!("XPath 2.0 item evaluation failed: {e}"),
+                                    "XPath 2.0 item evaluation failed.".to_owned(),
                                 )
                             })?;
                         check_nodes(
@@ -579,10 +576,10 @@ impl<'a> CvaValidator<'a> {
                     let nodes = item_expr
                         .evaluate(&xp_doc, root_node, &xp2_ctx)
                         .and_then(|s| s.as_nodes())
-                        .map_err(|e| {
+                        .map_err(|_e| {
                             CodeListsError::new(
                                 CodeListsFailureKind::CompilationError,
-                                format!("XPath 2.0 item evaluation failed: {e}"),
+                                "XPath 2.0 item evaluation failed.".to_owned(),
                             )
                         })?;
                     check_nodes(
@@ -606,16 +603,16 @@ impl<'a> CvaValidator<'a> {
                     let scope_val =
                         scope_expr
                             .evaluate(&xp_doc, root_node, &xp1_ctx)
-                            .map_err(|e| {
+                            .map_err(|_e| {
                                 CodeListsError::new(
                                     CodeListsFailureKind::CompilationError,
-                                    format!("XPath 1.0 scope evaluation failed: {e}"),
+                                    "XPath 1.0 scope evaluation failed.".to_owned(),
                                 )
                             })?;
-                    let scopes = scope_val.as_node_set().map_err(|e| {
+                    let scopes = scope_val.as_node_set().map_err(|_e| {
                         CodeListsError::new(
                             CodeListsFailureKind::CompilationError,
-                            format!("CVA scope must evaluate to a node-set: {e}"),
+                            "CVA scope must evaluate to a node-set.".to_owned(),
                         )
                     })?;
                     for &scope_node in scopes {
@@ -625,16 +622,16 @@ impl<'a> CvaValidator<'a> {
                         let val =
                             item_expr
                                 .evaluate(&xp_doc, scope_node, &xp1_ctx)
-                                .map_err(|e| {
+                                .map_err(|_e| {
                                     CodeListsError::new(
                                         CodeListsFailureKind::CompilationError,
-                                        format!("XPath 1.0 item evaluation failed: {e}"),
+                                        "XPath 1.0 item evaluation failed.".to_owned(),
                                     )
                                 })?;
-                        let nodes = val.as_node_set().map_err(|e| {
+                        let nodes = val.as_node_set().map_err(|_e| {
                             CodeListsError::new(
                                 CodeListsFailureKind::CompilationError,
-                                format!("CVA item must evaluate to a node-set: {e}"),
+                                "CVA item must evaluate to a node-set.".to_owned(),
                             )
                         })?;
                         check_nodes(
@@ -653,16 +650,16 @@ impl<'a> CvaValidator<'a> {
                 } else {
                     let val = item_expr
                         .evaluate(&xp_doc, root_node, &xp1_ctx)
-                        .map_err(|e| {
+                        .map_err(|_e| {
                             CodeListsError::new(
                                 CodeListsFailureKind::CompilationError,
-                                format!("XPath 1.0 item evaluation failed: {e}"),
+                                "XPath 1.0 item evaluation failed.".to_owned(),
                             )
                         })?;
-                    let nodes = val.as_node_set().map_err(|e| {
+                    let nodes = val.as_node_set().map_err(|_e| {
                         CodeListsError::new(
                             CodeListsFailureKind::CompilationError,
-                            format!("CVA item must evaluate to a node-set: {e}"),
+                            "CVA item must evaluate to a node-set.".to_owned(),
                         )
                     })?;
                     check_nodes(
@@ -708,10 +705,10 @@ fn check_nodes(
         *nodes_checked = nodes_checked.saturating_add(1);
         let raw = xp_doc
             .string_value(node, budget, max_str_len)
-            .map_err(|e| {
+            .map_err(|_e| {
                 CodeListsError::new(
                     CodeListsFailureKind::LimitExceeded,
-                    format!("Failed to read node string value: {e}"),
+                    "Failed to read node string value.".to_owned(),
                 )
             })?;
         let code = if trim_code_values {

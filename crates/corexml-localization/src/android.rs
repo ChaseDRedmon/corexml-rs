@@ -334,8 +334,10 @@ impl AndroidResourceXmlEditor {
         };
         let snippet = format!(
             "<string name=\"{}\"{t_attr}>{}</string>",
-            escape_xml(name),
-            escape_xml(&body)
+            corexml_core::escape_xml_attr(name)
+                .map_err(|_| AndroidBinaryXmlError::other("ANDROID_XML_ILLEGAL_CHAR"))?,
+            corexml_core::escape_xml_text(&body)
+                .map_err(|_| AndroidBinaryXmlError::other("ANDROID_XML_ILLEGAL_CHAR"))?
         );
         self.edits.push(AndroidEdit::InsertChild {
             elem_idx: self.doc.root_index(),
@@ -398,18 +400,4 @@ impl AndroidResourceXmlEditor {
             .apply()
             .map_err(|e| AndroidBinaryXmlError::other(e.code))
     }
-}
-
-fn escape_xml(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            _ => out.push(ch),
-        }
-    }
-    out
 }

@@ -90,7 +90,7 @@ impl<'a> XbrlTaxonomyPackageReader<'a> {
             XbrlError::new(
                 kind,
                 "CXML_XBRL_ZIP_ERROR",
-                format!("Failed to open taxonomy package ZIP: {e}"),
+                "Failed to open taxonomy package ZIP.".to_owned(),
             )
         })?;
 
@@ -159,11 +159,11 @@ impl<'a> XbrlTaxonomyPackageReader<'a> {
                 "Taxonomy package is missing META-INF/taxonomyPackage.xml.",
             ));
         }
-        let metadata_bytes = zip.read_entry_bytes(&metadata_path).map_err(|e| {
+        let metadata_bytes = zip.read_entry_bytes(&metadata_path).map_err(|_e| {
             XbrlError::new(
                 XbrlFailureKind::InvalidPackage,
                 "CXML_XBRL_READ_META",
-                format!("Failed to read taxonomyPackage.xml: {e}"),
+                "Failed to read taxonomyPackage.xml.".to_owned(),
             )
         })?;
         let metadata = parse_metadata(metadata_bytes.as_slice(), limits)?;
@@ -173,11 +173,11 @@ impl<'a> XbrlTaxonomyPackageReader<'a> {
         let mut exact_uri_map = HashMap::new();
         let mut rewrite_uri_map = Vec::new();
         if canonical_entries.contains_key(&catalog_path) {
-            let cat_bytes = zip.read_entry_bytes(&catalog_path).map_err(|e| {
+            let cat_bytes = zip.read_entry_bytes(&catalog_path).map_err(|_e| {
                 XbrlError::new(
                     XbrlFailureKind::InvalidPackage,
                     "CXML_XBRL_READ_CATALOG",
-                    format!("Failed to read META-INF/catalog.xml: {e}"),
+                    "Failed to read META-INF/catalog.xml.".to_owned(),
                 )
             })?;
             let max_cat = limits.max_entry_bytes.min(limits.max_document_bytes as u64) as usize;
@@ -186,11 +186,11 @@ impl<'a> XbrlTaxonomyPackageReader<'a> {
                 ..XmlCatalogOptions::default()
             };
             catalog = XmlCatalog::parse(cat_bytes.as_slice(), &cat_opts, Some(&catalog_path))
-                .map_err(|e| {
+                .map_err(|_e| {
                     XbrlError::new(
                         XbrlFailureKind::InvalidPackage,
                         "CXML_XBRL_INVALID_CATALOG",
-                        format!("Failed to parse META-INF/catalog.xml: {e}"),
+                        "Failed to parse META-INF/catalog.xml.".to_owned(),
                     )
                 })?;
             parse_catalog_rewrites(
@@ -259,7 +259,7 @@ impl<'a> XbrlTaxonomyPackageReader<'a> {
             XbrlError::new(
                 kind,
                 "CXML_XBRL_ENTRY_READ",
-                format!("Failed to read package entry: {e}"),
+                "Failed to read package entry.".to_owned(),
             )
         })
     }

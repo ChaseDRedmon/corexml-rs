@@ -617,5 +617,10 @@ fn read_bounded(path: &Path, max_bytes: usize) -> Result<Vec<u8>, ImfError> {
             "IMF XML file exceeds max_xml_bytes.",
         ));
     }
-    fs::read(path).map_err(|_| ImfError::new("IMF_FILE_READ_FAILED", "Failed to read IMF file."))
+    corexml_core::read_bounded_file(path, max_bytes).map_err(|e| match e.kind {
+        corexml_core::XmlProcessingFailureKind::MaxSizeExceeded => {
+            ImfError::new("IMF_LIMIT_XML_BYTES", "IMF XML file exceeds max_xml_bytes.")
+        }
+        _ => ImfError::new("IMF_FILE_READ_FAILED", "Failed to read IMF file."),
+    })
 }

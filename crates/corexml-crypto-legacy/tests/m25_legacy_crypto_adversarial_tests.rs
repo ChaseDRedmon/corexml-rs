@@ -60,10 +60,12 @@ fn tampered_iv_or_ciphertext_matches_generic_oracle_error() {
         return;
     };
 
-    // Corrupt final ciphertext block -> uniform CXML_SEC_DECRYPTION_FAILED.
+    // Corrupt penultimate CBC block's final byte so the decrypted ISO 10126 padding length
+    // `p in 1..=16` deterministically becomes `p ^ 0xFF in 239..=254` -> uniform error.
     let mut tampered = ct.clone();
-    if let Some(last) = tampered.last_mut() {
-        *last ^= 0xFF;
+    let penult_last = tampered.len().saturating_sub(17);
+    if let Some(b) = tampered.get_mut(penult_last) {
+        *b ^= 0xFF;
     }
     let err_ct = decrypt_aes_cbc_iso10126(&tampered, &key, LegacyCbcAlgorithm::Aes256Cbc);
     assert_eq!(

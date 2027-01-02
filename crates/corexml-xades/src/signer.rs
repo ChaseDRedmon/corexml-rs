@@ -380,20 +380,23 @@ fn sign_core(
     let sp_digest_b64 = BASE64_STD.encode(sp_sink.finish().as_ref());
 
     // 4. Build SignedInfo and canonicalize in final ancestor context.
+    use std::fmt::Write as _;
     let mut refs_xml = String::new();
     for (uri, tx_opt, dig_b64) in &target_refs {
         let tx = tx_opt.as_deref().unwrap_or("");
-        let esc_uri = xml_escape_attr(uri);
-        refs_xml.push_str(&format!(
+        let esc_uri = corexml_core::escape_xml_attr(uri).map_err(XmlSecurityError::from)?;
+        let _ = write!(
+            refs_xml,
             r#"<ds:Reference URI="{esc_uri}">{tx}<ds:DigestMethod Algorithm="{}"/><ds:DigestValue>{dig_b64}</ds:DigestValue></ds:Reference>"#,
             dig_alg.uri(),
-        ));
+        );
     }
-    refs_xml.push_str(&format!(
+    let _ = write!(
+        refs_xml,
         r##"<ds:Reference Type="{SIGNED_PROPERTIES_REFERENCE_TYPE}" URI="#{signed_props_id}"><ds:Transforms><ds:Transform Algorithm="{}"/></ds:Transforms><ds:DigestMethod Algorithm="{}"/><ds:DigestValue>{sp_digest_b64}</ds:DigestValue></ds:Reference>"##,
         c14n_uri(c14n_alg),
         dig_alg.uri(),
-    ));
+    );
     let signed_info_xml = format!(
         r#"<ds:SignedInfo><ds:CanonicalizationMethod Algorithm="{}"/><ds:SignatureMethod Algorithm="{}"/>{refs_xml}</ds:SignedInfo>"#,
         c14n_uri(c14n_alg),
@@ -965,20 +968,6 @@ fn reserve_id(
         n += 1;
     }
     Ok(candidate)
-}
-
-fn xml_escape_attr(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            _ => out.push(ch),
-        }
-    }
-    out
 }
 
 pub(crate) fn parse_xades_xml(

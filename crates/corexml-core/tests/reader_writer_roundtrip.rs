@@ -290,11 +290,27 @@ fn writer_write_raw_xml_validates_position_and_chars() {
         w.write_raw_xml("<a/>").err().map(|e| e.kind),
         Some(XmlProcessingFailureKind::MalformedXml)
     );
+    // Fault latch prevents post-error writes until scrub_reset() is called.
+    assert!(w.is_faulted());
+    assert_eq!(
+        w.write_start_element("Root").err().map(|e| e.kind),
+        Some(XmlProcessingFailureKind::MalformedXml)
+    );
+    w.scrub_reset();
+    assert!(!w.is_faulted());
+
     assert!(w.write_start_element("Root").is_ok());
     assert_eq!(
         w.write_raw_xml("<bad\0/>").err().map(|e| e.kind),
         Some(XmlProcessingFailureKind::IllegalCharacter)
     );
+    assert!(w.is_faulted());
+    // Must stay latched until scrub_reset() clears and scrubs the buffer.
+    assert!(w.write_raw_xml(r#"<Child k="1">ok</Child>"#).is_err());
+
+    w.scrub_reset();
+    assert!(!w.is_faulted());
+    assert!(w.write_start_element("Root").is_ok());
     assert!(w.write_raw_xml(r#"<Child k="1">ok</Child>"#).is_ok());
     assert!(w.write_end_element().is_ok());
     let out = w.finish();
@@ -304,6 +320,24 @@ fn writer_write_raw_xml_validates_position_and_chars() {
         std::str::from_utf8(out.as_slice()),
         Ok(r#"<Root><Child k="1">ok</Child></Root>"#)
     );
+}
+
+#[test]
+fn writer_latches_fault_and_scrubs_on_error_until_reset() {
+    let mut w = Utf8XmlWriter::new(Utf8XmlWriterOptions {
+        max_depth: 1,
+        zero_buffers_on_drop: true,
+        ..Utf8XmlWriterOptions::default()
+    });
+    assert!(w.write_start_element("Root").is_ok());
+    assert!(w.write_text("SECRET_PHI_DATA").is_ok());
+    assert_eq!(
+        w.write_start_element("TooDeep").err().map(|e| e.kind),
+        Some(XmlProcessingFailureKind::MaxDepthExceeded)
+    );
+    assert!(w.is_faulted());
+    assert_eq!(w.written_len(), 0);
+    assert!(w.finish().is_err());
 }
 
 #[test]
@@ -417,10 +451,15 @@ fn xml11_nel_ls_whitespace_decl_requirement_and_char_ref_roundtrip() {
     });
     assert_eq!(cr_ls_text.as_deref(), Some("x\n\ny"));
 
+    assert_eq!(
+        collect_events("<?xml version=\"1.0\"?><r/>", xml11),
+        Err(XmlProcessingFailureKind::UnsupportedXmlVersion),
+        "expected XML 1.1 UnsupportedXmlVersion for version=\"1.0\""
+    );
+
     // XML 1.1 requires an initial XML 1.1 declaration and rejects NEL/LS inside XMLDecl.
     for rejected in [
         "<r/>",
-        "<?xml version=\"1.0\"?><r/>",
         " <?xml version=\"1.1\"?><r/>",
         "<!--c--><?xml version=\"1.1\"?><r/>",
         "<?xml\u{0085}version=\"1.1\"?><r/>",

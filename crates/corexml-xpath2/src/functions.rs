@@ -529,13 +529,14 @@ pub(crate) fn call_function(
             Ok(XdmSequence(items))
         }
         "encode-for-uri" => {
+            use std::fmt::Write as _;
             let s = s_arg(0)?;
             let mut out = String::with_capacity(s.len());
             for &byte in s.as_bytes() {
                 if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
                     out.push(char::from(byte));
                 } else {
-                    out.push_str(&format!("%{byte:02X}"));
+                    let _ = write!(out, "%{byte:02X}");
                 }
             }
             Ok(XdmSequence::string_val(&out))
@@ -666,6 +667,7 @@ pub(crate) fn call_function(
             }
         }
         "iri-to-uri" => {
+            use std::fmt::Write as _;
             let s = s_arg(0)?;
             let mut out = String::with_capacity(s.len());
             for ch in s.chars() {
@@ -680,7 +682,7 @@ pub(crate) fn call_function(
                 } else {
                     let mut buf = [0u8; 4];
                     for &byte in ch.encode_utf8(&mut buf).as_bytes() {
-                        out.push_str(&format!("%{byte:02X}"));
+                        let _ = write!(out, "%{byte:02X}");
                     }
                 }
             }
@@ -688,6 +690,7 @@ pub(crate) fn call_function(
             Ok(XdmSequence::string_val(&out))
         }
         "escape-html-uri" => {
+            use std::fmt::Write as _;
             let s = s_arg(0)?;
             let mut out = String::with_capacity(s.len());
             for ch in s.chars() {
@@ -697,7 +700,7 @@ pub(crate) fn call_function(
                 } else {
                     let mut buf = [0u8; 4];
                     for &byte in ch.encode_utf8(&mut buf).as_bytes() {
-                        out.push_str(&format!("%{byte:02X}"));
+                        let _ = write!(out, "%{byte:02X}");
                     }
                 }
             }

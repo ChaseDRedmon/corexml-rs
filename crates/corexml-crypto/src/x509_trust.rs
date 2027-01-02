@@ -2,8 +2,9 @@
 //! (`X509ChainTrustPolicy`) backed by `aws-lc-rs` with zero operating-system trust store leaks
 //! and zero network calls.
 
-use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::Mutex;
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use der::{Decode, Encode};
@@ -19,7 +20,9 @@ use crate::crl::{
 };
 use crate::error::{XmlSecurityError, XmlSecurityFailureKind};
 use crate::key_info::{XmlKeyInfoMatchMode, XmlKeyInfoMatcher, sha256_hex_upper};
-use crate::keys::{XmlKeyInfo, XmlPublicKey, XmlTrustPolicy};
+use crate::keys::{
+    CryptoBoxFuture, EcCurve, X509RequiredKeyUsage, XmlKeyInfo, XmlPublicKey, XmlTrustPolicy,
+};
 
 const MAX_CLOCK_SKEW_SECS: i64 = 86_400;
 const RECOGNIZED_CRITICAL_EXT_OIDS: &[&str] = &[
@@ -33,6 +36,7 @@ const RECOGNIZED_CRITICAL_EXT_OIDS: &[&str] = &[
 ];
 
 /// Offline revocation enforcement mode for [`X509ChainTrustPolicy`].
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum X509RevocationPolicy {
     /// Fail-closed offline CRL verification using caller-supplied `offline_crls_der` (default).
@@ -40,6 +44,30 @@ pub enum X509RevocationPolicy {
     OfflineCrls,
     /// Explicitly disables revocation checks (caller opt-out).
     NoCheck,
+}
+
+/// Asynchronous revocation status returned by [`X509AsyncRevocationChecker`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum X509RevocationStatus {
+    /// Certificate is confirmed not revoked at the evaluation time.
+    Good,
+    /// Certificate is revoked.
+    Revoked,
+    /// Revocation status could not be determined (treated fail-closed as untrusted).
+    Unknown,
+}
+
+/// Pluggable asynchronous certificate revocation checker (for example, an OCSP responder
+/// client or a cached DER OCSP verifier).
+pub trait X509AsyncRevocationChecker: std::fmt::Debug + Send + Sync {
+    /// Checks revocation status of `subject_cert_der` issued by `issuer_cert_der` at
+    /// `evaluation_time_unix`.
+    fn check_revocation_async<'a>(
+        &'a self,
+        subject_cert_der: &'a [u8],
+        issuer_cert_der: &'a [u8],
+        evaluation_time_unix: i64,
+    ) -> CryptoBoxFuture<'a, Result<X509RevocationStatus, XmlSecurityError>>;
 }
 
 /// Controls which elements of a validated certificate chain are checked for revocation.
@@ -79,6 +107,12 @@ pub struct X509ChainTrustPolicyOptions {
     pub revocation_scope: X509RevocationScope,
     /// Extended Key Usage (EKU) OIDs that MUST all be present on the leaf signer certificate.
     pub required_eku_oids: Vec<String>,
+    /// Extended Key Usage (EKU) OIDs of which at least ONE must be present on the leaf signer
+    /// certificate when non-empty (e.g., `clientAuth` OR `serverAuth`).
+    pub any_of_eku_oids: Vec<String>,
+    /// When `true` and `any_of_eku_oids` is non-empty, permits leaf certificates that omit the
+    /// EKU extension altogether (default: `false`, fail-closed).
+    pub allow_absent_eku_for_any_of: bool,
     /// Requires the `KeyUsage` extension with `digitalSignature` (bit 0) on the leaf signer
     /// certificate (default: `true`).
     pub require_digital_signature_key_usage: bool,
@@ -99,6 +133,9 @@ pub struct X509ChainTrustPolicyOptions {
     pub max_chain_depth: usize,
     /// Minimum RSA modulus size in bits across leaf and CA certificates (`>= 2048`, default: `2048`).
     pub minimum_rsa_key_size_bits: usize,
+    /// Optional explicit allowlist of permitted NIST elliptic curves for ECDSA certificates
+    /// across the validated chain (empty = all supported curves permitted).
+    pub allowed_ec_curves: Vec<EcCurve>,
     /// Permitted digest algorithms for certificate and CRL signatures (default: SHA-256/384/512).
     pub allowed_digest_algorithms: Vec<XmlDigestAlgorithm>,
     /// Maximum DER byte length accepted for any parsed certificate (`256..=65_536`, default: `16_384`).
@@ -121,6 +158,8 @@ impl Default for X509ChainTrustPolicyOptions {
             revocation_policy: X509RevocationPolicy::OfflineCrls,
             revocation_scope: X509RevocationScope::ExcludeRoot,
             required_eku_oids: Vec::new(),
+            any_of_eku_oids: Vec::new(),
+            allow_absent_eku_for_any_of: false,
             require_digital_signature_key_usage: true,
             allowed_subject_names: Vec::new(),
             allowed_dns_names: Vec::new(),
@@ -130,6 +169,7 @@ impl Default for X509ChainTrustPolicyOptions {
             enforce_validity_window: true,
             max_chain_depth: 8,
             minimum_rsa_key_size_bits: 2048,
+            allowed_ec_curves: Vec::new(),
             allowed_digest_algorithms: vec![
                 XmlDigestAlgorithm::Sha256,
                 XmlDigestAlgorithm::Sha384,
@@ -257,7 +297,7 @@ impl ParsedCertEntry {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct CachedLeafEntry {
     chain: Vec<ParsedCertEntry>,
     validated: ValidatedX509Chain,
@@ -266,45 +306,59 @@ struct CachedLeafEntry {
 #[derive(Debug)]
 struct LeafCertCache {
     max_entries: usize,
-    entries: HashMap<String, CachedLeafEntry>,
-    order: VecDeque<String>,
+    tick: u64,
+    entries: HashMap<String, (u64, Arc<CachedLeafEntry>)>,
 }
 
 impl LeafCertCache {
     fn new(max_entries: usize) -> Self {
         Self {
             max_entries: max_entries.max(1),
+            tick: 0,
             entries: HashMap::with_capacity(max_entries.min(16)),
-            order: VecDeque::with_capacity(max_entries.min(16)),
         }
     }
 
-    fn get_and_promote(&mut self, key: &str) -> Option<CachedLeafEntry> {
-        let found = self.entries.get(key).cloned()?;
-        if let Some(pos) = self.order.iter().position(|k| k == key) {
-            let _ = self.order.remove(pos);
-        }
-        self.order.push_back(key.to_owned());
-        Some(found)
+    fn next_tick(&mut self) -> u64 {
+        self.tick = self.tick.wrapping_add(1);
+        self.tick
+    }
+
+    fn get_and_promote(&mut self, key: &str) -> Option<Arc<CachedLeafEntry>> {
+        let tick = self.next_tick();
+        let (last_used, entry) = self.entries.get_mut(key)?;
+        *last_used = tick;
+        Some(Arc::clone(entry))
     }
 
     fn insert(&mut self, key: String, value: CachedLeafEntry) {
-        if self.entries.contains_key(&key) {
-            if let Some(pos) = self.order.iter().position(|k| k == &key) {
-                let _ = self.order.remove(pos);
+        let tick = self.next_tick();
+        let arc_val = Arc::new(value);
+        let at_capacity = self.entries.len() >= self.max_entries;
+        match self.entries.entry(key) {
+            Entry::Occupied(mut occupied) => {
+                *occupied.get_mut() = (tick, arc_val);
             }
-            self.order.push_back(key.clone());
-            self.entries.insert(key, value);
-            return;
+            Entry::Vacant(vacant) => {
+                if !at_capacity {
+                    let _ = vacant.insert((tick, arc_val));
+                } else {
+                    let key_owned = vacant.into_key();
+                    while self.entries.len() >= self.max_entries {
+                        let oldest = self
+                            .entries
+                            .iter()
+                            .min_by_key(|(_, (t, _))| *t)
+                            .map(|(k, _)| k.clone());
+                        let Some(evict_key) = oldest else {
+                            break;
+                        };
+                        let _ = self.entries.remove(&evict_key);
+                    }
+                    let _ = self.entries.insert(key_owned, (tick, arc_val));
+                }
+            }
         }
-        while self.entries.len() >= self.max_entries {
-            let Some(oldest) = self.order.pop_front() else {
-                break;
-            };
-            self.entries.remove(&oldest);
-        }
-        self.order.push_back(key.clone());
-        self.entries.insert(key, value);
     }
 
     fn len(&self) -> usize {
@@ -328,6 +382,8 @@ pub struct X509ChainTrustPolicy {
     revocation_policy: X509RevocationPolicy,
     revocation_scope: X509RevocationScope,
     required_eku_oids: Vec<String>,
+    any_of_eku_oids: Vec<String>,
+    allow_absent_eku_for_any_of: bool,
     require_digital_signature_key_usage: bool,
     allowed_subject_names: Vec<String>,
     allowed_dns_names: Vec<String>,
@@ -337,6 +393,7 @@ pub struct X509ChainTrustPolicy {
     enforce_validity_window: bool,
     max_chain_depth: usize,
     minimum_rsa_key_size_bits: usize,
+    allowed_ec_curves: Vec<EcCurve>,
     allowed_digest_algorithms: Vec<XmlDigestAlgorithm>,
     max_certificate_der_bytes: usize,
     max_crl_der_bytes: usize,
@@ -355,6 +412,8 @@ impl Clone for X509ChainTrustPolicy {
             revocation_policy: self.revocation_policy,
             revocation_scope: self.revocation_scope,
             required_eku_oids: self.required_eku_oids.clone(),
+            any_of_eku_oids: self.any_of_eku_oids.clone(),
+            allow_absent_eku_for_any_of: self.allow_absent_eku_for_any_of,
             require_digital_signature_key_usage: self.require_digital_signature_key_usage,
             allowed_subject_names: self.allowed_subject_names.clone(),
             allowed_dns_names: self.allowed_dns_names.clone(),
@@ -364,6 +423,7 @@ impl Clone for X509ChainTrustPolicy {
             enforce_validity_window: self.enforce_validity_window,
             max_chain_depth: self.max_chain_depth,
             minimum_rsa_key_size_bits: self.minimum_rsa_key_size_bits,
+            allowed_ec_curves: self.allowed_ec_curves.clone(),
             allowed_digest_algorithms: self.allowed_digest_algorithms.clone(),
             max_certificate_der_bytes: self.max_certificate_der_bytes,
             max_crl_der_bytes: self.max_crl_der_bytes,
@@ -494,6 +554,8 @@ impl X509ChainTrustPolicy {
             revocation_policy: options.revocation_policy,
             revocation_scope: options.revocation_scope,
             required_eku_oids: options.required_eku_oids,
+            any_of_eku_oids: options.any_of_eku_oids,
+            allow_absent_eku_for_any_of: options.allow_absent_eku_for_any_of,
             require_digital_signature_key_usage: options.require_digital_signature_key_usage,
             allowed_subject_names: options.allowed_subject_names,
             allowed_dns_names: options.allowed_dns_names,
@@ -503,6 +565,7 @@ impl X509ChainTrustPolicy {
             enforce_validity_window: options.enforce_validity_window,
             max_chain_depth: options.max_chain_depth,
             minimum_rsa_key_size_bits: options.minimum_rsa_key_size_bits,
+            allowed_ec_curves: options.allowed_ec_curves,
             allowed_digest_algorithms: options.allowed_digest_algorithms,
             max_certificate_der_bytes: options.max_certificate_der_bytes,
             max_crl_der_bytes: options.max_crl_der_bytes,
@@ -532,6 +595,87 @@ impl X509ChainTrustPolicy {
         )
     }
 
+    /// Evaluates [`Self::validate_certificate_der`] and additionally invokes an optional
+    /// asynchronous [`X509AsyncRevocationChecker`] (e.g. OCSP) across
+    /// [`X509ChainTrustPolicyOptions::revocation_scope`], failing closed on
+    /// [`X509RevocationStatus::Revoked`] or [`X509RevocationStatus::Unknown`].
+    pub async fn validate_certificate_der_async(
+        &self,
+        leaf_der: &[u8],
+        extra_untrusted_certs_der: &[Vec<u8>],
+        revocation_checker: Option<&dyn X509AsyncRevocationChecker>,
+    ) -> Result<ValidatedX509Chain, XmlSecurityError> {
+        self.validate_certificate_der_at_async(
+            leaf_der,
+            extra_untrusted_certs_der,
+            self.effective_eval_time_unix(),
+            revocation_checker,
+        )
+        .await
+    }
+
+    /// Evaluates [`Self::validate_certificate_der_at`] at `evaluation_time_unix` and invokes an
+    /// optional [`X509AsyncRevocationChecker`] across
+    /// [`X509ChainTrustPolicyOptions::revocation_scope`].
+    pub async fn validate_certificate_der_at_async(
+        &self,
+        leaf_der: &[u8],
+        extra_untrusted_certs_der: &[Vec<u8>],
+        evaluation_time_unix: i64,
+        revocation_checker: Option<&dyn X509AsyncRevocationChecker>,
+    ) -> Result<ValidatedX509Chain, XmlSecurityError> {
+        let validated = self.validate_certificate_der_at(
+            leaf_der,
+            extra_untrusted_certs_der,
+            evaluation_time_unix,
+        )?;
+        if let Some(checker) = revocation_checker {
+            let chain = &validated.chain_certificates_der;
+            let count = chain.len();
+            let rev_count = match self.revocation_scope {
+                X509RevocationScope::EndCertificateOnly => 1.min(count),
+                X509RevocationScope::ExcludeRoot => {
+                    if count > 1 {
+                        count.saturating_sub(1)
+                    } else if chain
+                        .first()
+                        .is_some_and(|c| self.roots.iter().any(|r| ct_eq(&r.der, c)))
+                    {
+                        0
+                    } else {
+                        count
+                    }
+                }
+                X509RevocationScope::EntireChain => count,
+            };
+            for i in 0..rev_count {
+                let Some(subject_der) = chain.get(i) else {
+                    break;
+                };
+                let issuer_der = chain.get(i.saturating_add(1)).unwrap_or(subject_der);
+                match checker
+                    .check_revocation_async(subject_der, issuer_der, evaluation_time_unix)
+                    .await?
+                {
+                    X509RevocationStatus::Good => {}
+                    X509RevocationStatus::Revoked => {
+                        return Err(XmlSecurityError::new(
+                            XmlSecurityFailureKind::UntrustedSigner,
+                            "CXML_TRUST_CERT_REVOKED",
+                        ));
+                    }
+                    X509RevocationStatus::Unknown => {
+                        return Err(XmlSecurityError::new(
+                            XmlSecurityFailureKind::UntrustedSigner,
+                            "CXML_TRUST_REVOCATION_UNKNOWN",
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(validated)
+    }
+
     /// Evaluates [`Self::validate_certificate_der`] at an explicit UTC Unix timestamp
     /// `evaluation_time_unix`, always re-enforcing validity windows and offline CRL freshness
     /// even when the anchor-verified chain hits the bounded LRU leaf cache.
@@ -541,6 +685,24 @@ impl X509ChainTrustPolicy {
         extra_untrusted_certs_der: &[Vec<u8>],
         evaluation_time_unix: i64,
     ) -> Result<ValidatedX509Chain, XmlSecurityError> {
+        self.validate_certificate_der_at_for_usage(
+            leaf_der,
+            extra_untrusted_certs_der,
+            evaluation_time_unix,
+            X509RequiredKeyUsage::DigitalSignature,
+        )
+    }
+
+    /// Evaluates [`Self::validate_certificate_der_at`] enforcing a specific [`X509RequiredKeyUsage`]
+    /// (such as [`X509RequiredKeyUsage::CrlSign`] for offline CRL issuers or
+    /// [`X509RequiredKeyUsage::DigitalSignature`] for XMLDSig / OCSP / TSA signers).
+    pub fn validate_certificate_der_at_for_usage(
+        &self,
+        leaf_der: &[u8],
+        extra_untrusted_certs_der: &[Vec<u8>],
+        evaluation_time_unix: i64,
+        required_usage: X509RequiredKeyUsage,
+    ) -> Result<ValidatedX509Chain, XmlSecurityError> {
         if leaf_der.is_empty() || leaf_der.len() > self.max_certificate_der_bytes {
             return Err(XmlSecurityError::new(
                 XmlSecurityFailureKind::LimitExceeded,
@@ -549,7 +711,7 @@ impl X509ChainTrustPolicy {
         }
 
         let eval_time = evaluation_time_unix;
-        let cache_key = compute_leaf_cache_key(leaf_der, extra_untrusted_certs_der);
+        let cache_key = compute_leaf_cache_key(leaf_der, extra_untrusted_certs_der, required_usage);
 
         // Fast path: anchor-verified leaf chain hit in bounded LRU cache.
         // Validity windows and offline CRL revocation are ALWAYS re-evaluated against `eval_time`.
@@ -560,13 +722,13 @@ impl X509ChainTrustPolicy {
             .and_then(|mut guard| guard.get_and_promote(&cache_key))
         {
             self.check_chain_validity_and_revocation(&cached.chain, eval_time)?;
-            return Ok(cached.validated);
+            return Ok(cached.validated.clone());
         }
 
         let leaf = ParsedCertEntry::parse(leaf_der, self.max_certificate_der_bytes)?;
 
         // 1. Fast fail-closed leaf policy gates.
-        self.check_leaf_key_usage(&leaf)?;
+        self.check_leaf_key_usage_for(&leaf, required_usage)?;
         self.check_leaf_ekus(&leaf)?;
         self.check_leaf_names(&leaf)?;
 
@@ -597,6 +759,15 @@ impl X509ChainTrustPolicy {
                 return Err(XmlSecurityError::new(
                     XmlSecurityFailureKind::UnsupportedAlgorithm,
                     "CXML_TRUST_KEY_SIZE_TOO_SMALL",
+                ));
+            }
+            if !self.allowed_ec_curves.is_empty()
+                && let XmlPublicKey::Ecdsa { curve, .. } = elem.public_key
+                && !self.allowed_ec_curves.contains(&curve)
+            {
+                return Err(XmlSecurityError::new(
+                    XmlSecurityFailureKind::UnsupportedAlgorithm,
+                    "CXML_TRUST_ALGORITHM_UNSUPPORTED",
                 ));
             }
             if idx >= 1 {
@@ -767,10 +938,19 @@ impl X509ChainTrustPolicy {
         self.roots.iter().any(|r| ct_eq(&r.der, &cert.der))
     }
 
-    fn check_leaf_key_usage(&self, leaf: &ParsedCertEntry) -> Result<(), XmlSecurityError> {
+    fn check_leaf_key_usage_for(
+        &self,
+        leaf: &ParsedCertEntry,
+        required_usage: X509RequiredKeyUsage,
+    ) -> Result<(), XmlSecurityError> {
+        let required_bit = match required_usage {
+            X509RequiredKeyUsage::DigitalSignature => 0usize,
+            X509RequiredKeyUsage::CrlSign => 6usize,
+            X509RequiredKeyUsage::Any => return Ok(()),
+        };
         match leaf.key_usage {
             Some((ref bytes, unused)) => {
-                if !bit_is_set(bytes, unused, 0) {
+                if !bit_is_set(bytes, unused, required_bit) {
                     return Err(XmlSecurityError::new(
                         XmlSecurityFailureKind::UntrustedSigner,
                         "CXML_TRUST_KEY_USAGE_INVALID",
@@ -787,11 +967,27 @@ impl X509ChainTrustPolicy {
     }
 
     fn check_leaf_ekus(&self, leaf: &ParsedCertEntry) -> Result<(), XmlSecurityError> {
-        if self.required_eku_oids.is_empty() {
-            return Ok(());
-        }
         for req in &self.required_eku_oids {
             if !leaf.eku_oids.iter().any(|p| p == req) {
+                return Err(XmlSecurityError::new(
+                    XmlSecurityFailureKind::UntrustedSigner,
+                    "CXML_TRUST_EKU_MISMATCH",
+                ));
+            }
+        }
+        if !self.any_of_eku_oids.is_empty() {
+            if leaf.eku_oids.is_empty() {
+                if !self.allow_absent_eku_for_any_of {
+                    return Err(XmlSecurityError::new(
+                        XmlSecurityFailureKind::UntrustedSigner,
+                        "CXML_TRUST_EKU_MISMATCH",
+                    ));
+                }
+            } else if !leaf
+                .eku_oids
+                .iter()
+                .any(|p| self.any_of_eku_oids.iter().any(|a| a == p))
+            {
                 return Err(XmlSecurityError::new(
                     XmlSecurityFailureKind::UntrustedSigner,
                     "CXML_TRUST_EKU_MISMATCH",
@@ -982,16 +1178,23 @@ impl X509ChainTrustPolicy {
     }
 }
 
-fn compute_leaf_cache_key(leaf_der: &[u8], extra_untrusted_certs_der: &[Vec<u8>]) -> String {
-    if extra_untrusted_certs_der.is_empty() {
-        return sha256_hex_upper(leaf_der);
-    }
+fn compute_leaf_cache_key(
+    leaf_der: &[u8],
+    extra_untrusted_certs_der: &[Vec<u8>],
+    required_usage: X509RequiredKeyUsage,
+) -> String {
+    let usage_tag: u8 = match required_usage {
+        X509RequiredKeyUsage::DigitalSignature => 0,
+        X509RequiredKeyUsage::CrlSign => 1,
+        X509RequiredKeyUsage::Any => 2,
+    };
     let mut material = Vec::with_capacity(
         leaf_der
             .len()
-            .saturating_add(8)
+            .saturating_add(9)
             .saturating_add(extra_untrusted_certs_der.len().saturating_mul(64)),
     );
+    material.push(usage_tag);
     material.extend_from_slice(&(leaf_der.len() as u64).to_be_bytes());
     material.extend_from_slice(leaf_der);
     for extra in extra_untrusted_certs_der {
@@ -1030,6 +1233,15 @@ impl XmlTrustPolicy for X509ChainTrustPolicy {
         &self,
         key_info: &XmlKeyInfo,
     ) -> Result<Vec<XmlPublicKey>, XmlSecurityError> {
+        self.resolve_verification_keys_for_usage(key_info, X509RequiredKeyUsage::DigitalSignature)
+    }
+
+    fn resolve_verification_keys_for_usage(
+        &self,
+        key_info: &XmlKeyInfo,
+        required_usage: X509RequiredKeyUsage,
+    ) -> Result<Vec<XmlPublicKey>, XmlSecurityError> {
+        let eval_time = self.effective_eval_time_unix();
         if let Some(leaf_der) = key_info.x509_certificates_der.first() {
             let extra = key_info.x509_certificates_der.get(1..).unwrap_or(&[]);
             if !XmlKeyInfoMatcher::matches_key_info_against_cert_der(
@@ -1042,7 +1254,12 @@ impl XmlTrustPolicy for X509ChainTrustPolicy {
                     "CXML_KEYINFO_CONFLICTING_KEYS",
                 ));
             }
-            let validated = self.validate_certificate_der(leaf_der, extra)?;
+            let validated = self.validate_certificate_der_at_for_usage(
+                leaf_der,
+                extra,
+                eval_time,
+                required_usage,
+            )?;
             return Ok(vec![validated.leaf_public_key]);
         }
 
@@ -1050,7 +1267,8 @@ impl XmlTrustPolicy for X509ChainTrustPolicy {
             let has_hint = key_info.x509_ski.is_some()
                 || key_info.x509_issuer_serial.is_some()
                 || key_info.x509_subject_name.is_some()
-                || key_info.key_value_spki_der.is_some();
+                || key_info.key_value_spki_der.is_some()
+                || key_info.x509_thumbprint_sha1.is_some();
             let mut keys = Vec::new();
             let mut last_err: Option<XmlSecurityError> = None;
             for known in &self.known_signers {
@@ -1063,7 +1281,12 @@ impl XmlTrustPolicy for X509ChainTrustPolicy {
                 {
                     continue;
                 }
-                match self.validate_certificate_der(&known.der, &[]) {
+                match self.validate_certificate_der_at_for_usage(
+                    &known.der,
+                    &[],
+                    eval_time,
+                    required_usage,
+                ) {
                     Ok(validated) => keys.push(validated.leaf_public_key),
                     Err(e) => last_err = Some(e),
                 }
@@ -1084,5 +1307,48 @@ impl XmlTrustPolicy for X509ChainTrustPolicy {
             XmlSecurityFailureKind::UntrustedSigner,
             "CXML_TRUST_MISSING_CERT",
         ))
+    }
+}
+
+#[cfg(test)]
+mod leaf_cache_tests {
+    use super::*;
+
+    fn dummy_entry(thumb: &str) -> CachedLeafEntry {
+        CachedLeafEntry {
+            chain: Vec::new(),
+            validated: ValidatedX509Chain {
+                chain_certificates_der: Vec::new(),
+                leaf_public_key: XmlPublicKey::Ecdsa {
+                    curve: EcCurve::P256,
+                    uncompressed_point: Vec::new(),
+                },
+                leaf_thumbprint_sha256: thumb.to_owned(),
+                leaf_subject: thumb.to_owned(),
+            },
+        }
+    }
+
+    #[test]
+    fn leaf_cert_cache_shares_arc_and_evicts_least_recently_used() {
+        let mut cache = LeafCertCache::new(2);
+        cache.insert("k1".to_owned(), dummy_entry("t1"));
+        cache.insert("k2".to_owned(), dummy_entry("t2"));
+        assert_eq!(cache.len(), 2);
+
+        // Promote k1; repeated hits share the same Arc allocation.
+        let h1 = cache.get_and_promote("k1");
+        let h2 = cache.get_and_promote("k1");
+        assert!(h1.is_some() && h2.is_some());
+        if let (Some(a), Some(b)) = (h1, h2) {
+            assert!(Arc::ptr_eq(&a, &b));
+        }
+
+        // Inserting k3 must evict k2 (least recently used), keeping k1 and k3.
+        cache.insert("k3".to_owned(), dummy_entry("t3"));
+        assert_eq!(cache.len(), 2);
+        assert!(cache.get_and_promote("k2").is_none());
+        assert!(cache.get_and_promote("k1").is_some());
+        assert!(cache.get_and_promote("k3").is_some());
     }
 }

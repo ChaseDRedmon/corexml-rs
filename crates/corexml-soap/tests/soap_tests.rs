@@ -2,7 +2,7 @@
 //! WS-Security SignedOnly / Sign-then-Encrypt / XUA SAML 2.0, WS-Trust 1.3/1.4 + assertion
 //! extraction, Tower `WsSecurityLayer`, and optional post-quantum ML-DSA/ML-KEM.
 
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, deprecated)]
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -224,7 +224,9 @@ fn wstrust_13_14_and_saml2_assertion_extraction_preserves_signature() {
         },
         subject: None,
         conditions: None,
+        advice_xml: None,
         authn_statements: Vec::new(),
+        authz_decision_statements: Vec::new(),
         attribute_statements: Vec::new(),
         version: "2.0".to_owned(),
     };

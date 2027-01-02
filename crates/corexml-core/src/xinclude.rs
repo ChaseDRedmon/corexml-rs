@@ -1053,14 +1053,22 @@ fn parse_mode_from_attr(parse: Option<&str>) -> Result<XmlIncludeParseMode, XmlP
         return Ok(XmlIncludeParseMode::Xml);
     };
     let trimmed = raw.trim();
+    let tb = trimmed.as_bytes();
     if trimmed.eq_ignore_ascii_case("xml")
         || trimmed.eq_ignore_ascii_case("application/xml")
         || trimmed.eq_ignore_ascii_case("text/xml")
-        || trimmed.to_ascii_lowercase().ends_with("+xml")
+        || (tb.len() >= 4
+            && tb
+                .get(tb.len().saturating_sub(4)..)
+                .is_some_and(|s| s.eq_ignore_ascii_case(b"+xml")))
     {
         return Ok(XmlIncludeParseMode::Xml);
     }
-    if trimmed.eq_ignore_ascii_case("text") || trimmed.to_ascii_lowercase().starts_with("text/") {
+    if trimmed.eq_ignore_ascii_case("text")
+        || tb
+            .get(..5)
+            .is_some_and(|p| p.eq_ignore_ascii_case(b"text/"))
+    {
         return Ok(XmlIncludeParseMode::Text);
     }
     Err(XmlProcessingError::with_static_message(

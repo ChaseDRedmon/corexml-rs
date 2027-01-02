@@ -1128,8 +1128,8 @@ impl<'a> DitaMapResolver<'a> {
                 None => (resolved.as_str(), None),
             };
             let frag = match (existing_frag, elem_id) {
-                (Some(t), Some(e)) if !t.is_empty() => Some(format!("{t}/{e}")),
-                (_, Some(e)) => Some(e.to_owned()),
+                (Some(t), Some(ext)) if !t.is_empty() => Some(format!("{t}/{ext}")),
+                (_, Some(ext)) => Some(ext.to_owned()),
                 (Some(t), None) if !t.is_empty() => Some(t.to_owned()),
                 _ => None,
             };

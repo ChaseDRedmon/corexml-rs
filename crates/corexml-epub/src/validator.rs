@@ -2041,23 +2041,8 @@ fn is_legacy_or_weak_uri(uri: &str) -> bool {
         || lower.contains("rsa-1_5")
 }
 
-fn is_leap_year(year: u32) -> bool {
-    (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400)
-}
-
 fn days_in_month(year: u32, month: u32) -> u32 {
-    match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 => {
-            if is_leap_year(year) {
-                29
-            } else {
-                28
-            }
-        }
-        _ => 0,
-    }
+    corexml_core::days_in_month(i64::from(year), month)
 }
 
 fn is_valid_modified_timestamp(value: &str) -> bool {

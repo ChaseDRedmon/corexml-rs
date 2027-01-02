@@ -363,8 +363,38 @@ async fn rejects_malformed_mime_and_cleans_up_partial_attachments() {
         "partial attachments must be deleted on error"
     );
 
-    // Unsupported Content-Transfer-Encoding: base64
-    let b64 = concat!(
+    // Unsupported Content-Transfer-Encoding: quoted-printable
+    let qp = concat!(
+        "--clean-b\r\n",
+        "Content-Type: application/xop+xml\r\n",
+        "Content-ID: <r>\r\n\r\n",
+        "<r/>\r\n",
+        "--clean-b\r\n",
+        "Content-Type: application/octet-stream\r\n",
+        "Content-Transfer-Encoding: quoted-printable\r\n",
+        "Content-ID: <a1>\r\n\r\n",
+        "AAAA\r\n",
+        "--clean-b--\r\n"
+    );
+    let err = parse_mtom_body(
+        &ct,
+        Full::new(Bytes::from(qp)),
+        &store,
+        &MtomQuotas::default(),
+    )
+    .await
+    .expect_err("quoted-printable rejected");
+    assert!(matches!(
+        err,
+        MtomError::ContentTransferEncodingUnsupported(_)
+    ));
+    assert!(
+        store.is_empty(),
+        "partial attachments must be deleted on unsupported CTE"
+    );
+
+    // Malformed base64 Content-Transfer-Encoding fails closed and cleans up store
+    let bad_b64 = concat!(
         "--clean-b\r\n",
         "Content-Type: application/xop+xml\r\n",
         "Content-ID: <r>\r\n\r\n",
@@ -373,21 +403,22 @@ async fn rejects_malformed_mime_and_cleans_up_partial_attachments() {
         "Content-Type: application/octet-stream\r\n",
         "Content-Transfer-Encoding: base64\r\n",
         "Content-ID: <a1>\r\n\r\n",
-        "AAAA\r\n",
+        "!!!not-base64!!!\r\n",
         "--clean-b--\r\n"
     );
     let err = parse_mtom_body(
         &ct,
-        Full::new(Bytes::from(b64)),
+        Full::new(Bytes::from(bad_b64)),
         &store,
         &MtomQuotas::default(),
     )
     .await
-    .expect_err("base64 rejected");
-    assert!(matches!(
-        err,
-        MtomError::ContentTransferEncodingUnsupported(_)
-    ));
+    .expect_err("malformed base64 rejected");
+    assert!(matches!(err, MtomError::MalformedMime(_)));
+    assert!(
+        store.is_empty(),
+        "partial attachments must be deleted on malformed base64"
+    );
 
     // Missing closing boundary
     let eof = "--clean-b\r\nContent-Type: application/xop+xml\r\nContent-ID: <r>\r\n\r\n<r/>";

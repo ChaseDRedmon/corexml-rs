@@ -137,3 +137,63 @@ fn enforces_path_containment_maven_cycles_and_dtd_refusal() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn rejects_invalid_xml_names_and_illegal_control_chars_in_buildtools_mutations() {
+    let csproj = br#"<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><Foo>1</Foo></PropertyGroup></Project>"#;
+    let Ok(mut ms) = MsBuildProjectEditor::parse_utf8(csproj, XmlTriviaOptions::default()) else {
+        assert!(MsBuildProjectEditor::parse_utf8(csproj, XmlTriviaOptions::default()).is_ok());
+        return;
+    };
+    for bad in ["", "a b", "a><b", "1bad", "bad\x01name"] {
+        assert!(
+            ms.set_property(bad, "ok", None).is_err(),
+            "MsBuild set_property must reject invalid XML name {bad:?}"
+        );
+    }
+    assert!(ms.set_property("ValidProp", "bad\x01val", None).is_err());
+    assert!(ms.set_property("ValidProp", "a & <b\"'>", None).is_ok());
+    assert!(ms.to_utf8_bytes().is_ok_and(|b| {
+        std::str::from_utf8(b.as_slice())
+            .unwrap_or("")
+            .contains("<ValidProp>a &amp; &lt;b\"'&gt;</ValidProp>")
+    }));
+
+    let pom = br#"<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion><properties/></project>"#;
+    let Ok(mut maven) = MavenPomEditor::parse_utf8(pom, XmlTriviaOptions::default()) else {
+        assert!(MavenPomEditor::parse_utf8(pom, XmlTriviaOptions::default()).is_ok());
+        return;
+    };
+    for bad in ["", "a b", "a><b", "1bad"] {
+        assert!(
+            maven.set_property(bad, "ok").is_err(),
+            "Maven set_property must reject invalid XML name {bad:?}"
+        );
+    }
+    assert!(maven.set_property("valid.prop", "bad\x01val").is_err());
+    assert!(maven.set_property("valid.prop", "1 < 2 & 3 > 0").is_ok());
+    assert!(maven.to_utf8_bytes().is_ok_and(|b| {
+        std::str::from_utf8(b.as_slice())
+            .unwrap_or("")
+            .contains("<valid.prop>1 &lt; 2 &amp; 3 &gt; 0</valid.prop>")
+    }));
+
+    let nuspec = br#"<package xmlns="http://schemas.microsoft.com/packaging/2013/05/nuspec.xsd"><metadata><id>Foo</id></metadata></package>"#;
+    let Ok(mut ns) = NuspecDocument::parse_utf8(nuspec, XmlTriviaOptions::default()) else {
+        assert!(NuspecDocument::parse_utf8(nuspec, XmlTriviaOptions::default()).is_ok());
+        return;
+    };
+    for bad in ["", "a b", "a><b", "1bad"] {
+        assert!(
+            ns.set_metadata_value(bad, "ok").is_err(),
+            "Nuspec set_metadata_value must reject invalid XML name {bad:?}"
+        );
+    }
+    assert!(ns.set_metadata_value("description", "bad\x01val").is_err());
+    assert!(ns.set_metadata_value("description", "A & <B>").is_ok());
+    assert!(ns.to_utf8_bytes().is_ok_and(|b| {
+        std::str::from_utf8(b.as_slice())
+            .unwrap_or("")
+            .contains("<description>A &amp; &lt;B&gt;</description>")
+    }));
+}

@@ -5,6 +5,7 @@ use corexml_core::{XmlProcessingError, XmlProcessingFailureKind};
 use thiserror::Error;
 
 /// Exact 10 failure categories from CoreXml's `XmlSecurityFailureKind`.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum XmlSecurityFailureKind {
     /// Malformed, truncated, or prohibited XML input (such as DTDs).

@@ -79,6 +79,7 @@ pub struct Utf8XmlWriter {
     wrote_decl: bool,
     saw_root: bool,
     root_closed: bool,
+    faulted: bool,
 }
 
 impl Utf8XmlWriter {
@@ -99,6 +100,7 @@ impl Utf8XmlWriter {
             wrote_decl: false,
             saw_root: false,
             root_closed: false,
+            faulted: false,
         }
     }
 
@@ -119,11 +121,54 @@ impl Utf8XmlWriter {
             wrote_decl: false,
             saw_root: false,
             root_closed: false,
+            faulted: false,
+        }
+    }
+
+    /// Returns `true` if a previous write operation failed and latched the writer into a
+    /// faulted state until [`Self::scrub_reset`] is called.
+    #[must_use]
+    #[inline]
+    pub const fn is_faulted(&self) -> bool {
+        self.faulted
+    }
+
+    #[inline]
+    fn guard_fault<T>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Result<T, XmlProcessingError>,
+    ) -> Result<T, XmlProcessingError> {
+        if self.faulted {
+            return Err(XmlProcessingError::with_static_message(
+                XmlProcessingFailureKind::MalformedXml,
+                "XML writer is in a faulted state.",
+            ));
+        }
+        match f(self) {
+            Ok(v) => Ok(v),
+            Err(err) => {
+                crate::telemetry::XmlTelemetry::record_failure_kind(err.kind);
+                self.faulted = true;
+                if self.options.zero_buffers_on_drop {
+                    self.buf.scrub_clear();
+                    self.elem_names.scrub_clear();
+                    self.clear_current_attr_state();
+                }
+                Err(err)
+            }
         }
     }
 
     /// Writes a leading XML declaration (`<?xml version="..." ...?>`).
     pub fn write_xml_declaration(
+        &mut self,
+        encoding: Option<&str>,
+        standalone: Option<bool>,
+    ) -> Result<(), XmlProcessingError> {
+        self.guard_fault(|this| this.write_xml_declaration_inner(encoding, standalone))
+    }
+
+    fn write_xml_declaration_inner(
         &mut self,
         encoding: Option<&str>,
         standalone: Option<bool>,
@@ -167,6 +212,10 @@ impl Utf8XmlWriter {
     /// Opens a start tag with the given element QName.
     #[inline]
     pub fn write_start_element(&mut self, name: &str) -> Result<(), XmlProcessingError> {
+        self.guard_fault(|this| this.write_start_element_inner(name))
+    }
+
+    fn write_start_element_inner(&mut self, name: &str) -> Result<(), XmlProcessingError> {
         self.close_open_start_tag()?;
         if self.root_closed {
             return Err(XmlProcessingError::new(
@@ -238,6 +287,17 @@ impl Utf8XmlWriter {
     /// `xmlns` / `xmlns:prefix` declaration automatically when the URI is not already in scope.
     #[inline]
     pub fn write_start_element_ns(
+        &mut self,
+        prefix: Option<&str>,
+        local_name: &str,
+        namespace_uri: Option<&str>,
+    ) -> Result<(), XmlProcessingError> {
+        self.guard_fault(|this| {
+            this.write_start_element_ns_inner(prefix, local_name, namespace_uri)
+        })
+    }
+
+    fn write_start_element_ns_inner(
         &mut self,
         prefix: Option<&str>,
         local_name: &str,
@@ -346,6 +406,14 @@ impl Utf8XmlWriter {
         prefix: Option<&str>,
         uri: &str,
     ) -> Result<(), XmlProcessingError> {
+        self.guard_fault(|this| this.write_namespace_decl_inner(prefix, uri))
+    }
+
+    fn write_namespace_decl_inner(
+        &mut self,
+        prefix: Option<&str>,
+        uri: &str,
+    ) -> Result<(), XmlProcessingError> {
         if !self.in_start_tag {
             return Err(XmlProcessingError::new(
                 XmlProcessingFailureKind::MalformedXml,
@@ -449,6 +517,10 @@ impl Utf8XmlWriter {
     /// Writes an attribute on the currently open start tag.
     #[inline]
     pub fn write_attribute(&mut self, name: &str, value: &str) -> Result<(), XmlProcessingError> {
+        self.guard_fault(|this| this.write_attribute_inner(name, value))
+    }
+
+    fn write_attribute_inner(&mut self, name: &str, value: &str) -> Result<(), XmlProcessingError> {
         if !self.in_start_tag {
             return Err(XmlProcessingError::new(
                 XmlProcessingFailureKind::MalformedXml,
@@ -485,6 +557,18 @@ impl Utf8XmlWriter {
     /// `xmlns:prefix` declaration automatically if not already bound to `namespace_uri`.
     #[inline]
     pub fn write_attribute_ns(
+        &mut self,
+        prefix: Option<&str>,
+        local_name: &str,
+        namespace_uri: Option<&str>,
+        value: &str,
+    ) -> Result<(), XmlProcessingError> {
+        self.guard_fault(|this| {
+            this.write_attribute_ns_inner(prefix, local_name, namespace_uri, value)
+        })
+    }
+
+    fn write_attribute_ns_inner(
         &mut self,
         prefix: Option<&str>,
         local_name: &str,
@@ -624,35 +708,43 @@ impl Utf8XmlWriter {
     /// Writes character data with strict XML 1.0/1.1 validation and escaping.
     #[inline]
     pub fn write_text(&mut self, text: &str) -> Result<(), XmlProcessingError> {
-        if self.stack.is_empty() {
-            return Err(XmlProcessingError::new(
-                XmlProcessingFailureKind::MalformedXml,
-            ));
-        }
-        self.close_open_start_tag()?;
-        write_escaped_text_into(&mut self.buf, text, self.options.version)
+        self.guard_fault(|this| {
+            if this.stack.is_empty() {
+                return Err(XmlProcessingError::new(
+                    XmlProcessingFailureKind::MalformedXml,
+                ));
+            }
+            this.close_open_start_tag()?;
+            write_escaped_text_into(&mut this.buf, text, this.options.version)
+        })
     }
 
     /// Writes a pre-validated raw XML fragment directly inside the currently open element.
     pub fn write_raw_xml(&mut self, raw_xml: &str) -> Result<(), XmlProcessingError> {
-        if self.stack.is_empty() {
-            return Err(XmlProcessingError::new(
-                XmlProcessingFailureKind::MalformedXml,
-            ));
-        }
-        self.close_open_start_tag()?;
-        if !validate_raw_xml_str(raw_xml, self.options.version) {
-            return Err(XmlProcessingError::new(
-                XmlProcessingFailureKind::IllegalCharacter,
-            ));
-        }
-        self.buf.extend_from_slice(raw_xml.as_bytes());
-        Ok(())
+        self.guard_fault(|this| {
+            if this.stack.is_empty() {
+                return Err(XmlProcessingError::new(
+                    XmlProcessingFailureKind::MalformedXml,
+                ));
+            }
+            this.close_open_start_tag()?;
+            if !validate_raw_xml_str(raw_xml, this.options.version) {
+                return Err(XmlProcessingError::new(
+                    XmlProcessingFailureKind::IllegalCharacter,
+                ));
+            }
+            this.buf.extend_from_slice(raw_xml.as_bytes());
+            Ok(())
+        })
     }
 
     /// Writes a `<![CDATA[...]]>` section, splitting embedded `]]>` breakouts when
     /// `options.prevent_breakouts` is enabled.
     pub fn write_cdata(&mut self, text: &str) -> Result<(), XmlProcessingError> {
+        self.guard_fault(|this| this.write_cdata_inner(text))
+    }
+
+    fn write_cdata_inner(&mut self, text: &str) -> Result<(), XmlProcessingError> {
         if self.stack.is_empty() {
             return Err(XmlProcessingError::new(
                 XmlProcessingFailureKind::MalformedXml,
@@ -696,27 +788,37 @@ impl Utf8XmlWriter {
 
     /// Writes a comment (`<!--...-->`), rejecting `--` anywhere and trailing `-`.
     pub fn write_comment(&mut self, text: &str) -> Result<(), XmlProcessingError> {
-        self.close_open_start_tag()?;
-        if !validate_raw_xml_str(text, self.options.version) {
-            return Err(XmlProcessingError::new(
-                XmlProcessingFailureKind::IllegalCharacter,
-            ));
-        }
-        let bytes = text.as_bytes();
-        if memmem::find(bytes, b"--").is_some() || bytes.ends_with(b"-") {
-            return Err(XmlProcessingError::new(
-                XmlProcessingFailureKind::MalformedXml,
-            ));
-        }
-        self.buf.extend_from_slice(b"<!--");
-        self.buf.extend_from_slice(bytes);
-        self.buf.extend_from_slice(b"-->");
-        Ok(())
+        self.guard_fault(|this| {
+            this.close_open_start_tag()?;
+            if !validate_raw_xml_str(text, this.options.version) {
+                return Err(XmlProcessingError::new(
+                    XmlProcessingFailureKind::IllegalCharacter,
+                ));
+            }
+            let bytes = text.as_bytes();
+            if memmem::find(bytes, b"--").is_some() || bytes.ends_with(b"-") {
+                return Err(XmlProcessingError::new(
+                    XmlProcessingFailureKind::MalformedXml,
+                ));
+            }
+            this.buf.extend_from_slice(b"<!--");
+            this.buf.extend_from_slice(bytes);
+            this.buf.extend_from_slice(b"-->");
+            Ok(())
+        })
     }
 
     /// Writes a processing instruction (`<?target data?>`), rejecting non-NCName targets, `xml`,
     /// illegal characters, and embedded `?>` breakouts.
     pub fn write_processing_instruction(
+        &mut self,
+        target: &str,
+        data: &str,
+    ) -> Result<(), XmlProcessingError> {
+        self.guard_fault(|this| this.write_processing_instruction_inner(target, data))
+    }
+
+    fn write_processing_instruction_inner(
         &mut self,
         target: &str,
         data: &str,
@@ -758,6 +860,10 @@ impl Utf8XmlWriter {
     /// Closes the current element, emitting `/>` if empty or `</name>` otherwise.
     #[inline]
     pub fn write_end_element(&mut self) -> Result<(), XmlProcessingError> {
+        self.guard_fault(|this| this.write_end_element_inner())
+    }
+
+    fn write_end_element_inner(&mut self) -> Result<(), XmlProcessingError> {
         let Some(elem) = self.stack.last().copied() else {
             return Err(XmlProcessingError::new(
                 XmlProcessingFailureKind::MalformedXml,
@@ -799,9 +905,26 @@ impl Utf8XmlWriter {
         Ok(())
     }
 
+    /// Returns the number of UTF-8 bytes currently buffered in this writer.
+    #[must_use]
+    #[inline]
+    pub fn written_len(&self) -> usize {
+        self.buf.len()
+    }
+
     /// Finalizes the document and returns the written UTF-8 bytes in a [`ScrubbedBuf`].
     pub fn finish(mut self) -> Result<ScrubbedBuf, XmlProcessingError> {
+        if self.faulted {
+            return Err(XmlProcessingError::with_static_message(
+                XmlProcessingFailureKind::MalformedXml,
+                "XML writer is in a faulted state.",
+            ));
+        }
         if !self.saw_root || !self.stack.is_empty() {
+            self.faulted = true;
+            if self.options.zero_buffers_on_drop {
+                self.buf.scrub_clear();
+            }
             return Err(XmlProcessingError::new(
                 XmlProcessingFailureKind::MalformedXml,
             ));
@@ -829,6 +952,7 @@ impl Utf8XmlWriter {
         self.wrote_decl = false;
         self.saw_root = false;
         self.root_closed = false;
+        self.faulted = false;
     }
 
     #[inline]
@@ -916,4 +1040,126 @@ impl Drop for Utf8XmlWriter {
             self.scrub_reset();
         }
     }
+}
+
+/// Appends a single validated, XML-1.0-escaped attribute fragment (` name="value"`) directly
+/// to `out` without requiring a wrapper element.
+pub fn write_attribute_fragment(
+    out: &mut ScrubbedBuf,
+    name: &str,
+    value: &str,
+) -> Result<(), XmlProcessingError> {
+    let valid_name = split_ascii_qname(name)
+        .or_else(|| split_qname(name, crate::options::Xml10Edition::Fifth))
+        .is_some();
+    if !valid_name {
+        return Err(XmlProcessingError::new(
+            XmlProcessingFailureKind::MalformedXml,
+        ));
+    }
+    let start_len = out.len();
+    out.push(b' ');
+    out.extend_from_slice(name.as_bytes());
+    out.extend_from_slice(b"=\"");
+    if let Err(err) = write_escaped_attr_into(out, value, XmlVersion::Xml10) {
+        out.scrub_truncate(start_len);
+        return Err(err);
+    }
+    out.push(b'"');
+    Ok(())
+}
+
+/// Appends a validated namespace declaration attribute fragment (` xmlns="..."` or
+/// ` xmlns:prefix="..."`) directly to `out` without requiring a dummy wrapper element.
+pub fn write_namespace_decl_fragment(
+    out: &mut ScrubbedBuf,
+    prefix: Option<&str>,
+    uri: &str,
+) -> Result<(), XmlProcessingError> {
+    match prefix {
+        None => {
+            if uri == XML_NS_URI || uri == XMLNS_NS_URI {
+                return Err(XmlProcessingError::new(
+                    XmlProcessingFailureKind::MalformedXml,
+                ));
+            }
+            write_attribute_fragment(out, "xmlns", uri)
+        }
+        Some(p) => {
+            if (!is_ascii_ncname(p) && !is_ncname(p, crate::options::Xml10Edition::Fifth))
+                || p == "xmlns"
+            {
+                return Err(XmlProcessingError::new(
+                    XmlProcessingFailureKind::MalformedXml,
+                ));
+            }
+            if p == "xml" {
+                if uri != XML_NS_URI {
+                    return Err(XmlProcessingError::new(
+                        XmlProcessingFailureKind::MalformedXml,
+                    ));
+                }
+            } else if uri.is_empty() || uri == XML_NS_URI || uri == XMLNS_NS_URI {
+                return Err(XmlProcessingError::new(
+                    XmlProcessingFailureKind::MalformedXml,
+                ));
+            }
+            let start_len = out.len();
+            out.extend_from_slice(b" xmlns:");
+            out.extend_from_slice(p.as_bytes());
+            out.extend_from_slice(b"=\"");
+            if let Err(err) = write_escaped_attr_into(out, uri, XmlVersion::Xml10) {
+                out.scrub_truncate(start_len);
+                return Err(err);
+            }
+            out.push(b'"');
+            Ok(())
+        }
+    }
+}
+
+/// Escapes `value` for XML character content into `out`, validating all characters against
+/// `version` (rejecting illegal XML 1.0 C0 controls and `U+FFFE`/`U+FFFF`) via SWAR scanning.
+pub fn escape_xml_text_into(
+    value: &str,
+    version: XmlVersion,
+    out: &mut String,
+) -> Result<(), XmlProcessingError> {
+    let mut buf = ScrubbedBuf::with_capacity(value.len());
+    write_escaped_text_into(&mut buf, value, version)?;
+    let s = std::str::from_utf8(buf.as_slice())
+        .map_err(|_| XmlProcessingError::new(XmlProcessingFailureKind::InvalidEncoding))?;
+    out.push_str(s);
+    Ok(())
+}
+
+/// Escapes `value` for a double-quoted XML attribute value into `out`, validating all characters
+/// against `version` (rejecting illegal XML 1.0 C0 controls and `U+FFFE`/`U+FFFF`, and escaping
+/// `&`, `<`, `>`, `"`, `\r`, `\n`, `\t`) via SWAR scanning.
+pub fn escape_xml_attr_into(
+    value: &str,
+    version: XmlVersion,
+    out: &mut String,
+) -> Result<(), XmlProcessingError> {
+    let mut buf = ScrubbedBuf::with_capacity(value.len());
+    write_escaped_attr_into(&mut buf, value, version)?;
+    let s = std::str::from_utf8(buf.as_slice())
+        .map_err(|_| XmlProcessingError::new(XmlProcessingFailureKind::InvalidEncoding))?;
+    out.push_str(s);
+    Ok(())
+}
+
+/// Escapes `value` for XML 1.0 element text, rejecting illegal control characters.
+pub fn escape_xml_text(value: &str) -> Result<String, XmlProcessingError> {
+    let mut out = String::with_capacity(value.len());
+    escape_xml_text_into(value, XmlVersion::Xml10, &mut out)?;
+    Ok(out)
+}
+
+/// Escapes `value` for a double-quoted XML 1.0 attribute value, rejecting illegal control
+/// characters and preserving `\r`/`\n`/`\t` via numeric character references.
+pub fn escape_xml_attr(value: &str) -> Result<String, XmlProcessingError> {
+    let mut out = String::with_capacity(value.len());
+    escape_xml_attr_into(value, XmlVersion::Xml10, &mut out)?;
+    Ok(out)
 }

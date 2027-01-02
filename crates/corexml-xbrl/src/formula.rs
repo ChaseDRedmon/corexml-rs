@@ -79,11 +79,11 @@ impl XbrlFormulaEvaluator {
     ) -> Result<Vec<XbrlFormulaResult>, XbrlError> {
         let empty_doc =
             XmlDocument::parse(b"<xbrl-eval/>", corexml_dom::XmlDocumentOptions::default())
-                .map_err(|e| {
+                .map_err(|_e| {
                     XbrlError::new(
                         XbrlFailureKind::FormulaError,
                         "CXML_XBRL_FORMULA_CTX",
-                        format!("Failed to initialize formula context document: {e}"),
+                        "Failed to initialize formula context document.".to_owned(),
                     )
                 })?;
         let xp_doc = XmlXPathDocument::from_document(&empty_doc);
@@ -105,11 +105,11 @@ impl XbrlFormulaEvaluator {
         let mut results = Vec::with_capacity(assertions.len());
         for a in assertions {
             let expr = XmlXPath2Expression::compile(&a.test_expression, namespaces, xpath_options)
-                .map_err(|e| {
+                .map_err(|_e| {
                     XbrlError::new(
                         XbrlFailureKind::FormulaError,
                         "CXML_XBRL_FORMULA_COMPILE",
-                        format!("Failed to compile formula '{}': {e}", a.id),
+                        format!("Failed to compile formula '{}'.", a.id),
                     )
                 })?;
             match a.kind {
@@ -138,11 +138,11 @@ impl XbrlFormulaEvaluator {
                         let passed = expr
                             .evaluate(&xp_doc, XmlXPathNodeRef::Node(0), &ctx)
                             .and_then(|s| s.effective_boolean_value())
-                            .map_err(|e| {
+                            .map_err(|_e| {
                                 XbrlError::new(
                                     XbrlFailureKind::FormulaError,
                                     "CXML_XBRL_FORMULA_EVAL",
-                                    format!("Failed to evaluate formula '{}': {e}", a.id),
+                                    format!("Failed to evaluate formula '{}'.", a.id),
                                 )
                             })?;
                         if !passed && passed_all {
@@ -172,11 +172,11 @@ impl XbrlFormulaEvaluator {
                     let passed = expr
                         .evaluate(&xp_doc, XmlXPathNodeRef::Node(0), &ctx)
                         .and_then(|s| s.effective_boolean_value())
-                        .map_err(|e| {
+                        .map_err(|_e| {
                             XbrlError::new(
                                 XbrlFailureKind::FormulaError,
                                 "CXML_XBRL_FORMULA_EVAL",
-                                format!("Failed to evaluate formula '{}': {e}", a.id),
+                                format!("Failed to evaluate formula '{}'.", a.id),
                             )
                         })?;
                     results.push(XbrlFormulaResult {
@@ -235,23 +235,20 @@ impl XbrlFormulaEvaluator {
                         ctx.budget = Some(Arc::clone(&budget));
                         let seq = expr
                             .evaluate(&xp_doc, XmlXPathNodeRef::Node(0), &ctx)
-                            .map_err(|e| {
+                            .map_err(|_| {
                                 XbrlError::new(
                                     XbrlFailureKind::FormulaError,
                                     "CXML_XBRL_FORMULA_EVAL",
-                                    format!(
-                                        "Failed to evaluate consistency formula '{}': {e}",
-                                        a.id
-                                    ),
+                                    format!("Failed to evaluate consistency formula '{}'.", a.id),
                                 )
                             })?;
                         let val_str = seq
                             .to_string_value(&xp_doc, &budget, opts.max_string_length)
-                            .map_err(|e| {
+                            .map_err(|_e| {
                                 XbrlError::new(
                                     XbrlFailureKind::FormulaError,
                                     "CXML_XBRL_FORMULA_EVAL",
-                                    format!("Failed to convert formula result: {e}"),
+                                    "Failed to convert formula result.".to_owned(),
                                 )
                             })?;
                         let computed = XbrlDecimal::parse(&val_str)?;

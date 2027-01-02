@@ -905,11 +905,10 @@ fn validate_tz(tz: &str) -> Result<(), &'static str> {
 }
 
 fn days_in_month(year: i32, month: u32) -> Result<u32, &'static str> {
-    let is_leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
-    match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => Ok(31),
-        4 | 6 | 9 | 11 => Ok(30),
-        2 => Ok(if is_leap { 29 } else { 28 }),
-        _ => Err("month out of 1..=12 range"),
+    let d = corexml_core::days_in_month(i64::from(year), month);
+    if d == 0 {
+        Err("month out of 1..=12 range")
+    } else {
+        Ok(d)
     }
 }

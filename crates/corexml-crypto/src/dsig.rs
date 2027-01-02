@@ -12,7 +12,7 @@ use corexml_c14n::{
 };
 use corexml_core::{
     ScrubbedBuf, Utf8XmlReaderOptions, Utf8XmlWriter, Utf8XmlWriterOptions,
-    XmlProcessingFailureKind, decode_xsd_base64, is_xml_whitespace,
+    XmlProcessingFailureKind, decode_strict_base64_budgeted, is_xml_whitespace,
 };
 use corexml_dom::{NodeId, XmlDocument, XmlDocumentOptions, XmlElementView, XmlIdAttributeRule};
 use corexml_xpath::{XmlNamespaceContext, XmlXPathOptions};
@@ -220,6 +220,12 @@ fn verify_xml_signature_with_resources_inner(
 
 /// Parses and verifies the unique `<ds:Signature>` element inside `xml_bytes` against `profile`
 /// and `trust_policy`.
+///
+/// Fails closed with `CXML_SEC_MULTIPLE_SIGNATURES` when the document contains more than one
+/// `<ds:Signature>` anywhere in the tree (for example, a signed SOAP envelope carrying an
+/// embedded signed `<saml:Assertion>`). To verify a specific signature inside a multi-signature
+/// document, use [`verify_document_signature`] with [`find_signature_nodes`] /
+/// [`find_direct_child_signature`], or call [`verify_element_signature`].
 pub fn verify_xml_signature(
     xml_bytes: &[u8],
     profile: &XmlSignatureProfile,
@@ -324,6 +330,109 @@ fn verify_xml_signature_inner(
     };
 
     verify_document_signature_inner(&doc, sig_id, profile, trust_policy, detached_resources)
+}
+
+/// Returns all `<ds:Signature>` [`NodeId`]s present in `doc` in document preorder.
+#[must_use]
+pub fn find_signature_nodes(doc: &XmlDocument) -> Vec<NodeId> {
+    doc.root()
+        .descendants(true)
+        .filter(|e| e.local_name() == "Signature" && e.namespace_uri() == DSIG_NS_URI)
+        .map(|e| e.node_id())
+        .collect()
+}
+
+/// Returns the unique direct-child `<ds:Signature>` of `parent`, if any.
+///
+/// Fails closed with `CXML_SEC_MULTIPLE_SIGNATURES` when `parent` has more than one direct-child
+/// `<ds:Signature>`.
+pub fn find_direct_child_signature(
+    parent: XmlElementView<'_>,
+) -> Result<Option<NodeId>, XmlSecurityError> {
+    let mut matches = parent
+        .child_elements()
+        .filter(|e| e.local_name() == "Signature" && e.namespace_uri() == DSIG_NS_URI);
+    let Some(first) = matches.next() else {
+        return Ok(None);
+    };
+    if matches.next().is_some() {
+        return Err(XmlSecurityError::new(
+            XmlSecurityFailureKind::AmbiguousTarget,
+            "CXML_SEC_MULTIPLE_SIGNATURES",
+        ));
+    }
+    Ok(Some(first.node_id()))
+}
+
+/// Parses `xml_bytes` under `profile.limits`, locates the unique element matching
+/// `(target_parent_ns, target_parent_local)`, and verifies its unique direct-child
+/// `<ds:Signature>` while permitting unrelated `<ds:Signature>` nodes elsewhere in the tree.
+pub fn verify_element_signature(
+    xml_bytes: &[u8],
+    target_parent_local: &str,
+    target_parent_ns: &str,
+    profile: &XmlSignatureProfile,
+    trust_policy: &dyn XmlTrustPolicy,
+    detached_resources: Option<&HashMap<String, Vec<u8>>>,
+    admission_gate: Option<&XmlSecurityAdmissionGate>,
+) -> Result<VerifiedXmlSelection, XmlSecurityError> {
+    let started = XmlSecurityTelemetry::start_timer(false);
+    let res = (|| {
+        let _permit = match admission_gate {
+            Some(gate) => Some(gate.try_acquire()?),
+            None => None,
+        };
+        profile.limits.validate()?;
+        if xml_bytes.is_empty() {
+            return Err(XmlSecurityError::new(
+                XmlSecurityFailureKind::InvalidInput,
+                "CXML_SEC_EMPTY_INPUT",
+            ));
+        }
+        if xml_bytes.len() > profile.limits.max_input_bytes {
+            return Err(XmlSecurityError::new(
+                XmlSecurityFailureKind::LimitExceeded,
+                "CXML_SEC_LIMIT_INPUT_BYTES",
+            ));
+        }
+        let doc_opts = XmlDocumentOptions {
+            reader_options: Utf8XmlReaderOptions {
+                max_depth: profile.limits.max_depth,
+                max_document_bytes: profile.limits.max_input_bytes,
+                max_attributes_per_element: profile.limits.max_attributes_per_element,
+                max_namespace_declarations: profile.limits.max_namespace_bindings,
+                allow_dtd: false,
+                ..Utf8XmlReaderOptions::default()
+            },
+            max_document_bytes: profile.limits.max_input_bytes,
+            ..XmlDocumentOptions::default()
+        };
+        let doc = XmlDocument::parse(xml_bytes, doc_opts).map_err(XmlSecurityError::from)?;
+        let mut parents = doc.root().descendants(true).filter(|e| {
+            e.local_name() == target_parent_local && e.namespace_uri() == target_parent_ns
+        });
+        let Some(parent) = parents.next() else {
+            return Err(XmlSecurityError::new(
+                XmlSecurityFailureKind::TargetNotFound,
+                "CXML_SEC_TARGET_NOT_FOUND",
+            ));
+        };
+        if parents.next().is_some() {
+            return Err(XmlSecurityError::new(
+                XmlSecurityFailureKind::AmbiguousTarget,
+                "CXML_SEC_AMBIGUOUS_TARGET",
+            ));
+        }
+        let Some(sig_id) = find_direct_child_signature(parent)? else {
+            return Err(XmlSecurityError::new(
+                XmlSecurityFailureKind::TargetNotFound,
+                "CXML_SEC_SIGNATURE_NOT_FOUND",
+            ));
+        };
+        verify_document_signature_inner(&doc, sig_id, profile, trust_policy, detached_resources)
+    })();
+    emit_dsig_telemetry("verify", profile, &res, started, None);
+    res
 }
 
 /// Verifies the specified `<ds:Signature>` node inside an already-parsed [`XmlDocument`].
@@ -616,6 +725,7 @@ fn verify_document_signature_with_resolver(
 
     // Extract KeyInfo (permanently forbidding ds:RetrievalMethod and conflicting key material).
     let key_info = extract_key_info(
+        doc,
         sig_elem,
         limits,
         profile.minimum_rsa_key_size_bits,
@@ -919,19 +1029,18 @@ fn verify_reference(
         (Some(target_id), bytes)
     } else {
         // Permanently reject external network/file URI schemes.
-        let lower = uri.to_ascii_lowercase();
-        if lower.starts_with("http://")
-            || lower.starts_with("https://")
-            || lower.starts_with("file://")
-            || lower.starts_with("ftp://")
-            || lower.starts_with("data:")
+        if crate::detached::starts_with_ignore_ascii_case(uri, b"http://")
+            || crate::detached::starts_with_ignore_ascii_case(uri, b"https://")
+            || crate::detached::starts_with_ignore_ascii_case(uri, b"file://")
+            || crate::detached::starts_with_ignore_ascii_case(uri, b"ftp://")
+            || crate::detached::starts_with_ignore_ascii_case(uri, b"data:")
         {
             return Err(XmlSecurityError::new(
                 XmlSecurityFailureKind::ProfileMismatch,
                 "CXML_SEC_EXTERNAL_URI_FORBIDDEN",
             ));
         }
-        let is_cid = lower.starts_with("cid:");
+        let is_cid = crate::detached::starts_with_ignore_ascii_case(uri, b"cid:");
         if is_cid {
             validate_content_id_uri(uri)?;
             if let Some((_, opts)) = resolver_ctx
@@ -1043,6 +1152,7 @@ fn canonicalize_ref_target(
 }
 
 fn extract_key_info(
+    doc: &XmlDocument,
     sig_elem: XmlElementView<'_>,
     limits: &XmlSecurityLimits,
     min_rsa_bits: usize,
@@ -1051,8 +1161,13 @@ fn extract_key_info(
     let Some(ki_elem) = sig_elem.first_child_element("KeyInfo", DSIG_NS_URI) else {
         return Ok(XmlKeyInfo::default());
     };
-    let parsed =
-        XmlKeyInfoMatcher::parse_key_info_element(ki_elem, limits, min_rsa_bits, b64_budget)?;
+    let parsed = XmlKeyInfoMatcher::parse_key_info_element_in_document(
+        Some(doc),
+        ki_elem,
+        limits,
+        min_rsa_bits,
+        b64_budget,
+    )?;
     Ok(parsed.to_xml_key_info())
 }
 
@@ -1100,7 +1215,7 @@ fn decode_budgeted_base64(
     encoded: &str,
     remaining_budget: &mut usize,
 ) -> Result<ScrubbedBuf, XmlSecurityError> {
-    let decoded = decode_xsd_base64(encoded, *remaining_budget).map_err(|err| match err.kind {
+    decode_strict_base64_budgeted(encoded, remaining_budget, true).map_err(|err| match err.kind {
         XmlProcessingFailureKind::MaxSizeExceeded => XmlSecurityError::new(
             XmlSecurityFailureKind::LimitExceeded,
             "CXML_SEC_LIMIT_BASE64",
@@ -1109,9 +1224,7 @@ fn decode_budgeted_base64(
             XmlSecurityFailureKind::InvalidInput,
             "CXML_SEC_INVALID_BASE64",
         ),
-    })?;
-    *remaining_budget = remaining_budget.saturating_sub(decoded.len());
-    Ok(decoded)
+    })
 }
 
 fn debit_work(current: u64, delta: u64, limit: u64) -> Result<u64, XmlSecurityError> {
@@ -1130,6 +1243,32 @@ fn debit_work(current: u64, delta: u64, limit: u64) -> Result<u64, XmlSecurityEr
     Ok(next)
 }
 
+/// Controls where an enveloped `<ds:Signature>` is inserted inside the signed target element.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EnvelopedSignaturePlacement<'a> {
+    /// Insert immediately before the target element's closing tag (default).
+    #[default]
+    AppendEnd,
+    /// Insert immediately after the first direct child matching `(namespace_uri, local_name)`,
+    /// or immediately after the target element's opening tag if that child is absent.
+    AfterFirstChildOrStart {
+        /// Expected child XML namespace URI.
+        namespace_uri: &'a str,
+        /// Expected child XML local name.
+        local_name: &'a str,
+    },
+}
+
+fn effective_x509_chain<'a>(chain: &'a [Vec<u8>], leaf: Option<&'a [u8]>) -> Vec<&'a [u8]> {
+    if !chain.is_empty() {
+        chain.iter().map(Vec::as_slice).collect()
+    } else if let Some(cert) = leaf {
+        vec![cert]
+    } else {
+        Vec::new()
+    }
+}
+
 /// Signs `xml_bytes` with an enveloped XMLDSig 1.1 `<ds:Signature>` inserted inside the root
 /// element (or the element identified by `reference_id`).
 pub fn sign_enveloped_xml(
@@ -1140,14 +1279,41 @@ pub fn sign_enveloped_xml(
     digest_alg: XmlDigestAlgorithm,
     signer: &dyn XmlDigestSigner,
 ) -> Result<ScrubbedBuf, XmlSecurityError> {
+    sign_enveloped_xml_with_placement(
+        xml_bytes,
+        reference_id,
+        EnvelopedSignaturePlacement::AppendEnd,
+        c14n_alg,
+        inclusive_prefixes,
+        digest_alg,
+        signer,
+    )
+}
+
+/// Signs `xml_bytes` with an enveloped XMLDSig 1.1 `<ds:Signature>` placed according to
+/// `placement` (for example, immediately after `<saml:Issuer>` per OASIS SAML 2.0 XSD).
+pub fn sign_enveloped_xml_with_placement(
+    xml_bytes: &[u8],
+    reference_id: Option<&str>,
+    placement: EnvelopedSignaturePlacement<'_>,
+    c14n_alg: XmlCanonicalizationAlgorithm,
+    inclusive_prefixes: &[&str],
+    digest_alg: XmlDigestAlgorithm,
+    signer: &dyn XmlDigestSigner,
+) -> Result<ScrubbedBuf, XmlSecurityError> {
+    let cert_chain = effective_x509_chain(
+        signer.x509_certificate_chain_der(),
+        signer.x509_certificate_der(),
+    );
     let (prepared, sig_alg, canonical_si) = prepare_enveloped_sign(
         xml_bytes,
         reference_id,
+        placement,
         c14n_alg,
         inclusive_prefixes,
         digest_alg,
         signer.algorithm(),
-        signer.x509_certificate_der(),
+        &cert_chain,
     )?;
     let digest = sig_alg
         .digest_algorithm()
@@ -1170,14 +1336,42 @@ pub async fn sign_enveloped_xml_async(
     digest_alg: XmlDigestAlgorithm,
     signer: &dyn AsyncXmlDigestSigner,
 ) -> Result<ScrubbedBuf, XmlSecurityError> {
+    sign_enveloped_xml_with_placement_async(
+        xml_bytes,
+        reference_id,
+        EnvelopedSignaturePlacement::AppendEnd,
+        c14n_alg,
+        inclusive_prefixes,
+        digest_alg,
+        signer,
+    )
+    .await
+}
+
+/// Asynchronously signs `xml_bytes` with an enveloped XMLDSig 1.1 `<ds:Signature>` placed
+/// according to `placement` using an [`AsyncXmlDigestSigner`].
+pub async fn sign_enveloped_xml_with_placement_async(
+    xml_bytes: &[u8],
+    reference_id: Option<&str>,
+    placement: EnvelopedSignaturePlacement<'_>,
+    c14n_alg: XmlCanonicalizationAlgorithm,
+    inclusive_prefixes: &[&str],
+    digest_alg: XmlDigestAlgorithm,
+    signer: &dyn AsyncXmlDigestSigner,
+) -> Result<ScrubbedBuf, XmlSecurityError> {
+    let cert_chain = effective_x509_chain(
+        signer.x509_certificate_chain_der(),
+        signer.x509_certificate_der(),
+    );
     let (prepared, sig_alg, canonical_si) = prepare_enveloped_sign(
         xml_bytes,
         reference_id,
+        placement,
         c14n_alg,
         inclusive_prefixes,
         digest_alg,
         signer.algorithm(),
-        signer.x509_certificate_der(),
+        &cert_chain,
     )?;
     let digest = sig_alg
         .digest_algorithm()
@@ -1192,17 +1386,17 @@ pub async fn sign_enveloped_xml_async(
     finalize_placeholder(&prepared, sig_bytes.as_slice())
 }
 
-/// Signs a multi-reference enveloped SOAP/XML document embedding `<ds:Signature>` inside
-/// `signature_parent` referencing every element ID listed in `target_ids`.
-pub fn sign_multi_reference_enveloped_xml(
+#[allow(clippy::too_many_arguments)]
+fn prepare_multi_reference_enveloped_sign(
     xml_bytes: &[u8],
     signature_parent: NodeId,
     target_ids: &[&str],
     c14n_alg: XmlCanonicalizationAlgorithm,
     inclusive_prefixes: &[&str],
     digest_alg: XmlDigestAlgorithm,
-    signer: &dyn XmlDigestSigner,
-) -> Result<ScrubbedBuf, XmlSecurityError> {
+    sig_alg: XmlSignatureAlgorithm,
+    x509_cert_chain_der: &[&[u8]],
+) -> Result<(ScrubbedBuf, XmlSignatureAlgorithm, ScrubbedBuf), XmlSecurityError> {
     if target_ids.is_empty() {
         return Err(XmlSecurityError::new(
             XmlSecurityFailureKind::InvalidInput,
@@ -1232,6 +1426,7 @@ pub fn sign_multi_reference_enveloped_xml(
     }
 
     let mut refs: Vec<(String, String)> = Vec::with_capacity(target_ids.len());
+    let mut needs_enveloped_tx = false;
     for &id in target_ids {
         let target_node = id_map.get(id).copied().ok_or_else(|| {
             XmlSecurityError::new(
@@ -1245,21 +1440,28 @@ pub fn sign_multi_reference_enveloped_xml(
                 "CXML_SEC_TARGET_NOT_FOUND",
             )
         })?;
+        let mut cursor = Some(parent_elem);
+        while let Some(el) = cursor {
+            if el.node_id() == target_node {
+                needs_enveloped_tx = true;
+                break;
+            }
+            cursor = el.parent();
+        }
         let canon =
             canonicalize_element(target_elem, &c14n_opts).map_err(XmlSecurityError::from)?;
         let digest_b64 = BASE64_STD.encode(digest_alg.digest_bytes(canon.as_slice()));
         refs.push((format!("#{id}"), digest_b64));
     }
 
-    let sig_alg = signer.algorithm();
     let sig_xml = build_signature_xml(
         sig_alg,
         c14n_alg,
         inclusive_prefixes,
         &refs,
         digest_alg,
-        true,
-        signer.x509_certificate_der(),
+        needs_enveloped_tx,
+        x509_cert_chain_der,
         None,
     )?;
     let spliced = splice_into_element(doc.raw_utf8(), parent_elem, sig_xml.as_slice())?;
@@ -1267,6 +1469,34 @@ pub fn sign_multi_reference_enveloped_xml(
         .map_err(XmlSecurityError::from)?;
     let si_elem = find_placeholder_signed_info(&reparsed)?;
     let canonical_si = canonicalize_element(si_elem, &c14n_opts).map_err(XmlSecurityError::from)?;
+    Ok((spliced, sig_alg, canonical_si))
+}
+
+/// Signs a multi-reference enveloped SOAP/XML document embedding `<ds:Signature>` inside
+/// `signature_parent` referencing every element ID listed in `target_ids`.
+pub fn sign_multi_reference_enveloped_xml(
+    xml_bytes: &[u8],
+    signature_parent: NodeId,
+    target_ids: &[&str],
+    c14n_alg: XmlCanonicalizationAlgorithm,
+    inclusive_prefixes: &[&str],
+    digest_alg: XmlDigestAlgorithm,
+    signer: &dyn XmlDigestSigner,
+) -> Result<ScrubbedBuf, XmlSecurityError> {
+    let cert_chain = effective_x509_chain(
+        signer.x509_certificate_chain_der(),
+        signer.x509_certificate_der(),
+    );
+    let (spliced, sig_alg, canonical_si) = prepare_multi_reference_enveloped_sign(
+        xml_bytes,
+        signature_parent,
+        target_ids,
+        c14n_alg,
+        inclusive_prefixes,
+        digest_alg,
+        signer.algorithm(),
+        &cert_chain,
+    )?;
     let digest = sig_alg
         .digest_algorithm()
         .digest_bytes(canonical_si.as_slice());
@@ -1275,6 +1505,44 @@ pub fn sign_multi_reference_enveloped_xml(
         canonical_signed_info: canonical_si.as_slice(),
         digest: digest.as_slice(),
     })?;
+    finalize_placeholder(&spliced, sig_bytes.as_slice())
+}
+
+/// Asynchronously signs a multi-reference enveloped SOAP/XML document embedding `<ds:Signature>`
+/// inside `signature_parent` referencing every element ID listed in `target_ids`.
+pub async fn sign_multi_reference_enveloped_xml_async(
+    xml_bytes: &[u8],
+    signature_parent: NodeId,
+    target_ids: &[&str],
+    c14n_alg: XmlCanonicalizationAlgorithm,
+    inclusive_prefixes: &[&str],
+    digest_alg: XmlDigestAlgorithm,
+    signer: &dyn AsyncXmlDigestSigner,
+) -> Result<ScrubbedBuf, XmlSecurityError> {
+    let cert_chain = effective_x509_chain(
+        signer.x509_certificate_chain_der(),
+        signer.x509_certificate_der(),
+    );
+    let (spliced, sig_alg, canonical_si) = prepare_multi_reference_enveloped_sign(
+        xml_bytes,
+        signature_parent,
+        target_ids,
+        c14n_alg,
+        inclusive_prefixes,
+        digest_alg,
+        signer.algorithm(),
+        &cert_chain,
+    )?;
+    let digest = sig_alg
+        .digest_algorithm()
+        .digest_bytes(canonical_si.as_slice());
+    let sig_bytes = signer
+        .sign_signed_info_async(XmlSigningInput {
+            algorithm: sig_alg,
+            canonical_signed_info: canonical_si.as_slice(),
+            digest: digest.as_slice(),
+        })
+        .await?;
     finalize_placeholder(&spliced, sig_bytes.as_slice())
 }
 
@@ -1309,6 +1577,10 @@ pub fn sign_enveloping_xml(
         BASE64_STD.encode(digest_alg.digest_bytes(&[])),
     )];
     let sig_alg = signer.algorithm();
+    let cert_chain = effective_x509_chain(
+        signer.x509_certificate_chain_der(),
+        signer.x509_certificate_der(),
+    );
     let placeholder_sig = build_signature_xml(
         sig_alg,
         c14n_alg,
@@ -1316,7 +1588,7 @@ pub fn sign_enveloping_xml(
         &dummy_refs,
         digest_alg,
         false,
-        signer.x509_certificate_der(),
+        &cert_chain,
         Some(obj_xml.as_slice()),
     )?;
     let doc = XmlDocument::parse(placeholder_sig.as_slice(), XmlDocumentOptions::default())
@@ -1342,7 +1614,7 @@ pub fn sign_enveloping_xml(
         &real_refs,
         digest_alg,
         false,
-        signer.x509_certificate_der(),
+        &cert_chain,
         Some(obj_xml.as_slice()),
     )?;
     let reparsed = XmlDocument::parse(real_placeholder.as_slice(), XmlDocumentOptions::default())
@@ -1459,16 +1731,22 @@ pub fn sign_detached_resources(
     w.write_text(PLACEHOLDER_SIG)
         .map_err(XmlSecurityError::from)?;
     w.write_end_element().map_err(XmlSecurityError::from)?;
-    if let Some(cert_der) = signer.x509_certificate_der() {
+    let cert_chain = effective_x509_chain(
+        signer.x509_certificate_chain_der(),
+        signer.x509_certificate_der(),
+    );
+    if !cert_chain.is_empty() {
         w.write_start_element("ds:KeyInfo")
             .map_err(XmlSecurityError::from)?;
         w.write_start_element("ds:X509Data")
             .map_err(XmlSecurityError::from)?;
-        w.write_start_element("ds:X509Certificate")
-            .map_err(XmlSecurityError::from)?;
-        w.write_text(&BASE64_STD.encode(cert_der))
-            .map_err(XmlSecurityError::from)?;
-        w.write_end_element().map_err(XmlSecurityError::from)?;
+        for cert_der in &cert_chain {
+            w.write_start_element("ds:X509Certificate")
+                .map_err(XmlSecurityError::from)?;
+            w.write_text(&BASE64_STD.encode(cert_der))
+                .map_err(XmlSecurityError::from)?;
+            w.write_end_element().map_err(XmlSecurityError::from)?;
+        }
         w.write_end_element().map_err(XmlSecurityError::from)?;
         w.write_end_element().map_err(XmlSecurityError::from)?;
     }
@@ -1514,12 +1792,11 @@ pub fn sign_detached_xml(
     }
     let mut refs = Vec::with_capacity(references.len());
     for &(uri, data) in references {
-        let lower = uri.to_ascii_lowercase();
-        if lower.starts_with("http://")
-            || lower.starts_with("https://")
-            || lower.starts_with("file://")
-            || lower.starts_with("ftp://")
-            || lower.starts_with("data:")
+        if crate::detached::starts_with_ignore_ascii_case(uri, b"http://")
+            || crate::detached::starts_with_ignore_ascii_case(uri, b"https://")
+            || crate::detached::starts_with_ignore_ascii_case(uri, b"file://")
+            || crate::detached::starts_with_ignore_ascii_case(uri, b"ftp://")
+            || crate::detached::starts_with_ignore_ascii_case(uri, b"data:")
         {
             return Err(XmlSecurityError::new(
                 XmlSecurityFailureKind::ProfileMismatch,
@@ -1531,6 +1808,10 @@ pub fn sign_detached_xml(
     }
 
     let sig_alg = signer.algorithm();
+    let cert_chain = effective_x509_chain(
+        signer.x509_certificate_chain_der(),
+        signer.x509_certificate_der(),
+    );
     let placeholder = build_signature_xml(
         sig_alg,
         c14n_alg,
@@ -1538,7 +1819,7 @@ pub fn sign_detached_xml(
         &refs,
         digest_alg,
         false,
-        signer.x509_certificate_der(),
+        &cert_chain,
         None,
     )?;
     let doc = XmlDocument::parse(placeholder.as_slice(), XmlDocumentOptions::default())
@@ -1565,14 +1846,16 @@ pub fn sign_detached_xml(
     finalize_placeholder(&placeholder, sig_bytes.as_slice())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn prepare_enveloped_sign(
     xml_bytes: &[u8],
     reference_id: Option<&str>,
+    placement: EnvelopedSignaturePlacement<'_>,
     c14n_alg: XmlCanonicalizationAlgorithm,
     inclusive_prefixes: &[&str],
     digest_alg: XmlDigestAlgorithm,
     sig_alg: XmlSignatureAlgorithm,
-    x509_cert_der: Option<&[u8]>,
+    x509_cert_chain_der: &[&[u8]],
 ) -> Result<(ScrubbedBuf, XmlSignatureAlgorithm, ScrubbedBuf), XmlSecurityError> {
     let doc = XmlDocument::parse(xml_bytes, XmlDocumentOptions::default())
         .map_err(XmlSecurityError::from)?;
@@ -1622,11 +1905,16 @@ fn prepare_enveloped_sign(
         &refs,
         digest_alg,
         true,
-        x509_cert_der,
+        x509_cert_chain_der,
         None,
     )?;
 
-    let spliced = splice_into_element(doc.raw_utf8(), target_elem, sig_xml.as_slice())?;
+    let spliced = splice_into_element_with_placement(
+        doc.raw_utf8(),
+        target_elem,
+        sig_xml.as_slice(),
+        placement,
+    )?;
     let reparsed = XmlDocument::parse(spliced.as_slice(), XmlDocumentOptions::default())
         .map_err(XmlSecurityError::from)?;
     let si_elem = find_placeholder_signed_info(&reparsed)?;
@@ -1668,7 +1956,7 @@ fn build_signature_xml(
     references: &[(String, String)],
     digest_alg: XmlDigestAlgorithm,
     include_enveloped_transform: bool,
-    x509_cert_der: Option<&[u8]>,
+    x509_cert_chain_der: &[&[u8]],
     object_raw_xml: Option<&[u8]>,
 ) -> Result<ScrubbedBuf, XmlSecurityError> {
     let mut w = Utf8XmlWriter::new(Utf8XmlWriterOptions::default());
@@ -1741,17 +2029,19 @@ fn build_signature_xml(
         .map_err(XmlSecurityError::from)?;
     w.write_end_element().map_err(XmlSecurityError::from)?;
 
-    // Optional KeyInfo with X509Certificate
-    if let Some(cert_der) = x509_cert_der {
+    // Optional KeyInfo with leaf-first X509Certificate chain
+    if !x509_cert_chain_der.is_empty() {
         w.write_start_element("ds:KeyInfo")
             .map_err(XmlSecurityError::from)?;
         w.write_start_element("ds:X509Data")
             .map_err(XmlSecurityError::from)?;
-        w.write_start_element("ds:X509Certificate")
-            .map_err(XmlSecurityError::from)?;
-        w.write_text(&BASE64_STD.encode(cert_der))
-            .map_err(XmlSecurityError::from)?;
-        w.write_end_element().map_err(XmlSecurityError::from)?;
+        for cert_der in x509_cert_chain_der {
+            w.write_start_element("ds:X509Certificate")
+                .map_err(XmlSecurityError::from)?;
+            w.write_text(&BASE64_STD.encode(cert_der))
+                .map_err(XmlSecurityError::from)?;
+            w.write_end_element().map_err(XmlSecurityError::from)?;
+        }
         w.write_end_element().map_err(XmlSecurityError::from)?;
         w.write_end_element().map_err(XmlSecurityError::from)?;
     }
@@ -1789,6 +2079,73 @@ fn write_inclusive_namespaces(
     w.write_attribute("PrefixList", &prefixes.join(" "))
         .map_err(XmlSecurityError::from)?;
     w.write_end_element().map_err(XmlSecurityError::from)
+}
+
+fn splice_into_element_with_placement(
+    raw_utf8: &[u8],
+    elem: XmlElementView<'_>,
+    child_xml: &[u8],
+    placement: EnvelopedSignaturePlacement<'_>,
+) -> Result<ScrubbedBuf, XmlSecurityError> {
+    match placement {
+        EnvelopedSignaturePlacement::AppendEnd => splice_into_element(raw_utf8, elem, child_xml),
+        EnvelopedSignaturePlacement::AfterFirstChildOrStart {
+            namespace_uri,
+            local_name,
+        } => {
+            if elem.is_empty_element() {
+                return splice_into_element(raw_utf8, elem, child_xml);
+            }
+            let insert_at = if let Some(child) = elem.first_child_element(local_name, namespace_uri)
+            {
+                child
+                    .raw_utf8_start_offset()
+                    .saturating_add(child.raw_utf8_length())
+            } else {
+                find_open_tag_end_offset(raw_utf8, elem)?
+            };
+            let mut out =
+                ScrubbedBuf::with_capacity(raw_utf8.len().saturating_add(child_xml.len()));
+            if let Some(head) = raw_utf8.get(..insert_at) {
+                out.extend_from_slice(head);
+            }
+            out.extend_from_slice(child_xml);
+            if let Some(tail) = raw_utf8.get(insert_at..) {
+                out.extend_from_slice(tail);
+            }
+            Ok(out)
+        }
+    }
+}
+
+fn find_open_tag_end_offset(
+    raw_utf8: &[u8],
+    elem: XmlElementView<'_>,
+) -> Result<usize, XmlSecurityError> {
+    let elem_start = elem.raw_utf8_start_offset();
+    let elem_end = elem_start.saturating_add(elem.raw_utf8_length());
+    let slice = raw_utf8.get(elem_start..elem_end).ok_or_else(|| {
+        XmlSecurityError::new(
+            XmlSecurityFailureKind::InvalidInput,
+            "CXML_SEC_SPLICE_FAILED",
+        )
+    })?;
+    let mut quote: Option<u8> = None;
+    for (idx, &b) in slice.iter().enumerate() {
+        if let Some(q) = quote {
+            if b == q {
+                quote = None;
+            }
+        } else if b == b'"' || b == b'\'' {
+            quote = Some(b);
+        } else if b == b'>' {
+            return Ok(elem_start.saturating_add(idx).saturating_add(1));
+        }
+    }
+    Err(XmlSecurityError::new(
+        XmlSecurityFailureKind::InvalidInput,
+        "CXML_SEC_SPLICE_FAILED",
+    ))
 }
 
 fn splice_into_element(
@@ -1897,6 +2254,10 @@ pub fn sign_xpath_filter2_xml(
         ));
     }
     let sig_alg = signer.algorithm();
+    let cert_chain = effective_x509_chain(
+        signer.x509_certificate_chain_der(),
+        signer.x509_certificate_der(),
+    );
     let digest_placeholder = "COREXML_DIGEST_PLACEHOLDER";
 
     let sig_placeholder = build_xpath_filter2_signature_xml(
@@ -1905,7 +2266,7 @@ pub fn sign_xpath_filter2_xml(
         clauses,
         digest_alg,
         digest_placeholder,
-        signer.x509_certificate_der(),
+        &cert_chain,
     )?;
     let base_doc = XmlDocument::parse(xml_bytes, XmlDocumentOptions::default())
         .map_err(XmlSecurityError::from)?;
@@ -2016,7 +2377,7 @@ fn build_xpath_filter2_signature_xml(
     clauses: &[XPathFilter2SignClause],
     digest_alg: XmlDigestAlgorithm,
     digest_b64: &str,
-    x509_cert_der: Option<&[u8]>,
+    x509_cert_chain_der: &[&[u8]],
 ) -> Result<ScrubbedBuf, XmlSecurityError> {
     let mut w = Utf8XmlWriter::new(Utf8XmlWriterOptions::default());
     w.write_start_element_ns(Some("ds"), "Signature", Some(DSIG_NS_URI))
@@ -2081,16 +2442,18 @@ fn build_xpath_filter2_signature_xml(
     w.write_text(PLACEHOLDER_SIG)
         .map_err(XmlSecurityError::from)?;
     w.write_end_element().map_err(XmlSecurityError::from)?;
-    if let Some(cert_der) = x509_cert_der {
+    if !x509_cert_chain_der.is_empty() {
         w.write_start_element("ds:KeyInfo")
             .map_err(XmlSecurityError::from)?;
         w.write_start_element("ds:X509Data")
             .map_err(XmlSecurityError::from)?;
-        w.write_start_element("ds:X509Certificate")
-            .map_err(XmlSecurityError::from)?;
-        w.write_text(&BASE64_STD.encode(cert_der))
-            .map_err(XmlSecurityError::from)?;
-        w.write_end_element().map_err(XmlSecurityError::from)?;
+        for cert_der in x509_cert_chain_der {
+            w.write_start_element("ds:X509Certificate")
+                .map_err(XmlSecurityError::from)?;
+            w.write_text(&BASE64_STD.encode(cert_der))
+                .map_err(XmlSecurityError::from)?;
+            w.write_end_element().map_err(XmlSecurityError::from)?;
+        }
         w.write_end_element().map_err(XmlSecurityError::from)?;
         w.write_end_element().map_err(XmlSecurityError::from)?;
     }

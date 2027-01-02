@@ -4,10 +4,11 @@
 //!
 //! Permanently rejects `<ds:RetrievalMethod>` and conflicting key bindings fail-closed.
 
+use aws_lc_rs::digest::{SHA1_FOR_LEGACY_USE_ONLY, digest as aws_digest};
 use corexml_core::{
-    ScrubbedBuf, Utf8XmlReaderOptions, XmlProcessingFailureKind, decode_xsd_base64,
+    ScrubbedBuf, Utf8XmlReaderOptions, XmlProcessingFailureKind, decode_strict_base64_budgeted,
 };
-use corexml_dom::{XmlDocument, XmlDocumentOptions, XmlElementView};
+use corexml_dom::{XmlDocument, XmlDocumentOptions, XmlElementView, XmlIdAttributeRule};
 use der::asn1::ObjectIdentifier;
 use der::{Decode, Encode};
 use x509_cert::Certificate;
@@ -23,6 +24,12 @@ use crate::limits::XmlSecurityLimits;
 
 const DSIG_NS_URI: &str = "http://www.w3.org/2000/09/xmldsig#";
 const DSIG11_NS_URI: &str = "http://www.w3.org/2009/xmldsig11#";
+const WSSE_NS_URI: &str =
+    "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd";
+const X509_SKI_VALUE_TYPE: &str = "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-x509-token-profile-1.0#X509SubjectKeyIdentifier";
+const THUMBPRINT_SHA1_VALUE_TYPE: &str =
+    "http://docs.oasis-open.org/wss/oasis-wss-soap-message-security-1.1#ThumbprintSHA1";
+const BASE64_ENCODING_TYPE: &str = "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-soap-message-security-1.0#Base64Binary";
 
 const OID_RSA_ENCRYPTION: &str = "1.2.840.113549.1.1.1";
 const OID_EC_PUBLIC_KEY: &str = "1.2.840.10045.2.1";
@@ -70,6 +77,9 @@ pub struct XmlParsedKeyInfo {
     /// SPKI DER explicitly decoded from `<ds:KeyValue>` (`RSAKeyValue` / `ECKeyValue` /
     /// `DEREncodedKeyValue`), if present.
     pub key_value_spki_der: Option<Vec<u8>>,
+    /// 20-byte SHA-1 certificate thumbprint decoded from WS-Security
+    /// `<wsse:KeyIdentifier ValueType="...#ThumbprintSHA1">`, if present.
+    pub certificate_thumbprint_sha1: Option<Vec<u8>>,
 }
 
 impl XmlParsedKeyInfo {
@@ -81,6 +91,7 @@ impl XmlParsedKeyInfo {
             || self.subject_key_identifier.is_some()
             || self.issuer_serial.is_some()
             || self.subject_name.is_some()
+            || self.certificate_thumbprint_sha1.is_some()
     }
 
     /// Converts this parsed representation into an [`XmlKeyInfo`] for [`crate::XmlTrustPolicy`].
@@ -93,6 +104,7 @@ impl XmlParsedKeyInfo {
             x509_issuer_serial: self.issuer_serial.clone(),
             x509_subject_name: self.subject_name.clone(),
             key_value_spki_der: self.key_value_spki_der.clone(),
+            x509_thumbprint_sha1: self.certificate_thumbprint_sha1.clone(),
         }
     }
 }
@@ -147,7 +159,32 @@ impl XmlKeyInfoMatcher {
     }
 
     /// Parses an already-parsed `<ds:KeyInfo>` DOM element under `limits` and shared Base64 budget.
+    ///
+    /// To resolve WS-Security `<wsse:SecurityTokenReference>` fragment references (`URI="#..."`)
+    /// pointing to a `<wsse:BinarySecurityToken>` in the enclosing document, call
+    /// [`Self::parse_key_info_element_in_document`].
     pub fn parse_key_info_element(
+        ki_elem: XmlElementView<'_>,
+        limits: &XmlSecurityLimits,
+        minimum_rsa_key_size_bits: usize,
+        b64_budget: &mut usize,
+    ) -> Result<XmlParsedKeyInfo, XmlSecurityError> {
+        Self::parse_key_info_element_in_document(
+            None,
+            ki_elem,
+            limits,
+            minimum_rsa_key_size_bits,
+            b64_budget,
+        )
+    }
+
+    /// Parses an already-parsed `<ds:KeyInfo>` DOM element inside optional enclosing `doc`
+    /// under `limits` and shared Base64 budget, resolving WS-Security
+    /// `<wsse:SecurityTokenReference>` (`#X509v3` BST, `#X509SubjectKeyIdentifier`,
+    /// `#ThumbprintSHA1`, and nested `<ds:X509Data>`) while permanently forbidding
+    /// `<ds:RetrievalMethod>` and external URIs.
+    pub fn parse_key_info_element_in_document(
+        doc: Option<&XmlDocument>,
         ki_elem: XmlElementView<'_>,
         limits: &XmlSecurityLimits,
         minimum_rsa_key_size_bits: usize,
@@ -172,17 +209,7 @@ impl XmlKeyInfoMatcher {
         }
 
         let min_rsa = minimum_rsa_key_size_bits.max(2048);
-        let mut certs_der: Vec<Vec<u8>> = Vec::new();
-        let mut primary_cert_parsed: Option<Certificate> = None;
-        let mut primary_cert_spki: Option<Vec<u8>> = None;
-        let mut primary_cert_ski: Option<Vec<u8>> = None;
-        let mut primary_cert_thumbprint: Option<String> = None;
-
-        let mut x509_ski: Option<Vec<u8>> = None;
-        let mut issuer_serial: Option<XmlX509IssuerSerial> = None;
-        let mut subject_name: Option<String> = None;
-        let mut key_name: Option<String> = None;
-        let mut key_value_spki: Option<Vec<u8>> = None;
+        let mut acc = KeyInfoParseAcc::default();
 
         for child in ki_elem.child_elements() {
             if child.namespace_uri() == DSIG_NS_URI {
@@ -190,128 +217,12 @@ impl XmlKeyInfoMatcher {
                     "KeyName" => {
                         let text = child.inner_text();
                         let s = text.as_str().trim();
-                        if !s.is_empty() && key_name.is_none() {
-                            key_name = Some(s.to_owned());
+                        if !s.is_empty() && acc.key_name.is_none() {
+                            acc.key_name = Some(s.to_owned());
                         }
                     }
                     "X509Data" => {
-                        for item in child.child_elements() {
-                            if item.namespace_uri() != DSIG_NS_URI {
-                                continue;
-                            }
-                            match item.local_name() {
-                                "X509Certificate" => {
-                                    if certs_der.len() >= limits.max_certificates_in_key_info {
-                                        return Err(XmlSecurityError::new(
-                                            XmlSecurityFailureKind::LimitExceeded,
-                                            "CXML_SEC_LIMIT_KEYINFO_CERTS",
-                                        ));
-                                    }
-                                    let decoded =
-                                        decode_b64(item.inner_text().as_str(), b64_budget)?;
-                                    let cert = Certificate::from_der(decoded.as_slice()).map_err(
-                                        |_| {
-                                            XmlSecurityError::new(
-                                                XmlSecurityFailureKind::InvalidInput,
-                                                "CXML_KEYINFO_INVALID_CERTIFICATE",
-                                            )
-                                        },
-                                    )?;
-                                    if primary_cert_parsed.is_none() {
-                                        let spki = cert
-                                            .tbs_certificate
-                                            .subject_public_key_info
-                                            .to_der()
-                                            .map_err(|_| {
-                                                XmlSecurityError::new(
-                                                    XmlSecurityFailureKind::InvalidInput,
-                                                    "CXML_KEYINFO_INVALID_CERTIFICATE",
-                                                )
-                                            })?;
-                                        primary_cert_ski = extract_ski(&cert)?;
-                                        primary_cert_spki = Some(spki);
-                                        primary_cert_thumbprint =
-                                            Some(sha256_hex_upper(decoded.as_slice()));
-                                        primary_cert_parsed = Some(cert);
-                                    }
-                                    certs_der.push(decoded.as_slice().to_vec());
-                                }
-                                "X509SKI" => {
-                                    if x509_ski.is_some() {
-                                        return Err(XmlSecurityError::new(
-                                            XmlSecurityFailureKind::ProfileMismatch,
-                                            "CXML_KEYINFO_MULTIPLE_SKI",
-                                        ));
-                                    }
-                                    let decoded =
-                                        decode_b64(item.inner_text().as_str(), b64_budget)?;
-                                    if decoded.is_empty() {
-                                        return Err(XmlSecurityError::new(
-                                            XmlSecurityFailureKind::InvalidInput,
-                                            "CXML_KEYINFO_INVALID_SKI",
-                                        ));
-                                    }
-                                    x509_ski = Some(decoded.as_slice().to_vec());
-                                }
-                                "X509IssuerSerial" => {
-                                    if issuer_serial.is_some() {
-                                        return Err(XmlSecurityError::new(
-                                            XmlSecurityFailureKind::ProfileMismatch,
-                                            "CXML_KEYINFO_MULTIPLE_ISSUER_SERIAL",
-                                        ));
-                                    }
-                                    let issuer_el = item
-                                        .first_child_element("X509IssuerName", DSIG_NS_URI)
-                                        .ok_or_else(|| {
-                                            XmlSecurityError::new(
-                                                XmlSecurityFailureKind::InvalidInput,
-                                                "CXML_KEYINFO_INVALID_ISSUER_SERIAL",
-                                            )
-                                        })?;
-                                    let serial_el = item
-                                        .first_child_element("X509SerialNumber", DSIG_NS_URI)
-                                        .ok_or_else(|| {
-                                            XmlSecurityError::new(
-                                                XmlSecurityFailureKind::InvalidInput,
-                                                "CXML_KEYINFO_INVALID_ISSUER_SERIAL",
-                                            )
-                                        })?;
-                                    let issuer_str =
-                                        issuer_el.inner_text().as_str().trim().to_owned();
-                                    let serial_str =
-                                        serial_el.inner_text().as_str().trim().to_owned();
-                                    if issuer_str.is_empty()
-                                        || serial_str.is_empty()
-                                        || parse_serial_string_to_be(&serial_str).is_err()
-                                    {
-                                        return Err(XmlSecurityError::new(
-                                            XmlSecurityFailureKind::InvalidInput,
-                                            "CXML_KEYINFO_INVALID_ISSUER_SERIAL",
-                                        ));
-                                    }
-                                    issuer_serial = Some(XmlX509IssuerSerial {
-                                        issuer_name: issuer_str,
-                                        serial_number: serial_str,
-                                    });
-                                }
-                                "X509SubjectName" => {
-                                    let s = item.inner_text().as_str().trim().to_owned();
-                                    if !s.is_empty() {
-                                        if let Some(ref existing) = subject_name {
-                                            if !dn_strings_equal(existing, &s) {
-                                                return Err(XmlSecurityError::new(
-                                                    XmlSecurityFailureKind::AuthenticationFailed,
-                                                    "CXML_KEYINFO_CONFLICTING_KEYS",
-                                                ));
-                                            }
-                                        } else {
-                                            subject_name = Some(s);
-                                        }
-                                    }
-                                }
-                                _ => {}
-                            }
-                        }
+                        acc.parse_x509_data(child, limits, b64_budget)?;
                     }
                     "KeyValue" => {
                         for kv_child in child.child_elements() {
@@ -319,19 +230,19 @@ impl XmlKeyInfoMatcher {
                                 && kv_child.local_name() == "RSAKeyValue"
                             {
                                 let spki = parse_rsa_key_value(kv_child, min_rsa, b64_budget)?;
-                                assign_or_verify_consistent_spki(&mut key_value_spki, spki)?;
+                                assign_or_verify_consistent_spki(&mut acc.key_value_spki, spki)?;
                             } else if kv_child.namespace_uri() == DSIG11_NS_URI
                                 && kv_child.local_name() == "ECKeyValue"
                             {
                                 let spki = parse_ec_key_value(kv_child, b64_budget)?;
-                                assign_or_verify_consistent_spki(&mut key_value_spki, spki)?;
+                                assign_or_verify_consistent_spki(&mut acc.key_value_spki, spki)?;
                             } else if kv_child.namespace_uri() == DSIG11_NS_URI
                                 && kv_child.local_name() == "DEREncodedKeyValue"
                             {
                                 let decoded =
                                     decode_b64(kv_child.inner_text().as_str(), b64_budget)?;
                                 let spki = validate_der_encoded_spki(decoded.as_slice(), min_rsa)?;
-                                assign_or_verify_consistent_spki(&mut key_value_spki, spki)?;
+                                assign_or_verify_consistent_spki(&mut acc.key_value_spki, spki)?;
                             }
                         }
                     }
@@ -342,63 +253,134 @@ impl XmlKeyInfoMatcher {
             {
                 let decoded = decode_b64(child.inner_text().as_str(), b64_budget)?;
                 let spki = validate_der_encoded_spki(decoded.as_slice(), min_rsa)?;
-                assign_or_verify_consistent_spki(&mut key_value_spki, spki)?;
+                assign_or_verify_consistent_spki(&mut acc.key_value_spki, spki)?;
+            } else if child.namespace_uri() == WSSE_NS_URI
+                && child.local_name() == "SecurityTokenReference"
+            {
+                for str_child in child.child_elements() {
+                    if str_child.namespace_uri() == WSSE_NS_URI
+                        && str_child.local_name() == "Reference"
+                    {
+                        let uri = str_child.attribute("URI", "").unwrap_or("").trim();
+                        let Some(target_id) = uri.strip_prefix('#') else {
+                            return Err(XmlSecurityError::new(
+                                XmlSecurityFailureKind::ProfileMismatch,
+                                "CXML_KEYINFO_STR_EXTERNAL_URI",
+                            ));
+                        };
+                        if target_id.is_empty() {
+                            return Err(XmlSecurityError::new(
+                                XmlSecurityFailureKind::InvalidInput,
+                                "CXML_KEYINFO_STR_UNRESOLVED",
+                            ));
+                        }
+                        let Some(enclosing_doc) = doc else {
+                            return Err(XmlSecurityError::new(
+                                XmlSecurityFailureKind::TargetNotFound,
+                                "CXML_KEYINFO_STR_UNRESOLVED",
+                            ));
+                        };
+                        let id_map = enclosing_doc
+                            .validate_unique_ids(
+                                XmlIdAttributeRule::ALL_SECURITY_ID_RULES,
+                                limits.max_ids_in_document,
+                            )
+                            .map_err(|err| match err.kind {
+                                XmlProcessingFailureKind::DuplicateAttribute => {
+                                    XmlSecurityError::new(
+                                        XmlSecurityFailureKind::AmbiguousTarget,
+                                        "CXML_SEC_DUPLICATE_ID",
+                                    )
+                                }
+                                XmlProcessingFailureKind::MaxSizeExceeded => XmlSecurityError::new(
+                                    XmlSecurityFailureKind::LimitExceeded,
+                                    "CXML_SEC_LIMIT_IDS",
+                                ),
+                                _ => XmlSecurityError::from(err),
+                            })?;
+                        let target_node = id_map.get(target_id).copied().ok_or_else(|| {
+                            XmlSecurityError::new(
+                                XmlSecurityFailureKind::TargetNotFound,
+                                "CXML_KEYINFO_STR_UNRESOLVED",
+                            )
+                        })?;
+                        let target_el = enclosing_doc.element(target_node).ok_or_else(|| {
+                            XmlSecurityError::new(
+                                XmlSecurityFailureKind::TargetNotFound,
+                                "CXML_KEYINFO_STR_UNRESOLVED",
+                            )
+                        })?;
+                        if target_el.namespace_uri() != WSSE_NS_URI
+                            || target_el.local_name() != "BinarySecurityToken"
+                        {
+                            return Err(XmlSecurityError::new(
+                                XmlSecurityFailureKind::ProfileMismatch,
+                                "CXML_KEYINFO_STR_UNSUPPORTED_TARGET",
+                            ));
+                        }
+                        if let Some(enc) = target_el.attribute("EncodingType", "")
+                            && enc != BASE64_ENCODING_TYPE
+                        {
+                            return Err(XmlSecurityError::new(
+                                XmlSecurityFailureKind::ProfileMismatch,
+                                "CXML_KEYINFO_STR_INVALID_ENCODING",
+                            ));
+                        }
+                        let decoded = decode_b64(target_el.inner_text().as_str(), b64_budget)?;
+                        acc.push_cert_der(decoded.as_slice(), limits)?;
+                    } else if str_child.namespace_uri() == WSSE_NS_URI
+                        && str_child.local_name() == "KeyIdentifier"
+                    {
+                        let vt = str_child.attribute("ValueType", "").unwrap_or("").trim();
+                        if let Some(enc) = str_child.attribute("EncodingType", "")
+                            && enc != BASE64_ENCODING_TYPE
+                        {
+                            return Err(XmlSecurityError::new(
+                                XmlSecurityFailureKind::ProfileMismatch,
+                                "CXML_KEYINFO_STR_INVALID_ENCODING",
+                            ));
+                        }
+                        if vt == X509_SKI_VALUE_TYPE {
+                            if acc.x509_ski.is_some() {
+                                return Err(XmlSecurityError::new(
+                                    XmlSecurityFailureKind::ProfileMismatch,
+                                    "CXML_KEYINFO_MULTIPLE_SKI",
+                                ));
+                            }
+                            let decoded = decode_b64(str_child.inner_text().as_str(), b64_budget)?;
+                            if decoded.is_empty() {
+                                return Err(XmlSecurityError::new(
+                                    XmlSecurityFailureKind::InvalidInput,
+                                    "CXML_KEYINFO_INVALID_SKI",
+                                ));
+                            }
+                            acc.x509_ski = Some(decoded.as_slice().to_vec());
+                        } else if vt == THUMBPRINT_SHA1_VALUE_TYPE {
+                            if acc.x509_thumbprint_sha1.is_some() {
+                                return Err(XmlSecurityError::new(
+                                    XmlSecurityFailureKind::ProfileMismatch,
+                                    "CXML_KEYINFO_MULTIPLE_THUMBPRINT",
+                                ));
+                            }
+                            let decoded = decode_b64(str_child.inner_text().as_str(), b64_budget)?;
+                            if decoded.len() != 20 {
+                                return Err(XmlSecurityError::new(
+                                    XmlSecurityFailureKind::InvalidInput,
+                                    "CXML_KEYINFO_INVALID_THUMBPRINT",
+                                ));
+                            }
+                            acc.x509_thumbprint_sha1 = Some(decoded.as_slice().to_vec());
+                        }
+                    } else if str_child.namespace_uri() == DSIG_NS_URI
+                        && str_child.local_name() == "X509Data"
+                    {
+                        acc.parse_x509_data(str_child, limits, b64_budget)?;
+                    }
+                }
             }
         }
 
-        // Cross-check consistency between primary X509Certificate and companion KeyInfo fields.
-        if let (Some(cert_spki), Some(kv_spki)) =
-            (primary_cert_spki.as_deref(), key_value_spki.as_deref())
-            && !ct_eq(cert_spki, kv_spki)
-        {
-            return Err(XmlSecurityError::new(
-                XmlSecurityFailureKind::AuthenticationFailed,
-                "CXML_KEYINFO_CONFLICTING_KEYS",
-            ));
-        }
-
-        if let (Some(cert_ski), Some(hint_ski)) = (primary_cert_ski.as_deref(), x509_ski.as_deref())
-            && !ct_eq(cert_ski, hint_ski)
-        {
-            return Err(XmlSecurityError::new(
-                XmlSecurityFailureKind::AuthenticationFailed,
-                "CXML_KEYINFO_CONFLICTING_KEYS",
-            ));
-        }
-
-        if let (Some(cert), Some(is_hint)) = (primary_cert_parsed.as_ref(), issuer_serial.as_ref())
-            && !cert_matches_issuer_serial(cert, is_hint)?
-        {
-            return Err(XmlSecurityError::new(
-                XmlSecurityFailureKind::AuthenticationFailed,
-                "CXML_KEYINFO_CONFLICTING_KEYS",
-            ));
-        }
-
-        if let (Some(cert), Some(sub_hint)) =
-            (primary_cert_parsed.as_ref(), subject_name.as_deref())
-        {
-            let cert_sub = cert.tbs_certificate.subject.to_string();
-            if !dn_strings_equal(&cert_sub, sub_hint) {
-                return Err(XmlSecurityError::new(
-                    XmlSecurityFailureKind::AuthenticationFailed,
-                    "CXML_KEYINFO_CONFLICTING_KEYS",
-                ));
-            }
-        }
-
-        let effective_spki = primary_cert_spki.or_else(|| key_value_spki.clone());
-
-        Ok(XmlParsedKeyInfo {
-            raw_certificates_der: certs_der,
-            certificate_thumbprint_sha256: primary_cert_thumbprint,
-            subject_public_key_info_der: effective_spki,
-            subject_key_identifier: x509_ski,
-            issuer_serial,
-            subject_name,
-            key_name,
-            key_value_spki_der: key_value_spki,
-        })
+        acc.finish()
     }
 
     /// Compares `parsed` against a DER-encoded X.509 certificate in constant time under `mode`.
@@ -467,6 +449,14 @@ impl XmlKeyInfoMatcher {
             matched_any = true;
         }
 
+        if let Some(ref thumb_sha1) = parsed.certificate_thumbprint_sha1 {
+            let actual_sha1 = aws_digest(&SHA1_FOR_LEGACY_USE_ONLY, cert_der);
+            if !ct_eq(thumb_sha1.as_slice(), actual_sha1.as_ref()) {
+                return Ok(false);
+            }
+            matched_any = true;
+        }
+
         Ok(matched_any)
     }
 
@@ -510,6 +500,7 @@ impl XmlKeyInfoMatcher {
             subject_name: key_info.x509_subject_name.clone(),
             key_name: key_info.key_name.clone(),
             key_value_spki_der: key_info.key_value_spki_der.clone(),
+            certificate_thumbprint_sha1: key_info.x509_thumbprint_sha1.clone(),
         };
         Self::matches_certificate_der(&parsed, cert_der, mode)
     }
@@ -534,6 +525,232 @@ impl XmlKeyInfoMatcher {
             .key_name
             .as_deref()
             .is_some_and(|actual| ct_eq(actual.as_bytes(), expected_key_name.as_bytes()))
+    }
+}
+
+#[derive(Default)]
+struct KeyInfoParseAcc {
+    certs_der: Vec<Vec<u8>>,
+    primary_cert_parsed: Option<Certificate>,
+    primary_cert_spki: Option<Vec<u8>>,
+    primary_cert_ski: Option<Vec<u8>>,
+    primary_cert_thumbprint: Option<String>,
+    primary_cert_sha1: Option<Vec<u8>>,
+    x509_ski: Option<Vec<u8>>,
+    issuer_serial: Option<XmlX509IssuerSerial>,
+    subject_name: Option<String>,
+    key_name: Option<String>,
+    key_value_spki: Option<Vec<u8>>,
+    x509_thumbprint_sha1: Option<Vec<u8>>,
+}
+
+impl KeyInfoParseAcc {
+    fn push_cert_der(
+        &mut self,
+        raw_der: &[u8],
+        limits: &XmlSecurityLimits,
+    ) -> Result<(), XmlSecurityError> {
+        if self.certs_der.len() >= limits.max_certificates_in_key_info {
+            return Err(XmlSecurityError::new(
+                XmlSecurityFailureKind::LimitExceeded,
+                "CXML_SEC_LIMIT_KEYINFO_CERTS",
+            ));
+        }
+        let cert = Certificate::from_der(raw_der).map_err(|_| {
+            XmlSecurityError::new(
+                XmlSecurityFailureKind::InvalidInput,
+                "CXML_KEYINFO_INVALID_CERTIFICATE",
+            )
+        })?;
+        if self.primary_cert_parsed.is_none() {
+            let spki = cert
+                .tbs_certificate
+                .subject_public_key_info
+                .to_der()
+                .map_err(|_| {
+                    XmlSecurityError::new(
+                        XmlSecurityFailureKind::InvalidInput,
+                        "CXML_KEYINFO_INVALID_CERTIFICATE",
+                    )
+                })?;
+            self.primary_cert_ski = extract_ski(&cert)?;
+            self.primary_cert_spki = Some(spki);
+            self.primary_cert_thumbprint = Some(sha256_hex_upper(raw_der));
+            self.primary_cert_sha1 = Some(
+                aws_digest(&SHA1_FOR_LEGACY_USE_ONLY, raw_der)
+                    .as_ref()
+                    .to_vec(),
+            );
+            self.primary_cert_parsed = Some(cert);
+        }
+        self.certs_der.push(raw_der.to_vec());
+        Ok(())
+    }
+
+    fn parse_x509_data(
+        &mut self,
+        x509_data: XmlElementView<'_>,
+        limits: &XmlSecurityLimits,
+        b64_budget: &mut usize,
+    ) -> Result<(), XmlSecurityError> {
+        for item in x509_data.child_elements() {
+            if item.namespace_uri() != DSIG_NS_URI {
+                continue;
+            }
+            match item.local_name() {
+                "X509Certificate" => {
+                    let decoded = decode_b64(item.inner_text().as_str(), b64_budget)?;
+                    self.push_cert_der(decoded.as_slice(), limits)?;
+                }
+                "X509SKI" => {
+                    if self.x509_ski.is_some() {
+                        return Err(XmlSecurityError::new(
+                            XmlSecurityFailureKind::ProfileMismatch,
+                            "CXML_KEYINFO_MULTIPLE_SKI",
+                        ));
+                    }
+                    let decoded = decode_b64(item.inner_text().as_str(), b64_budget)?;
+                    if decoded.is_empty() {
+                        return Err(XmlSecurityError::new(
+                            XmlSecurityFailureKind::InvalidInput,
+                            "CXML_KEYINFO_INVALID_SKI",
+                        ));
+                    }
+                    self.x509_ski = Some(decoded.as_slice().to_vec());
+                }
+                "X509IssuerSerial" => {
+                    if self.issuer_serial.is_some() {
+                        return Err(XmlSecurityError::new(
+                            XmlSecurityFailureKind::ProfileMismatch,
+                            "CXML_KEYINFO_MULTIPLE_ISSUER_SERIAL",
+                        ));
+                    }
+                    let issuer_el = item
+                        .first_child_element("X509IssuerName", DSIG_NS_URI)
+                        .ok_or_else(|| {
+                            XmlSecurityError::new(
+                                XmlSecurityFailureKind::InvalidInput,
+                                "CXML_KEYINFO_INVALID_ISSUER_SERIAL",
+                            )
+                        })?;
+                    let serial_el = item
+                        .first_child_element("X509SerialNumber", DSIG_NS_URI)
+                        .ok_or_else(|| {
+                            XmlSecurityError::new(
+                                XmlSecurityFailureKind::InvalidInput,
+                                "CXML_KEYINFO_INVALID_ISSUER_SERIAL",
+                            )
+                        })?;
+                    let issuer_str = issuer_el.inner_text().as_str().trim().to_owned();
+                    let serial_str = serial_el.inner_text().as_str().trim().to_owned();
+                    if issuer_str.is_empty()
+                        || serial_str.is_empty()
+                        || parse_serial_string_to_be(&serial_str).is_err()
+                    {
+                        return Err(XmlSecurityError::new(
+                            XmlSecurityFailureKind::InvalidInput,
+                            "CXML_KEYINFO_INVALID_ISSUER_SERIAL",
+                        ));
+                    }
+                    self.issuer_serial = Some(XmlX509IssuerSerial {
+                        issuer_name: issuer_str,
+                        serial_number: serial_str,
+                    });
+                }
+                "X509SubjectName" => {
+                    let s = item.inner_text().as_str().trim().to_owned();
+                    if !s.is_empty() {
+                        if let Some(existing) = self.subject_name.as_deref() {
+                            if !dn_strings_equal(existing, &s) {
+                                return Err(XmlSecurityError::new(
+                                    XmlSecurityFailureKind::AuthenticationFailed,
+                                    "CXML_KEYINFO_CONFLICTING_KEYS",
+                                ));
+                            }
+                        } else {
+                            self.subject_name = Some(s);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(self) -> Result<XmlParsedKeyInfo, XmlSecurityError> {
+        // Cross-check consistency between primary X509Certificate and companion KeyInfo fields.
+        if let (Some(cert_spki), Some(kv_spki)) = (
+            self.primary_cert_spki.as_deref(),
+            self.key_value_spki.as_deref(),
+        ) && !ct_eq(cert_spki, kv_spki)
+        {
+            return Err(XmlSecurityError::new(
+                XmlSecurityFailureKind::AuthenticationFailed,
+                "CXML_KEYINFO_CONFLICTING_KEYS",
+            ));
+        }
+
+        if let (Some(cert_ski), Some(hint_ski)) =
+            (self.primary_cert_ski.as_deref(), self.x509_ski.as_deref())
+            && !ct_eq(cert_ski, hint_ski)
+        {
+            return Err(XmlSecurityError::new(
+                XmlSecurityFailureKind::AuthenticationFailed,
+                "CXML_KEYINFO_CONFLICTING_KEYS",
+            ));
+        }
+
+        if let (Some(cert_sha1), Some(hint_sha1)) = (
+            self.primary_cert_sha1.as_deref(),
+            self.x509_thumbprint_sha1.as_deref(),
+        ) && !ct_eq(cert_sha1, hint_sha1)
+        {
+            return Err(XmlSecurityError::new(
+                XmlSecurityFailureKind::AuthenticationFailed,
+                "CXML_KEYINFO_CONFLICTING_KEYS",
+            ));
+        }
+
+        if let (Some(cert), Some(is_hint)) = (
+            self.primary_cert_parsed.as_ref(),
+            self.issuer_serial.as_ref(),
+        ) && !cert_matches_issuer_serial(cert, is_hint)?
+        {
+            return Err(XmlSecurityError::new(
+                XmlSecurityFailureKind::AuthenticationFailed,
+                "CXML_KEYINFO_CONFLICTING_KEYS",
+            ));
+        }
+
+        if let (Some(cert), Some(sub_hint)) = (
+            self.primary_cert_parsed.as_ref(),
+            self.subject_name.as_deref(),
+        ) {
+            let cert_sub = cert.tbs_certificate.subject.to_string();
+            if !dn_strings_equal(&cert_sub, sub_hint) {
+                return Err(XmlSecurityError::new(
+                    XmlSecurityFailureKind::AuthenticationFailed,
+                    "CXML_KEYINFO_CONFLICTING_KEYS",
+                ));
+            }
+        }
+
+        let effective_spki = self
+            .primary_cert_spki
+            .or_else(|| self.key_value_spki.clone());
+
+        Ok(XmlParsedKeyInfo {
+            raw_certificates_der: self.certs_der,
+            certificate_thumbprint_sha256: self.primary_cert_thumbprint,
+            subject_public_key_info_der: effective_spki,
+            subject_key_identifier: self.x509_ski,
+            issuer_serial: self.issuer_serial,
+            subject_name: self.subject_name,
+            key_name: self.key_name,
+            key_value_spki_der: self.key_value_spki,
+            certificate_thumbprint_sha1: self.x509_thumbprint_sha1,
+        })
     }
 }
 
@@ -874,7 +1091,7 @@ fn assign_or_verify_consistent_spki(
 }
 
 fn decode_b64(encoded: &str, budget: &mut usize) -> Result<ScrubbedBuf, XmlSecurityError> {
-    let decoded = decode_xsd_base64(encoded, *budget).map_err(|err| match err.kind {
+    decode_strict_base64_budgeted(encoded, budget, true).map_err(|err| match err.kind {
         XmlProcessingFailureKind::MaxSizeExceeded => XmlSecurityError::new(
             XmlSecurityFailureKind::LimitExceeded,
             "CXML_SEC_LIMIT_BASE64",
@@ -883,9 +1100,7 @@ fn decode_b64(encoded: &str, budget: &mut usize) -> Result<ScrubbedBuf, XmlSecur
             XmlSecurityFailureKind::InvalidInput,
             "CXML_SEC_INVALID_BASE64",
         ),
-    })?;
-    *budget = budget.saturating_sub(decoded.len());
-    Ok(decoded)
+    })
 }
 
 fn cert_matches_issuer_serial(

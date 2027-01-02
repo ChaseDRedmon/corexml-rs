@@ -431,7 +431,7 @@ impl MavenPomEditor {
         } else {
             self.edits.push(PomEdit::InsertChild {
                 elem_idx: self.doc.root_index(),
-                xml: format!("<version>{}</version>", escape_text(version)),
+                xml: format!("<version>{}</version>", escape_text(version)?),
             });
         }
         Ok(self)
@@ -443,7 +443,13 @@ impl MavenPomEditor {
         property_name: &str,
         value: &str,
     ) -> Result<&mut Self, BuildXmlError> {
-        let snippet = format!("<{property_name}>{}</{property_name}>", escape_text(value));
+        if !corexml_core::is_valid_xml_name(property_name, corexml_core::Xml10Edition::Fifth) {
+            return Err(BuildXmlError::new(
+                "POM_INVALID_PROPERTY_NAME",
+                "Invalid XML element name for Maven property.",
+            ));
+        }
+        let snippet = format!("<{property_name}>{}</{property_name}>", escape_text(value)?);
         if let Some(props) = self.doc.find_child(self.doc.root_index(), "properties") {
             if let Some(existing) = self.doc.find_child(props.index, property_name) {
                 self.edits.push(PomEdit::ReplaceText {
@@ -488,7 +494,7 @@ impl MavenPomEditor {
         } else {
             self.edits.push(PomEdit::InsertChild {
                 elem_idx: dep.element_index,
-                xml: format!("<version>{}</version>", escape_text(version)),
+                xml: format!("<version>{}</version>", escape_text(version)?),
             });
         }
         Ok(self)
@@ -506,7 +512,7 @@ impl MavenPomEditor {
                 .resolve_and_ensure_contained(module_path, pom_relative_directory)
                 .map_err(BuildXmlError::from_containment)?;
         }
-        let snippet = format!("<module>{}</module>", escape_text(module_path));
+        let snippet = format!("<module>{}</module>", escape_text(module_path)?);
         if let Some(mods) = self.doc.find_child(self.doc.root_index(), "modules") {
             self.edits.push(PomEdit::InsertChild {
                 elem_idx: mods.index,

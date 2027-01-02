@@ -54,6 +54,9 @@ pub struct XmlSerializerOptions {
     pub root_name: Option<String>,
     /// Optional explicit root namespace URI override.
     pub root_namespace: Option<String>,
+    /// Optional `(namespace_uri, preferred_prefix)` bindings applied automatically during
+    /// serialization when no explicit prefix is provided on elements or attributes.
+    pub namespace_prefixes: Vec<(String, String)>,
 }
 
 impl Default for XmlSerializerOptions {
@@ -78,11 +81,24 @@ impl Default for XmlSerializerOptions {
             zero_buffers_on_drop: true,
             root_name: None,
             root_namespace: None,
+            namespace_prefixes: Vec::new(),
         }
     }
 }
 
 impl XmlSerializerOptions {
+    /// Registers a preferred XML namespace prefix mapping for `namespace_uri` during
+    /// serialization.
+    #[must_use]
+    pub fn with_namespace_prefix(
+        mut self,
+        namespace_uri: impl Into<String>,
+        prefix: impl Into<String>,
+    ) -> Self {
+        self.namespace_prefixes
+            .push((namespace_uri.into(), prefix.into()));
+        self
+    }
     /// Derives strict fail-closed [`Utf8XmlReaderOptions`] (`allow_dtd` is always `false`).
     #[must_use]
     pub fn reader_options(&self) -> Utf8XmlReaderOptions {

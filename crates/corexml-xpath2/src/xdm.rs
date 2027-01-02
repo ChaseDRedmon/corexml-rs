@@ -1061,39 +1061,40 @@ fn append_tz_suffix(s: &mut String, offset_minutes: Option<i16>) {
         if off == 0 {
             s.push('Z');
         } else {
+            use std::fmt::Write as _;
             let sign = if off < 0 { '-' } else { '+' };
             let abs = off.unsigned_abs();
-            s.push(sign);
-            s.push_str(&format!("{:02}:{:02}", abs / 60, abs % 60));
+            let _ = write!(s, "{sign}{:02}:{:02}", abs / 60, abs % 60);
         }
     }
 }
 
 pub(crate) fn format_duration(dur: &XsdDuration) -> String {
+    use std::fmt::Write as _;
     let mut s = String::new();
     if dur.negative {
         s.push('-');
     }
     s.push('P');
     if dur.years > 0 {
-        s.push_str(&format!("{}Y", dur.years));
+        let _ = write!(s, "{}Y", dur.years);
     }
     if dur.months > 0 {
-        s.push_str(&format!("{}M", dur.months));
+        let _ = write!(s, "{}M", dur.months);
     }
     if dur.days > 0 {
-        s.push_str(&format!("{}D", dur.days));
+        let _ = write!(s, "{}D", dur.days);
     }
     if dur.hours > 0 || dur.minutes > 0 || dur.seconds > 0 || dur.nanoseconds > 0 {
         s.push('T');
         if dur.hours > 0 {
-            s.push_str(&format!("{}H", dur.hours));
+            let _ = write!(s, "{}H", dur.hours);
         }
         if dur.minutes > 0 {
-            s.push_str(&format!("{}M", dur.minutes));
+            let _ = write!(s, "{}M", dur.minutes);
         }
         if dur.seconds > 0 || dur.nanoseconds > 0 {
-            s.push_str(&format!("{}", dur.seconds));
+            let _ = write!(s, "{}", dur.seconds);
             if dur.nanoseconds > 0 {
                 let frac = format!("{:09}", dur.nanoseconds);
                 s.push('.');
@@ -1111,6 +1112,7 @@ pub(crate) fn format_ym_duration(total_months: i64) -> String {
     if total_months == 0 {
         return "P0M".to_owned();
     }
+    use std::fmt::Write as _;
     let neg = total_months < 0;
     let abs = total_months.unsigned_abs();
     let years = abs / 12;
@@ -1121,10 +1123,10 @@ pub(crate) fn format_ym_duration(total_months: i64) -> String {
     }
     s.push('P');
     if years > 0 {
-        s.push_str(&format!("{years}Y"));
+        let _ = write!(s, "{years}Y");
     }
     if months > 0 {
-        s.push_str(&format!("{months}M"));
+        let _ = write!(s, "{months}M");
     }
     s
 }
@@ -1295,18 +1297,11 @@ pub(crate) fn parse_time_parts(s: &str) -> Option<ParsedTime> {
 }
 
 pub(crate) fn days_in_month(year: i32, month: u8) -> u8 {
-    match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 => {
-            if (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0) {
-                29
-            } else {
-                28
-            }
-        }
-        _ => 0,
-    }
+    u8::try_from(corexml_core::days_in_month(
+        i64::from(year),
+        u32::from(month),
+    ))
+    .unwrap_or(0)
 }
 
 /// Converts a civil date `(year, month, day)` into days since Unix epoch (`1970-01-01`).

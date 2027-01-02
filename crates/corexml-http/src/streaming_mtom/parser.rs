@@ -5,6 +5,8 @@ use std::ops::Deref;
 use std::pin::Pin;
 
 use aws_lc_rs::digest;
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use bytes::{Buf, Bytes, BytesMut};
 use corexml_core::ScrubbedBuf;
 use http_body::Body;
@@ -81,7 +83,8 @@ where
     let mut total_bytes: u64 = 0;
 
     while let Some(frame_res) = poll_next_frame(&mut body).await {
-        let frame = frame_res.map_err(|e| MtomError::Body(e.to_string()))?;
+        let frame = frame_res
+            .map_err(|_| MtomError::Body("failed to read inbound HTTP body stream".to_owned()))?;
         let Ok(mut chunk) = frame.into_data() else {
             continue;
         };
@@ -334,6 +337,89 @@ impl Drop for ScrubbedChunk {
     }
 }
 
+/// Incremental zero-`unsafe` RFC 2045 Base64 decoder using `ScrubbedBuf` for streaming
+/// `Content-Transfer-Encoding: base64` MIME parts.
+struct StreamingBase64Decoder {
+    pending: ScrubbedBuf,
+    seen_padding: bool,
+}
+
+impl StreamingBase64Decoder {
+    fn new() -> Self {
+        Self {
+            pending: ScrubbedBuf::with_capacity(4),
+            seen_padding: false,
+        }
+    }
+
+    fn decode_chunk(&mut self, input: &[u8]) -> Result<ScrubbedBuf, MtomError> {
+        if self.seen_padding {
+            if input
+                .iter()
+                .any(|&b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+            {
+                return Err(MtomError::MalformedMime(
+                    "unexpected base64 data after padding".to_owned(),
+                ));
+            }
+            return Ok(ScrubbedBuf::new());
+        }
+
+        let mut clean = ScrubbedBuf::with_capacity(self.pending.len().saturating_add(input.len()));
+        clean.extend_from_slice(self.pending.as_slice());
+        self.pending.scrub_clear();
+
+        for &b in input {
+            if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
+                continue;
+            }
+            clean.push(b);
+        }
+
+        let rem = clean.len() % 4;
+        let decodable_len = clean.len().saturating_sub(rem);
+        if rem > 0
+            && let Some(tail) = clean.as_slice().get(decodable_len..)
+        {
+            self.pending.extend_from_slice(tail);
+        }
+
+        if decodable_len == 0 {
+            return Ok(ScrubbedBuf::new());
+        }
+
+        let slice = clean.as_slice().get(..decodable_len).unwrap_or(&[]);
+        let mut decoded_vec = Vec::with_capacity((decodable_len / 4).saturating_mul(3));
+        if BASE64_STD.decode_vec(slice, &mut decoded_vec).is_err() {
+            decoded_vec.zeroize();
+            return Err(MtomError::MalformedMime(
+                "invalid base64 data in MIME part body".to_owned(),
+            ));
+        }
+        if slice.last() == Some(&b'=') {
+            self.seen_padding = true;
+            if !self.pending.is_empty() {
+                self.pending.scrub_clear();
+                decoded_vec.zeroize();
+                return Err(MtomError::MalformedMime(
+                    "unexpected base64 data after padding".to_owned(),
+                ));
+            }
+        }
+        Ok(ScrubbedBuf::from_vec(decoded_vec))
+    }
+
+    fn finish(&mut self) -> Result<(), MtomError> {
+        if !self.pending.is_empty() {
+            self.pending.scrub_clear();
+            return Err(MtomError::MalformedMime(
+                "truncated base64 quantum at end of MIME part".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 struct MultipartParser<'s, S: AttachmentStore + ?Sized> {
     content_type: String,
     first_dash: Vec<u8>,
@@ -350,6 +436,7 @@ struct MultipartParser<'s, S: AttachmentStore + ?Sized> {
     root_xml: Option<ScrubbedBuf>,
     attachments: Vec<AttachmentHandle>,
     active_attachment: Option<ActiveAttachment>,
+    active_base64: Option<StreamingBase64Decoder>,
     created_keys: Vec<String>,
 }
 
@@ -393,6 +480,7 @@ impl<'s, S: AttachmentStore + ?Sized> MultipartParser<'s, S> {
             root_xml: None,
             attachments: Vec::new(),
             active_attachment: None,
+            active_base64: None,
             created_keys: Vec::new(),
         }
     }
@@ -439,7 +527,9 @@ impl<'s, S: AttachmentStore + ?Sized> MultipartParser<'s, S> {
         B::Error: std::fmt::Display,
     {
         while let Some(frame_res) = poll_next_frame(&mut body).await {
-            let frame = frame_res.map_err(|e| MtomError::Body(e.to_string()))?;
+            let frame = frame_res.map_err(|_| {
+                MtomError::Body("failed to read inbound HTTP body stream".to_owned())
+            })?;
             let Ok(mut chunk) = frame.into_data() else {
                 continue;
             };
@@ -701,9 +791,12 @@ impl<'s, S: AttachmentStore + ?Sized> MultipartParser<'s, S> {
     }
 
     async fn activate_part(&mut self, headers: PartHeaders) -> Result<(), MtomError> {
+        let mut is_base64 = false;
         if let Some(cte_raw) = headers.get("content-transfer-encoding") {
             let cte = cte_raw.trim_matches([' ', '\t']);
-            if !cte.eq_ignore_ascii_case("binary")
+            if cte.eq_ignore_ascii_case("base64") {
+                is_base64 = true;
+            } else if !cte.eq_ignore_ascii_case("binary")
                 && !cte.eq_ignore_ascii_case("8bit")
                 && !cte.eq_ignore_ascii_case("7bit")
             {
@@ -712,6 +805,7 @@ impl<'s, S: AttachmentStore + ?Sized> MultipartParser<'s, S> {
                 ));
             }
         }
+        self.active_base64 = is_base64.then(StreamingBase64Decoder::new);
 
         let normalized_cid = match headers.get("content-id") {
             Some(raw) => Some(normalize_content_id(raw)?),
@@ -846,13 +940,24 @@ impl<'s, S: AttachmentStore + ?Sized> MultipartParser<'s, S> {
         if data.is_empty() {
             return Ok(());
         }
+        let decoded_holder: Option<ScrubbedBuf> = if let Some(b64) = self.active_base64.as_mut() {
+            let decoded = b64.decode_chunk(data)?;
+            if decoded.is_empty() {
+                return Ok(());
+            }
+            Some(decoded)
+        } else {
+            None
+        };
+        let payload = decoded_holder.as_ref().map_or(data, ScrubbedBuf::as_slice);
+
         if is_root {
             let Some(root) = self.root_xml.as_mut() else {
                 return Err(MtomError::MissingRootPart);
             };
             let new_len =
                 root.len()
-                    .checked_add(data.len())
+                    .checked_add(payload.len())
                     .ok_or_else(|| MtomError::QuotaExceeded {
                         kind: QuotaKind::RootXmlBytes,
                         limit: u64::try_from(self.quotas.max_root_xml_bytes).unwrap_or(u64::MAX),
@@ -865,7 +970,7 @@ impl<'s, S: AttachmentStore + ?Sized> MultipartParser<'s, S> {
                     actual: u64::try_from(new_len).unwrap_or(u64::MAX),
                 });
             }
-            root.extend_from_slice(data);
+            root.extend_from_slice(payload);
             return Ok(());
         }
 
@@ -875,11 +980,14 @@ impl<'s, S: AttachmentStore + ?Sized> MultipartParser<'s, S> {
             ));
         };
         active
-            .write_bytes(data, self.quotas.max_attachment_bytes)
+            .write_bytes(payload, self.quotas.max_attachment_bytes)
             .await
     }
 
     async fn finalize_current_part(&mut self, is_root: bool) -> Result<(), MtomError> {
+        if let Some(mut b64) = self.active_base64.take() {
+            b64.finish()?;
+        }
         if is_root {
             return Ok(());
         }
@@ -976,4 +1084,44 @@ fn check_delimiter_suffix(
     }
 
     DelimMatch::FalseMatch
+}
+
+#[cfg(test)]
+mod streaming_base64_tests {
+    use super::*;
+
+    #[test]
+    fn streaming_base64_accepts_split_padding_and_trailing_whitespace() {
+        let mut dec = StreamingBase64Decoder::new();
+        let a = dec.decode_chunk(b"AA=");
+        assert!(a.is_ok_and(|b| b.is_empty()));
+        let b = dec.decode_chunk(b"=");
+        assert!(b.is_ok_and(|v| v.as_slice() == [0u8].as_slice()));
+        let ws = dec.decode_chunk(b" \t\r\n");
+        assert!(ws.is_ok_and(|v| v.is_empty()));
+        assert!(dec.finish().is_ok());
+    }
+
+    #[test]
+    fn streaming_base64_rejects_post_padding_data_across_and_within_chunks() {
+        let mut dec1 = StreamingBase64Decoder::new();
+        assert!(dec1.decode_chunk(b"AA==").is_ok());
+        assert!(matches!(
+            dec1.decode_chunk(b"AAAA"),
+            Err(MtomError::MalformedMime(_))
+        ));
+
+        let mut dec2 = StreamingBase64Decoder::new();
+        assert!(dec2.decode_chunk(b"AA==").is_ok());
+        assert!(matches!(
+            dec2.decode_chunk(b"A"),
+            Err(MtomError::MalformedMime(_))
+        ));
+
+        let mut dec3 = StreamingBase64Decoder::new();
+        assert!(matches!(
+            dec3.decode_chunk(b"AA==A"),
+            Err(MtomError::MalformedMime(_))
+        ));
+    }
 }

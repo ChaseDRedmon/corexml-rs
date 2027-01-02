@@ -10,6 +10,7 @@ use crate::constants::{SOAP11_NS, SOAP12_NS};
 use crate::envelope::SoapVersion;
 
 /// Structured failure classification for SOAP, WS-Security, WS-Addressing, and WS-Trust.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SoapSecurityFailureKind {
     /// Malformed XML or invalid envelope/header syntax.

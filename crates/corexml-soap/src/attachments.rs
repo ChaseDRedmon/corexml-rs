@@ -9,7 +9,10 @@ use std::time::Instant;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
-use corexml_core::{ScrubbedBuf, Utf8XmlReaderOptions};
+use corexml_core::{
+    ScrubbedBuf, ScrubbedString, Utf8TokenReader, Utf8XmlReaderOptions, XmlProcessingFailureKind,
+    XmlToken, unescape_attr_into,
+};
 use corexml_crypto::{
     XmlDecryptionKeyResolver, XmlDecryptionOptions, XmlDigestAlgorithm, XmlDigestSigner,
     XmlEncryptionOptions, XmlEncryptionProfile, XmlEncryptionRecipient, XmlSignatureProfile,
@@ -478,9 +481,10 @@ impl SoapAttachmentProcessor {
 
         // In MtomXopBinaryOptimized, ensure every <xop:Include href="cid:..."/> binds to a part.
         if profile.model == SoapAttachmentSecurityModel::MtomXopBinaryOptimized {
-            let wrapped = format!(r#"<Body>{body_inner_xml}</Body>"#);
-            let body_doc = parse_dom_bounded(wrapped.as_bytes(), &profile.limits.envelope_limits)?;
-            for xop_cid in extract_xop_include_cids(body_doc.root())? {
+            for xop_cid in extract_xop_include_cids_from_fragment(
+                body_inner_xml,
+                &profile.limits.envelope_limits,
+            )? {
                 if !attachments
                     .iter()
                     .any(|a| normalize_cid(&a.content_id).ok().as_deref() == Some(xop_cid.as_str()))
@@ -697,8 +701,8 @@ impl SoapAttachmentProcessor {
                         failure_kind: None,
                         failure_code: None,
                         endpoint_path: None,
-                        algorithm_uri: Some(val.envelope.signature_algorithm.uri()),
-                        security_tier: Some(val.envelope.signature_algorithm.security_tier()),
+                        algorithm_uri: val.envelope.signature_algorithm.map(|a| a.uri()),
+                        security_tier: val.envelope.signature_algorithm.map(|a| a.security_tier()),
                         signer_thumbprint_sha256: val.envelope.signer_thumbprint_sha256.clone(),
                         replay_key_hash_sha256: replay_hash,
                         trace_id: None,
@@ -797,7 +801,11 @@ impl SoapAttachmentProcessor {
                             "CXML_ATT_INVALID_CIPHER_REF",
                         )
                     })?;
-                if !cipher_ref.to_ascii_lowercase().starts_with("cid:") {
+                if !cipher_ref
+                    .as_bytes()
+                    .get(..4)
+                    .is_some_and(|p| p.eq_ignore_ascii_case(b"cid:"))
+                {
                     return Err(SoapSecurityError::new(
                         SoapSecurityFailureKind::SecurityViolation,
                         "CXML_ATT_EXTERNAL_CIPHER_REF",
@@ -973,6 +981,12 @@ impl SoapAttachmentProcessor {
             require_wsa_action_signed: true,
             require_wsa_to_signed: false,
             require_wsa_message_id_signed: false,
+            target_security_role: None,
+            require_message_signature: true,
+            require_timestamp: true,
+            xua_trust_policy: None,
+            xua_proof: None,
+            xua_options: None,
             now_unix: opts.now_unix,
         };
         let cid_exp = CidVerifyExpectation {
@@ -1208,6 +1222,79 @@ fn restore_swa_complete_plaintext(
     Ok((ct, restored_headers, payload))
 }
 
+fn extract_xop_include_cids_from_fragment(
+    body_inner_xml: &str,
+    limits: &SoapEnvelopeLimits,
+) -> Result<Vec<String>, SoapSecurityError> {
+    let map_xml_err = |e: corexml_core::XmlProcessingError| match e.kind {
+        XmlProcessingFailureKind::DtdProhibited => {
+            SoapSecurityError::new(SoapSecurityFailureKind::DtdProhibited, "CXML_SOAP_DTD")
+        }
+        XmlProcessingFailureKind::MaxDepthExceeded | XmlProcessingFailureKind::MaxSizeExceeded => {
+            SoapSecurityError::new(SoapSecurityFailureKind::LimitExceeded, "CXML_SOAP_LIMIT")
+        }
+        _ => SoapSecurityError::new(SoapSecurityFailureKind::InvalidMessage, "CXML_SOAP_XML"),
+    };
+    let opts = Utf8XmlReaderOptions {
+        max_depth: limits.max_depth,
+        max_document_bytes: limits.max_envelope_bytes,
+        max_attributes_per_element: limits.max_attributes,
+        allow_dtd: false,
+        ..Utf8XmlReaderOptions::default()
+    };
+    let mut reader = Utf8TokenReader::for_fragment(body_inner_xml, opts).map_err(map_xml_err)?;
+    let mut out = Vec::new();
+    let mut href_scratch = ScrubbedString::new();
+    while let Some(tok) = reader.read_token().map_err(map_xml_err)? {
+        if let XmlToken::StartElement {
+            prefix, local_name, ..
+        } = tok
+        {
+            let mut href_raw: Option<(&str, bool)> = None;
+            while let Some(st) = reader.next_start_tag_token().map_err(map_xml_err)? {
+                if let XmlToken::Attribute {
+                    prefix: None,
+                    local_name: "href",
+                    raw_value,
+                    is_escaped,
+                    ..
+                } = st
+                {
+                    href_raw = Some((raw_value, is_escaped));
+                }
+            }
+            if local_name == "Include" && reader.lookup_namespace(prefix) == Some(XOP_NS) {
+                let (raw_val, is_escaped) = href_raw.ok_or_else(|| {
+                    SoapSecurityError::new(
+                        SoapSecurityFailureKind::InvalidMessage,
+                        "CXML_ATT_INVALID_XOP_HREF",
+                    )
+                })?;
+                let href = if is_escaped {
+                    href_scratch.scrub_clear();
+                    unescape_attr_into(raw_val, opts.version, &mut href_scratch)
+                        .map_err(map_xml_err)?;
+                    href_scratch.as_str()
+                } else {
+                    raw_val
+                };
+                if !href
+                    .as_bytes()
+                    .get(..4)
+                    .is_some_and(|p| p.eq_ignore_ascii_case(b"cid:"))
+                {
+                    return Err(SoapSecurityError::new(
+                        SoapSecurityFailureKind::SecurityViolation,
+                        "CXML_ATT_INVALID_XOP_HREF",
+                    ));
+                }
+                out.push(normalize_cid(href)?);
+            }
+        }
+    }
+    Ok(out)
+}
+
 fn extract_xop_include_cids(
     root: corexml_dom::XmlElementView<'_>,
 ) -> Result<Vec<String>, SoapSecurityError> {
@@ -1220,7 +1307,11 @@ fn extract_xop_include_cids(
                     "CXML_ATT_INVALID_XOP_HREF",
                 )
             })?;
-            if !href.to_ascii_lowercase().starts_with("cid:") {
+            if !href
+                .as_bytes()
+                .get(..4)
+                .is_some_and(|p| p.eq_ignore_ascii_case(b"cid:"))
+            {
                 return Err(SoapSecurityError::new(
                     SoapSecurityFailureKind::SecurityViolation,
                     "CXML_ATT_INVALID_XOP_HREF",
@@ -1240,9 +1331,11 @@ fn detect_cid_digest_algorithm(
     for el in doc.root().descendants(true) {
         if el.namespace_uri() == crate::constants::XMLDSIG_NS
             && el.local_name() == "Reference"
-            && el
-                .attribute("URI", "")
-                .is_some_and(|u| u.to_ascii_lowercase().starts_with("cid:"))
+            && el.attribute("URI", "").is_some_and(|u| {
+                u.as_bytes()
+                    .get(..4)
+                    .is_some_and(|p| p.eq_ignore_ascii_case(b"cid:"))
+            })
             && let Some(dm) = el
                 .first_child_element("DigestMethod", crate::constants::XMLDSIG_NS)
                 .and_then(|m| m.attribute("Algorithm", ""))

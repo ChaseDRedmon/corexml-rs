@@ -145,6 +145,12 @@ impl NuspecDocument {
                 "NuSpec document is missing <metadata>.",
             ));
         };
+        if !corexml_core::is_valid_xml_name(element_name, corexml_core::Xml10Edition::Fifth) {
+            return Err(BuildXmlError::new(
+                "NUSPEC_INVALID_ELEMENT_NAME",
+                "Invalid XML element name for NuSpec metadata.",
+            ));
+        }
         if let Some(existing) = self.doc.find_child(meta.index, element_name) {
             self.edits.push(NuspecEdit::ReplaceText {
                 elem_idx: existing.index,
@@ -153,7 +159,7 @@ impl NuspecDocument {
         } else {
             self.edits.push(NuspecEdit::InsertChild {
                 elem_idx: meta.index,
-                xml: format!("<{element_name}>{}</{element_name}>", escape_text(value)),
+                xml: format!("<{element_name}>{}</{element_name}>", escape_text(value)?),
             });
         }
         Ok(self)
@@ -178,13 +184,14 @@ impl NuspecDocument {
                 ));
             }
         }
-        let ex_attr = exclude
-            .map(|e| format!(" exclude=\"{}\"", escape_attr(e)))
-            .unwrap_or_default();
+        let ex_attr = match exclude {
+            Some(e) => format!(" exclude=\"{}\"", escape_attr(e)?),
+            None => String::new(),
+        };
         let snippet = format!(
             "<file src=\"{}\" target=\"{}\"{ex_attr} />",
-            escape_attr(src),
-            escape_attr(target)
+            escape_attr(src)?,
+            escape_attr(target)?
         );
         if let Some(files_el) = self.doc.find_child(self.doc.root_index(), "files") {
             self.edits.push(NuspecEdit::InsertChild {

@@ -32,5 +32,7 @@ pub use mtom::{
     MultipartRelatedPackage, parse_mtom_package, parse_multipart_related_package,
     read_mtom_from_body, write_mtom_package, write_multipart_related_package,
 };
+#[cfg(all(feature = "reqwest", feature = "streaming-mtom"))]
+pub use reqwest_ext::FramedSoapResponse;
 #[cfg(feature = "reqwest")]
-pub use reqwest_ext::{ReqwestXmlClientExt, ensure_aws_lc_rustls_provider};
+pub use reqwest_ext::{HttpXmlResponse, ReqwestXmlClientExt, ensure_aws_lc_rustls_provider};

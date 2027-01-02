@@ -163,11 +163,11 @@ impl TtmlDocument {
         reader
             .take(u64::try_from(limit).unwrap_or(u64::MAX))
             .read_to_end(&mut buf)
-            .map_err(|err| {
+            .map_err(|_err| {
                 TtmlError::new(
                     TtmlFailureKind::InvalidXml,
                     "TTML_READ_ERROR",
-                    format!("Failed reading TTML stream: {err}"),
+                    "Failed reading TTML stream.".to_owned(),
                 )
             })?;
         if buf.len() > options.max_document_bytes {

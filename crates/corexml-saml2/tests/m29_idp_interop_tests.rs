@@ -75,6 +75,7 @@ fn entra_id_okta_and_keycloak_synthetic_saml2_profiles_round_trip() {
                     recipient: Some("https://sp.contosohealth.org/saml/acs".to_owned()),
                     in_response_to: Some("_entra_req_01".to_owned()),
                     address: None,
+                    ..Saml2SubjectConfirmationData::default()
                 }),
             }],
         }),
@@ -84,7 +85,9 @@ fn entra_id_okta_and_keycloak_synthetic_saml2_profiles_round_trip() {
             audience_restrictions: vec![Saml2AudienceRestriction {
                 audiences: vec!["api://sp.contosohealth.org".to_owned()],
             }],
+            ..Saml2Conditions::default()
         }),
+        advice_xml: None,
         authn_statements: vec![Saml2AuthnStatement {
             authn_instant_unix: NOW,
             authn_context: Saml2AuthnContext {
@@ -92,10 +95,13 @@ fn entra_id_okta_and_keycloak_synthetic_saml2_profiles_round_trip() {
                     AUTHN_CONTEXT_PASSWORD_PROTECTED_TRANSPORT.to_owned(),
                 ),
                 authn_context_decl_ref: None,
+                authenticating_authorities: Vec::new(),
             },
             session_index: Some("_entra_sess_01".to_owned()),
             session_not_on_or_after_unix: Some(NOW + 3600),
+            subject_locality: None,
         }],
+        authz_decision_statements: Vec::new(),
         attribute_statements: vec![Saml2AttributeStatement {
             attributes: vec![
                 Saml2Attribute {
@@ -103,6 +109,7 @@ fn entra_id_okta_and_keycloak_synthetic_saml2_profiles_round_trip() {
                     name_format: None,
                     friendly_name: None,
                     values: vec!["11111111-2222-3333-4444-555555555555".to_owned()],
+                    structured_values: Vec::new(),
                 },
                 Saml2Attribute {
                     name: "http://schemas.microsoft.com/identity/claims/objectidentifier"
@@ -110,6 +117,7 @@ fn entra_id_okta_and_keycloak_synthetic_saml2_profiles_round_trip() {
                     name_format: None,
                     friendly_name: None,
                     values: vec!["aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee".to_owned()],
+                    structured_values: Vec::new(),
                 },
                 Saml2Attribute {
                     name: "http://schemas.microsoft.com/ws/2008/06/identity/claims/groups"
@@ -117,6 +125,7 @@ fn entra_id_okta_and_keycloak_synthetic_saml2_profiles_round_trip() {
                     name_format: None,
                     friendly_name: None,
                     values: vec!["clinicians".to_owned(), "qhin-operators".to_owned()],
+                    structured_values: Vec::new(),
                 },
             ],
         }],
@@ -199,6 +208,7 @@ fn entra_id_okta_and_keycloak_synthetic_saml2_profiles_round_trip() {
                         recipient: Some("https://app.example.org/sso/saml".to_owned()),
                         in_response_to: Some("_okta_req_01".to_owned()),
                         address: None,
+                        ..Saml2SubjectConfirmationData::default()
                     }),
                 }],
             }),
@@ -208,7 +218,9 @@ fn entra_id_okta_and_keycloak_synthetic_saml2_profiles_round_trip() {
                 audience_restrictions: vec![Saml2AudienceRestriction {
                     audiences: vec!["https://app.example.org/sp".to_owned()],
                 }],
+                ..Saml2Conditions::default()
             }),
+            advice_xml: None,
             authn_statements: vec![Saml2AuthnStatement {
                 authn_instant_unix: NOW,
                 authn_context: Saml2AuthnContext {
@@ -216,10 +228,13 @@ fn entra_id_okta_and_keycloak_synthetic_saml2_profiles_round_trip() {
                         AUTHN_CONTEXT_PASSWORD_PROTECTED_TRANSPORT.to_owned(),
                     ),
                     authn_context_decl_ref: None,
+                    authenticating_authorities: Vec::new(),
                 },
                 session_index: Some("_okta_sess_01".to_owned()),
                 session_not_on_or_after_unix: None,
+                subject_locality: None,
             }],
+            authz_decision_statements: Vec::new(),
             attribute_statements: vec![Saml2AttributeStatement {
                 attributes: vec![
                     Saml2Attribute {
@@ -229,6 +244,7 @@ fn entra_id_okta_and_keycloak_synthetic_saml2_profiles_round_trip() {
                         ),
                         friendly_name: None,
                         values: vec!["nurse.jones@example.org".to_owned()],
+                        structured_values: Vec::new(),
                     },
                     Saml2Attribute {
                         name: "Department".to_owned(),
@@ -237,6 +253,7 @@ fn entra_id_okta_and_keycloak_synthetic_saml2_profiles_round_trip() {
                         ),
                         friendly_name: None,
                         values: vec!["Cardiology".to_owned()],
+                        structured_values: Vec::new(),
                     },
                 ],
             }],
@@ -290,6 +307,7 @@ fn entra_id_okta_and_keycloak_synthetic_saml2_profiles_round_trip() {
                     recipient: Some("https://qhin.example.org/acs".to_owned()),
                     in_response_to: Some("_kc_req_01".to_owned()),
                     address: None,
+                    ..Saml2SubjectConfirmationData::default()
                 }),
             }],
         }),
@@ -299,7 +317,9 @@ fn entra_id_okta_and_keycloak_synthetic_saml2_profiles_round_trip() {
             audience_restrictions: vec![Saml2AudienceRestriction {
                 audiences: vec!["https://qhin.example.org/sp".to_owned()],
             }],
+            ..Saml2Conditions::default()
         }),
+        advice_xml: None,
         authn_statements: vec![Saml2AuthnStatement {
             authn_instant_unix: NOW,
             authn_context: Saml2AuthnContext {
@@ -307,16 +327,20 @@ fn entra_id_okta_and_keycloak_synthetic_saml2_profiles_round_trip() {
                     AUTHN_CONTEXT_PASSWORD_PROTECTED_TRANSPORT.to_owned(),
                 ),
                 authn_context_decl_ref: None,
+                authenticating_authorities: Vec::new(),
             },
             session_index: Some("kc-sess-uuid-42".to_owned()),
             session_not_on_or_after_unix: None,
+            subject_locality: None,
         }],
+        authz_decision_statements: Vec::new(),
         attribute_statements: vec![Saml2AttributeStatement {
             attributes: vec![Saml2Attribute {
                 name: "Role".to_owned(),
                 name_format: Some("urn:oasis:names:tc:SAML:2.0:attrname-format:basic".to_owned()),
                 friendly_name: None,
                 values: vec!["physician".to_owned(), "tefca-treatment".to_owned()],
+                structured_values: Vec::new(),
             }],
         }],
     };

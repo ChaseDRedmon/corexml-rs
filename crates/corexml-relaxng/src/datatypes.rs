@@ -139,10 +139,10 @@ impl CompiledDatatype {
                                 ));
                             }
                             let re = compile_xsd_regex(value, max_regex_pattern_length, 1_024)
-                                .map_err(|err| {
+                                .map_err(|_err| {
                                     RelaxNgError::new(
                                         RelaxNgErrorCode::SchemaCompileError,
-                                        format!("Invalid XSD regex pattern: {err}"),
+                                        "Invalid XSD regex pattern.".to_owned(),
                                     )
                                 })?;
                             // Per OASIS RELAX NG XSD Datatype Compatibility §2, multiple

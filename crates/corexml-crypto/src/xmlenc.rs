@@ -1595,24 +1595,24 @@ fn decode_b64_bounded(
     limits: &XmlSecurityLimits,
     aggregate_b64: &mut usize,
 ) -> Result<Vec<u8>, XmlSecurityError> {
-    let compact: String = raw
-        .chars()
-        .filter(|c| !matches!(c, ' ' | '\t' | '\r' | '\n'))
-        .collect();
-    let decoded = BASE64_STD.decode(compact.as_bytes()).map_err(|_| {
-        XmlSecurityError::new(
-            XmlSecurityFailureKind::InvalidInput,
-            "CXML_SEC_INVALID_BASE64",
-        )
-    })?;
-    *aggregate_b64 = aggregate_b64.saturating_add(decoded.len());
-    if *aggregate_b64 > limits.max_decoded_base64_bytes {
-        return Err(XmlSecurityError::new(
-            XmlSecurityFailureKind::LimitExceeded,
-            "CXML_SEC_LIMIT_BASE64",
-        ));
-    }
-    Ok(decoded)
+    let mut remaining = limits
+        .max_decoded_base64_bytes
+        .saturating_sub(*aggregate_b64);
+    let decoded =
+        corexml_core::decode_strict_base64_budgeted(raw, &mut remaining, true).map_err(|err| {
+            match err.kind {
+                corexml_core::XmlProcessingFailureKind::MaxSizeExceeded => XmlSecurityError::new(
+                    XmlSecurityFailureKind::LimitExceeded,
+                    "CXML_SEC_LIMIT_BASE64",
+                ),
+                _ => XmlSecurityError::new(
+                    XmlSecurityFailureKind::InvalidInput,
+                    "CXML_SEC_INVALID_BASE64",
+                ),
+            }
+        })?;
+    *aggregate_b64 = limits.max_decoded_base64_bytes.saturating_sub(remaining);
+    Ok(decoded.as_slice().to_vec())
 }
 
 fn parse_bounded_xml(

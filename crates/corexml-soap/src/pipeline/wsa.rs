@@ -1,13 +1,16 @@
 //! WS-Addressing 1.0 headers, URI validation, and IHE asynchronous correlation.
 
 use bytes::Bytes;
-use corexml_core::{Utf8XmlWriter, Utf8XmlWriterOptions};
+use corexml_core::{
+    Utf8XmlReaderOptions, Utf8XmlWriter, Utf8XmlWriterOptions,
+    replay_xml_fragment as core_replay_xml_fragment,
+};
 use url::Url;
 use uuid::Uuid;
 
 use super::fault::{SoapFault, sanitize_xml10};
 use super::qname::{
-    QName, WSA_ANONYMOUS_URI, WSA_DEFAULT_REPLY_RELATIONSHIP, WSA_NONE_URI, WSA_NS,
+    QName, SOAP_1_2_ENV_NS, WSA_ANONYMOUS_URI, WSA_DEFAULT_REPLY_RELATIONSHIP, WSA_NONE_URI, WSA_NS,
 };
 
 /// WS-Addressing 1.0 Endpoint Reference (`wsa:EndpointReferenceType`).
@@ -15,15 +18,35 @@ use super::qname::{
 pub struct EndpointReference {
     /// Target URI value of `<wsa:Address>`.
     pub address: String,
+    /// Optional inner XML of `<wsa:ReferenceParameters>` (excluding the wrapper element).
+    pub reference_parameters: Option<String>,
+    /// Optional inner XML of `<wsa:Metadata>` (excluding the wrapper element).
+    pub metadata: Option<String>,
 }
 
 impl EndpointReference {
-    /// Creates an [`EndpointReference`] with the given URI address.
+    /// Creates an [`EndpointReference`] with the given URI address and empty optional sections.
     #[must_use]
     pub fn new(address: impl Into<String>) -> Self {
         Self {
             address: address.into(),
+            reference_parameters: None,
+            metadata: None,
         }
+    }
+
+    /// Attaches inner XML for `<wsa:ReferenceParameters>`.
+    #[must_use]
+    pub fn with_reference_parameters(mut self, xml: impl Into<String>) -> Self {
+        self.reference_parameters = Some(xml.into());
+        self
+    }
+
+    /// Attaches inner XML for `<wsa:Metadata>`.
+    #[must_use]
+    pub fn with_metadata(mut self, xml: impl Into<String>) -> Self {
+        self.metadata = Some(xml.into());
+        self
     }
 
     /// Returns the WS-Addressing 1.0 anonymous endpoint reference.
@@ -89,12 +112,16 @@ pub enum ExchangeMode {
 /// Validated WS-Addressing 1.0 headers extracted from a SOAP 1.2 `<s:Header>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WsAddressingHeaders {
-    /// Required `<wsa:Action>` URI.
+    /// Required `<wsa:Action>` URI (may be empty on SOAP 1.2 Fault responses when permitted).
     pub action: String,
-    /// Required `<wsa:MessageID>` URI (e.g., `urn:uuid:...`).
+    /// Required `<wsa:MessageID>` URI (e.g., `urn:uuid:...`; may be empty on Fault responses).
     pub message_id: String,
     /// Optional `<wsa:To>` destination URI.
     pub to: Option<String>,
+    /// Whether `<wsa:To>` carries `s:mustUnderstand="1"` (defaults to `true` on builders/replies).
+    pub to_must_understand: bool,
+    /// Optional `<wsa:From>` endpoint reference.
+    pub from: Option<EndpointReference>,
     /// Optional `<wsa:ReplyTo>` endpoint reference.
     pub reply_to: Option<EndpointReference>,
     /// Zero or more `<wsa:RelatesTo>` correlation headers.
@@ -104,6 +131,64 @@ pub struct WsAddressingHeaders {
 }
 
 impl WsAddressingHeaders {
+    /// Creates new WS-Addressing 1.0 headers with the given `action` and `message_id`,
+    /// defaulting `to_must_understand` to `true`.
+    #[must_use]
+    pub fn new(action: impl Into<String>, message_id: impl Into<String>) -> Self {
+        Self {
+            action: action.into(),
+            message_id: message_id.into(),
+            to: None,
+            to_must_understand: true,
+            from: None,
+            reply_to: None,
+            relates_to: Vec::new(),
+            fault_to: None,
+        }
+    }
+
+    /// Sets `<wsa:To>`.
+    #[must_use]
+    pub fn with_to(mut self, to: impl Into<String>) -> Self {
+        self.to = Some(to.into());
+        self
+    }
+
+    /// Sets whether `<wsa:To>` emits `s:mustUnderstand="1"`.
+    #[must_use]
+    pub const fn with_to_must_understand(mut self, must_understand: bool) -> Self {
+        self.to_must_understand = must_understand;
+        self
+    }
+
+    /// Sets `<wsa:From>`.
+    #[must_use]
+    pub fn with_from(mut self, from: EndpointReference) -> Self {
+        self.from = Some(from);
+        self
+    }
+
+    /// Sets `<wsa:ReplyTo>`.
+    #[must_use]
+    pub fn with_reply_to(mut self, reply_to: EndpointReference) -> Self {
+        self.reply_to = Some(reply_to);
+        self
+    }
+
+    /// Sets `<wsa:FaultTo>`.
+    #[must_use]
+    pub fn with_fault_to(mut self, fault_to: EndpointReference) -> Self {
+        self.fault_to = Some(fault_to);
+        self
+    }
+
+    /// Appends a `<wsa:RelatesTo>` correlation entry.
+    #[must_use]
+    pub fn with_relates_to(mut self, relates_to: RelatesTo) -> Self {
+        self.relates_to.push(relates_to);
+        self
+    }
+
     /// Determines whether the sender expects a synchronous HTTP response or an
     /// asynchronous callback to an explicit `wsa:ReplyTo` endpoint.
     #[must_use]
@@ -121,7 +206,7 @@ impl WsAddressingHeaders {
     ///
     /// Sets `action` to `response_action`, `message_id` to `new_message_id`,
     /// `to` to the sender's `wsa:ReplyTo` address (or anonymous if absent),
-    /// and `relates_to` to `self.message_id`.
+    /// `to_must_understand` to `true`, and `relates_to` to `self.message_id`.
     #[must_use]
     pub fn in_reply_to(
         &self,
@@ -137,6 +222,8 @@ impl WsAddressingHeaders {
             action: response_action.into(),
             message_id: new_message_id.into(),
             to,
+            to_must_understand: true,
+            from: None,
             reply_to: None,
             relates_to: vec![RelatesTo::reply(self.message_id.clone())],
             fault_to: None,
@@ -146,15 +233,28 @@ impl WsAddressingHeaders {
     /// Writes these WS-Addressing 1.0 header elements into `writer` assuming
     /// `xmlns:s` and `xmlns:wsa` are declared on an enclosing `<s:Envelope>`.
     pub(crate) fn write_header_elements(&self, writer: &mut Utf8XmlWriter) {
-        let _ = writer.write_start_element("wsa:Action");
-        let _ = writer.write_attribute("s:mustUnderstand", "1");
-        let _ = writer.write_text(&sanitize_xml10(&self.action));
-        let _ = writer.write_end_element();
+        if !self.action.is_empty() {
+            let _ = writer.write_start_element("wsa:Action");
+            let _ = writer.write_attribute("s:mustUnderstand", "1");
+            let _ = writer.write_text(&sanitize_xml10(&self.action));
+            let _ = writer.write_end_element();
+        }
 
-        write_simple(writer, "wsa:MessageID", &self.message_id);
+        if !self.message_id.is_empty() {
+            write_simple(writer, "wsa:MessageID", &self.message_id);
+        }
 
         if let Some(to) = &self.to {
-            write_simple(writer, "wsa:To", to);
+            let _ = writer.write_start_element("wsa:To");
+            if self.to_must_understand {
+                let _ = writer.write_attribute("s:mustUnderstand", "1");
+            }
+            let _ = writer.write_text(&sanitize_xml10(to));
+            let _ = writer.write_end_element();
+        }
+
+        if let Some(from) = &self.from {
+            write_epr(writer, "wsa:From", from);
         }
 
         if let Some(reply_to) = &self.reply_to {
@@ -176,7 +276,8 @@ impl WsAddressingHeaders {
     }
 
     /// Serializes these WS-Addressing headers as standalone XML header elements
-    /// (each declaring `xmlns:wsa`, and `wsa:Action` declaring `xmlns:s` for `s:mustUnderstand`).
+    /// (each declaring `xmlns:wsa`, and `wsa:Action` / `wsa:To` declaring `xmlns:s` when
+    /// `s:mustUnderstand="1"` is emitted).
     #[must_use]
     pub fn to_xml(&self) -> Bytes {
         let mut out = Vec::with_capacity(256);
@@ -188,33 +289,45 @@ impl WsAddressingHeaders {
             }
         };
 
-        emit(&mut out, &|w| {
-            let _ = w.write_start_element_ns(Some("wsa"), "Action", Some(WSA_NS));
-            let _ = w.write_namespace_decl(Some("s"), super::qname::SOAP_1_2_ENV_NS);
-            let _ = w.write_attribute("s:mustUnderstand", "1");
-            let _ = w.write_text(&sanitize_xml10(&self.action));
-            let _ = w.write_end_element();
-        });
+        if !self.action.is_empty() {
+            emit(&mut out, &|w| {
+                let _ = w.write_start_element_ns(Some("wsa"), "Action", Some(WSA_NS));
+                let _ = w.write_namespace_decl(Some("s"), SOAP_1_2_ENV_NS);
+                let _ = w.write_attribute("s:mustUnderstand", "1");
+                let _ = w.write_text(&sanitize_xml10(&self.action));
+                let _ = w.write_end_element();
+            });
+        }
 
-        emit(&mut out, &|w| {
-            let _ = w.write_start_element_ns(Some("wsa"), "MessageID", Some(WSA_NS));
-            let _ = w.write_text(&sanitize_xml10(&self.message_id));
-            let _ = w.write_end_element();
-        });
+        if !self.message_id.is_empty() {
+            emit(&mut out, &|w| {
+                let _ = w.write_start_element_ns(Some("wsa"), "MessageID", Some(WSA_NS));
+                let _ = w.write_text(&sanitize_xml10(&self.message_id));
+                let _ = w.write_end_element();
+            });
+        }
 
         if let Some(to) = &self.to {
             emit(&mut out, &|w| {
                 let _ = w.write_start_element_ns(Some("wsa"), "To", Some(WSA_NS));
+                if self.to_must_understand {
+                    let _ = w.write_namespace_decl(Some("s"), SOAP_1_2_ENV_NS);
+                    let _ = w.write_attribute("s:mustUnderstand", "1");
+                }
                 let _ = w.write_text(&sanitize_xml10(to));
                 let _ = w.write_end_element();
             });
         }
 
+        if let Some(from) = &self.from {
+            emit(&mut out, &|w| {
+                write_standalone_epr(w, "From", from);
+            });
+        }
+
         if let Some(reply_to) = &self.reply_to {
             emit(&mut out, &|w| {
-                let _ = w.write_start_element_ns(Some("wsa"), "ReplyTo", Some(WSA_NS));
-                write_simple(w, "wsa:Address", &reply_to.address);
-                let _ = w.write_end_element();
+                write_standalone_epr(w, "ReplyTo", reply_to);
             });
         }
 
@@ -231,9 +344,7 @@ impl WsAddressingHeaders {
 
         if let Some(fault_to) = &self.fault_to {
             emit(&mut out, &|w| {
-                let _ = w.write_start_element_ns(Some("wsa"), "FaultTo", Some(WSA_NS));
-                write_simple(w, "wsa:Address", &fault_to.address);
-                let _ = w.write_end_element();
+                write_standalone_epr(w, "FaultTo", fault_to);
             });
         }
 
@@ -247,10 +358,46 @@ fn write_simple(writer: &mut Utf8XmlWriter, tag: &str, text: &str) {
     let _ = writer.write_end_element();
 }
 
+fn write_epr_children(writer: &mut Utf8XmlWriter, epr: &EndpointReference) {
+    write_simple(writer, "wsa:Address", &epr.address);
+    if let Some(ref_params) = &epr.reference_parameters
+        && !ref_params.trim().is_empty()
+    {
+        let _ = writer.write_start_element("wsa:ReferenceParameters");
+        let _ = replay_xml_fragment(writer, ref_params);
+        let _ = writer.write_end_element();
+    }
+    if let Some(metadata) = &epr.metadata
+        && !metadata.trim().is_empty()
+    {
+        let _ = writer.write_start_element("wsa:Metadata");
+        let _ = replay_xml_fragment(writer, metadata);
+        let _ = writer.write_end_element();
+    }
+}
+
 fn write_epr(writer: &mut Utf8XmlWriter, tag: &str, epr: &EndpointReference) {
     let _ = writer.write_start_element(tag);
-    write_simple(writer, "wsa:Address", &epr.address);
+    write_epr_children(writer, epr);
     let _ = writer.write_end_element();
+}
+
+fn write_standalone_epr(writer: &mut Utf8XmlWriter, local_name: &str, epr: &EndpointReference) {
+    let _ = writer.write_start_element_ns(Some("wsa"), local_name, Some(WSA_NS));
+    write_epr_children(writer, epr);
+    let _ = writer.write_end_element();
+}
+
+/// Safely replays a bounded XML fragment (e.g., `<wsa:ReferenceParameters>` children) through
+/// `corexml_core::replay_xml_fragment` into `writer` without using raw XML splicing or a wrapper.
+fn replay_xml_fragment(writer: &mut Utf8XmlWriter, fragment: &str) -> Result<(), ()> {
+    let opts = Utf8XmlReaderOptions {
+        allow_dtd: false,
+        max_depth: 32,
+        max_document_bytes: 256 * 1024,
+        ..Utf8XmlReaderOptions::default()
+    };
+    core_replay_xml_fragment(fragment, opts, writer).map_err(|_| ())
 }
 
 /// Validates a WS-Addressing URI (`xs:anyURI`) using `url::Url`.
@@ -301,6 +448,8 @@ pub(crate) struct WsaBuilder {
     action: Option<String>,
     message_id: Option<String>,
     to: Option<String>,
+    to_must_understand: bool,
+    from: Option<EndpointReference>,
     reply_to: Option<EndpointReference>,
     relates_to: Vec<RelatesTo>,
     fault_to: Option<EndpointReference>,
@@ -329,7 +478,7 @@ impl WsaBuilder {
         Ok(())
     }
 
-    pub(crate) fn set_to(&mut self, raw: &str) -> Result<(), SoapFault> {
+    pub(crate) fn set_to(&mut self, raw: &str, must_understand: bool) -> Result<(), SoapFault> {
         if self.to.is_some() {
             return Err(SoapFault::invalid_addressing_header(
                 Some(QName::new(WSA_NS, "To")),
@@ -337,10 +486,43 @@ impl WsaBuilder {
             ));
         }
         self.to = Some(validate_wsa_uri(raw, "To")?);
+        self.to_must_understand = must_understand;
         Ok(())
     }
 
-    pub(crate) fn set_reply_to(&mut self, address: Option<&str>) -> Result<(), SoapFault> {
+    pub(crate) fn set_from(
+        &mut self,
+        address: Option<&str>,
+        reference_parameters: Option<String>,
+        metadata: Option<String>,
+    ) -> Result<(), SoapFault> {
+        if self.from.is_some() {
+            return Err(SoapFault::invalid_addressing_header(
+                Some(QName::new(WSA_NS, "From")),
+                "duplicate wsa:From header",
+            ));
+        }
+        let addr = address.ok_or_else(|| {
+            SoapFault::invalid_addressing_header(
+                Some(QName::new(WSA_NS, "From")),
+                "wsa:From must contain wsa:Address",
+            )
+        })?;
+        let validated = validate_wsa_uri(addr, "From")?;
+        self.from = Some(EndpointReference {
+            address: validated,
+            reference_parameters,
+            metadata,
+        });
+        Ok(())
+    }
+
+    pub(crate) fn set_reply_to(
+        &mut self,
+        address: Option<&str>,
+        reference_parameters: Option<String>,
+        metadata: Option<String>,
+    ) -> Result<(), SoapFault> {
         if self.reply_to.is_some() {
             return Err(SoapFault::invalid_addressing_header(
                 Some(QName::new(WSA_NS, "ReplyTo")),
@@ -354,11 +536,20 @@ impl WsaBuilder {
             )
         })?;
         let validated = validate_wsa_uri(addr, "ReplyTo")?;
-        self.reply_to = Some(EndpointReference::new(validated));
+        self.reply_to = Some(EndpointReference {
+            address: validated,
+            reference_parameters,
+            metadata,
+        });
         Ok(())
     }
 
-    pub(crate) fn set_fault_to(&mut self, address: Option<&str>) -> Result<(), SoapFault> {
+    pub(crate) fn set_fault_to(
+        &mut self,
+        address: Option<&str>,
+        reference_parameters: Option<String>,
+        metadata: Option<String>,
+    ) -> Result<(), SoapFault> {
         if self.fault_to.is_some() {
             return Err(SoapFault::invalid_addressing_header(
                 Some(QName::new(WSA_NS, "FaultTo")),
@@ -372,7 +563,11 @@ impl WsaBuilder {
             )
         })?;
         let validated = validate_wsa_uri(addr, "FaultTo")?;
-        self.fault_to = Some(EndpointReference::new(validated));
+        self.fault_to = Some(EndpointReference {
+            address: validated,
+            reference_parameters,
+            metadata,
+        });
         Ok(())
     }
 
@@ -393,23 +588,36 @@ impl WsaBuilder {
         Ok(())
     }
 
-    pub(crate) fn finish(self) -> Result<WsAddressingHeaders, SoapFault> {
-        let action = self.action.ok_or_else(|| {
-            SoapFault::message_addressing_header_required(
-                QName::new(WSA_NS, "Action"),
-                "missing required wsa:Action header",
-            )
-        })?;
-        let message_id = self.message_id.ok_or_else(|| {
-            SoapFault::message_addressing_header_required(
-                QName::new(WSA_NS, "MessageID"),
-                "missing required wsa:MessageID header",
-            )
-        })?;
+    pub(crate) fn finish_for_body(
+        self,
+        allow_missing_action_and_id: bool,
+    ) -> Result<WsAddressingHeaders, SoapFault> {
+        let action = match self.action {
+            Some(a) => a,
+            None if allow_missing_action_and_id => String::new(),
+            None => {
+                return Err(SoapFault::message_addressing_header_required(
+                    QName::new(WSA_NS, "Action"),
+                    "missing required wsa:Action header",
+                ));
+            }
+        };
+        let message_id = match self.message_id {
+            Some(m) => m,
+            None if allow_missing_action_and_id => String::new(),
+            None => {
+                return Err(SoapFault::message_addressing_header_required(
+                    QName::new(WSA_NS, "MessageID"),
+                    "missing required wsa:MessageID header",
+                ));
+            }
+        };
         Ok(WsAddressingHeaders {
             action,
             message_id,
             to: self.to,
+            to_must_understand: self.to_must_understand,
+            from: self.from,
             reply_to: self.reply_to,
             relates_to: self.relates_to,
             fault_to: self.fault_to,

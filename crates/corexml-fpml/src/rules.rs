@@ -121,31 +121,31 @@ impl FpmlRulePack {
         for rule in &self.rules {
             let ctx_expr =
                 XmlXPath2Expression::compile(&rule.context_xpath, Some(&ns), xpath_options)
-                    .map_err(|e| {
+                    .map_err(|_e| {
                         FpmlError::new(
                             FpmlFailureKind::ValidationFailed,
                             "CXML_FPML_RULE_COMPILE",
-                            format!("Failed to compile context XPath for '{}': {e}", rule.id),
+                            format!("Failed to compile context XPath for '{}'.", rule.id),
                         )
                     })?;
             let test_expr =
                 XmlXPath2Expression::compile(&rule.assertion_xpath, Some(&ns), xpath_options)
-                    .map_err(|e| {
+                    .map_err(|_e| {
                         FpmlError::new(
                             FpmlFailureKind::ValidationFailed,
                             "CXML_FPML_RULE_COMPILE",
-                            format!("Failed to compile assertion XPath for '{}': {e}", rule.id),
+                            format!("Failed to compile assertion XPath for '{}'.", rule.id),
                         )
                     })?;
 
             let nodes = ctx_expr
                 .evaluate(&xp_doc, corexml_xpath::XmlXPathNodeRef::Node(0), &ctx)
                 .and_then(|seq| seq.as_nodes())
-                .map_err(|e| {
+                .map_err(|_e| {
                     FpmlError::new(
                         FpmlFailureKind::ValidationFailed,
                         "CXML_FPML_RULE_EVAL",
-                        format!("Failed to evaluate context XPath for '{}': {e}", rule.id),
+                        format!("Failed to evaluate context XPath for '{}'.", rule.id),
                     )
                 })?;
 
@@ -153,11 +153,11 @@ impl FpmlRulePack {
                 let passed = test_expr
                     .evaluate(&xp_doc, node_ref, &ctx)
                     .and_then(|seq| seq.effective_boolean_value())
-                    .map_err(|e| {
+                    .map_err(|_e| {
                         FpmlError::new(
                             FpmlFailureKind::ValidationFailed,
                             "CXML_FPML_RULE_EVAL",
-                            format!("Failed to evaluate assertion XPath for '{}': {e}", rule.id),
+                            format!("Failed to evaluate assertion XPath for '{}'.", rule.id),
                         )
                     })?;
                 if !passed {
@@ -224,7 +224,7 @@ impl FpmlRulePack {
                 FpmlError::new(
                     FpmlFailureKind::InvalidEnvelope,
                     "CXML_FPML_INVALID_XML",
-                    format!("Failed to parse FpML document: {err}"),
+                    "Failed to parse FpML document.".to_owned(),
                 )
             }
         })?;
@@ -252,11 +252,11 @@ impl FpmlRulePack {
         );
         let (status, _, maybe_bytes) = restricted
             .resolve_uri_or_system_bytes(root_schema_uri)
-            .map_err(|e| {
+            .map_err(|_e| {
                 FpmlError::new(
                     FpmlFailureKind::ValidationFailed,
                     "CXML_FPML_CATALOG_ERR",
-                    format!("Offline catalog rejected schema URI: {e}"),
+                    "Offline catalog rejected schema URI.".to_owned(),
                 )
             })?;
         let bytes = match (status, maybe_bytes) {
@@ -276,11 +276,11 @@ impl FpmlRulePack {
             resolver: Some(&resolver),
             ..XmlSchemaCompilationOptions::default()
         };
-        let compiled = set.compile(&opts).map_err(|e| {
+        let compiled = set.compile(&opts).map_err(|_e| {
             FpmlError::new(
                 FpmlFailureKind::ValidationFailed,
                 "CXML_FPML_SCHEMA_COMPILE",
-                format!("Failed to compile FpML XSD schema: {e}"),
+                "Failed to compile FpML XSD schema.".to_owned(),
             )
         })?;
         let result = compiled.validate_bytes(

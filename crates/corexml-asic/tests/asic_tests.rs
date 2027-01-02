@@ -215,3 +215,92 @@ fn rejects_zero_signature_wrapper_and_manifest_bijection_mismatch() {
         AsicFailureKind::ManifestMismatch
     );
 }
+
+#[derive(Debug)]
+struct NeverCalledSigner(std::sync::atomic::AtomicUsize);
+
+impl corexml_crypto::XmlDigestSigner for NeverCalledSigner {
+    fn algorithm(&self) -> XmlSignatureAlgorithm {
+        XmlSignatureAlgorithm::EcdsaP384Sha384
+    }
+
+    fn sign_signed_info(
+        &self,
+        _input: corexml_crypto::XmlSigningInput<'_>,
+    ) -> Result<Vec<u8>, corexml_crypto::XmlSecurityError> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Err(corexml_crypto::XmlSecurityError::new(
+            corexml_crypto::XmlSecurityFailureKind::AuthenticationFailed,
+            "SIGNER_SHOULD_NOT_BE_CALLED",
+        ))
+    }
+}
+
+#[test]
+fn parity_1527_asic_prevalidates_entry_count_nested_archives_and_collisions_before_signing() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let signer = NeverCalledSigner(AtomicUsize::new(0));
+    let xades_opts = XadesSigningOptions::default();
+
+    // 1. ASiC-S rejects nested archive extension BEFORE invoking signer.
+    let nested_obj = AsicDataObject {
+        entry_path: "payload.zip".to_owned(),
+        media_type: "application/zip".to_owned(),
+        content: b"PK\x03\x04".to_vec(),
+    };
+    let err_nested = create_asic_s(
+        &nested_obj,
+        &signer,
+        &[],
+        &xades_opts,
+        XmlZipPackageLimits::default(),
+    )
+    .unwrap_err();
+    assert_eq!(err_nested.kind, AsicFailureKind::ZipFailure);
+    assert_eq!(signer.0.load(Ordering::SeqCst), 0);
+
+    // 2. ASiC-S rejects max_entries < 3 BEFORE invoking signer.
+    let normal_obj = AsicDataObject {
+        entry_path: "doc.xml".to_owned(),
+        media_type: "application/xml".to_owned(),
+        content: b"<Doc/>".to_vec(),
+    };
+    let tight_limits = XmlZipPackageLimits {
+        max_entries: 2,
+        ..XmlZipPackageLimits::default()
+    };
+    let err_entries =
+        create_asic_s(&normal_obj, &signer, &[], &xades_opts, tight_limits.clone()).unwrap_err();
+    assert_eq!(err_entries.code, "CXML_ZIP_LIMIT_ENTRIES");
+    assert_eq!(signer.0.load(Ordering::SeqCst), 0);
+
+    // 3. ASiC-E rejects case-colliding duplicate paths and over-limit entry counts BEFORE signing.
+    let dup_objs = vec![
+        AsicDataObject {
+            entry_path: "Doc.xml".to_owned(),
+            media_type: "application/xml".to_owned(),
+            content: b"<A/>".to_vec(),
+        },
+        AsicDataObject {
+            entry_path: "doc.xml".to_owned(),
+            media_type: "application/xml".to_owned(),
+            content: b"<B/>".to_vec(),
+        },
+    ];
+    let err_dup = create_asic_e(
+        &dup_objs,
+        &signer,
+        &[],
+        &xades_opts,
+        XmlZipPackageLimits::default(),
+    )
+    .unwrap_err();
+    assert_eq!(err_dup.code, "CXML_ZIP_DUP_ENTRY");
+    assert_eq!(signer.0.load(Ordering::SeqCst), 0);
+
+    let err_e_limit =
+        create_asic_e(&dup_objs, &signer, &[], &xades_opts, tight_limits).unwrap_err();
+    assert_eq!(err_e_limit.code, "CXML_ZIP_LIMIT_ENTRIES");
+    assert_eq!(signer.0.load(Ordering::SeqCst), 0);
+}

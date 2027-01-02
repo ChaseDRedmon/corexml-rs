@@ -375,7 +375,8 @@ fn parses_wsa_headers_exchange_mode_and_correlation_round_trip() {
     assert_eq!(
         parsed.wsa.exchange_mode(),
         ExchangeMode::Asynchronous {
-            reply_to: EndpointReference::new("https://qhin-a.example.org/async-callback"),
+            reply_to: EndpointReference::new("https://qhin-a.example.org/async-callback")
+                .with_reference_parameters(r#"<p:Id xmlns:p="urn:p">42</p:Id>"#),
         }
     );
     assert_eq!(
@@ -427,6 +428,8 @@ fn parses_wsa_headers_exchange_mode_and_correlation_round_trip() {
         action: ACTION_ITI55.to_owned(),
         message_id: MSG_ID_1.to_owned(),
         to: None,
+        to_must_understand: true,
+        from: None,
         reply_to: Some(EndpointReference::new(WSA_ANONYMOUS_URI)),
         relates_to: Vec::new(),
         fault_to: None,
@@ -641,14 +644,7 @@ async fn pipeline_happy_path_sync_and_async_and_mtom_response() {
     assert!(collect_body_bytes(async_resp.into_body()).await.is_empty());
 
     // 3. Outbound MTOM round-trip
-    let mtom_wsa = WsAddressingHeaders {
-        action: "urn:example:mtom-download".to_owned(),
-        message_id: MSG_ID_1.to_owned(),
-        to: None,
-        reply_to: None,
-        relates_to: Vec::new(),
-        fault_to: None,
-    };
+    let mtom_wsa = WsAddressingHeaders::new("urn:example:mtom-download", MSG_ID_1);
     let mut mtom_req = Request::new(Bytes::new());
     mtom_req.extensions_mut().insert(FakePeer {
         hcid: "urn:oid:2.16.840.1.113883.3.7204.1".to_owned(),
@@ -753,14 +749,7 @@ async fn pipeline_enforces_layer_ordering_deferred_headers_and_action_dispatch()
     );
 
     // 5. Unregistered wsa:Action returns wsa:ActionNotSupported (400).
-    let unknown_wsa = WsAddressingHeaders {
-        action: "urn:example:does-not-exist".to_owned(),
-        message_id: MSG_ID_1.to_owned(),
-        to: None,
-        reply_to: None,
-        relates_to: Vec::new(),
-        fault_to: None,
-    };
+    let unknown_wsa = WsAddressingHeaders::new("urn:example:does-not-exist", MSG_ID_1);
     let mut unknown_req = Request::new(Bytes::new());
     unknown_req.extensions_mut().insert(FakePeer {
         hcid: "urn:oid:1.2.3".to_owned(),
@@ -808,14 +797,7 @@ async fn pipeline_enforces_layer_ordering_deferred_headers_and_action_dispatch()
 #[cfg(feature = "test-utils")]
 #[test]
 fn parsed_soap_request_for_testing_constructor_available_under_feature() {
-    let wsa = WsAddressingHeaders {
-        action: ACTION_ITI55.to_owned(),
-        message_id: MSG_ID_1.to_owned(),
-        to: None,
-        reply_to: None,
-        relates_to: Vec::new(),
-        fault_to: None,
-    };
+    let wsa = WsAddressingHeaders::new(ACTION_ITI55, MSG_ID_1);
     let req = ParsedSoapRequest::for_testing(
         wsa.clone(),
         Vec::new(),
@@ -955,4 +937,53 @@ async fn wsa_action_router_enforces_strict_transaction_path_bindings() {
         .await
         .unwrap();
     assert_eq!(not_found.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn parity_1561_soap_pipeline_telemetry_tracks_ok_and_faults() {
+    use corexml_soap::SoapPipelineTelemetry;
+    use tower::Service;
+
+    let before = SoapPipelineTelemetry::snapshot();
+    let mut svc = ServiceBuilder::new()
+        .layer(SoapEnvelopeAndWsaLayer::with_defaults())
+        .service_fn(|_req: Request<Bytes>| async move {
+            Ok::<_, std::convert::Infallible>(
+                http::Response::builder()
+                    .status(StatusCode::OK)
+                    .body(Bytes::from_static(b"ok"))
+                    .unwrap(),
+            )
+        });
+
+    // Request missing FramedSoapMessage triggers Receiver fault and increments requests_fault.
+    let bad_req = Request::builder()
+        .method("POST")
+        .uri("/soap")
+        .body(Bytes::new())
+        .unwrap();
+    let bad_resp = svc.ready().await.unwrap().call(bad_req).await.unwrap();
+    assert_eq!(bad_resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+    // Valid framed SOAP 1.2 envelope increments requests_ok.
+    let env_xml = format!(
+        r#"<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:wsa="http://www.w3.org/2005/08/addressing"><s:Header><wsa:Action>urn:test:ping</wsa:Action><wsa:MessageID>{MSG_ID_1}</wsa:MessageID></s:Header><s:Body><Ping/></s:Body></s:Envelope>"#
+    );
+    let framed = FramedSoapMessage {
+        root_xml: Bytes::from(env_xml),
+        attachments: Vec::new(),
+        content_type: SOAP_1_2_CONTENT_TYPE.to_owned(),
+    };
+    let mut ok_req = Request::builder()
+        .method("POST")
+        .uri("/soap")
+        .body(Bytes::new())
+        .unwrap();
+    ok_req.extensions_mut().insert(framed);
+    let ok_resp = svc.ready().await.unwrap().call(ok_req).await.unwrap();
+    assert_eq!(ok_resp.status(), StatusCode::OK);
+
+    let after = SoapPipelineTelemetry::snapshot();
+    assert!(after.requests_fault > before.requests_fault);
+    assert!(after.requests_ok > before.requests_ok);
 }

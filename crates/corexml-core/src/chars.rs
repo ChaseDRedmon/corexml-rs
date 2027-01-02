@@ -524,6 +524,13 @@ pub fn validate_strict_utf8_no_bom_conflict(bytes: &[u8]) -> Result<&str, XmlPro
     Ok(text)
 }
 
+/// Returns `true` when `name` is a valid namespace-aware XML QName (either an `NCName` or
+/// `NCName:NCName`) under `edition`.
+#[must_use]
+pub fn is_valid_xml_name(name: &str, edition: Xml10Edition) -> bool {
+    split_qname(name, edition).is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

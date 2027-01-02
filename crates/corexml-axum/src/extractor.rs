@@ -19,6 +19,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::problem::ProblemXml;
+use crate::telemetry::AxumXmlTelemetry;
 
 /// Request-extension override for [`CoreXml`] and `SerdeXml` extraction quotas and options.
 #[derive(Debug, Clone, Default)]
@@ -49,31 +50,64 @@ where
     type Rejection = ProblemXml;
 
     async fn from_request(req: Request, _state: &S) -> Result<Self, Self::Rejection> {
-        let (ct, opts, include_detailed, expected_len) =
-            validate_xml_request_headers(&req).map_err(|b| *b)?;
-        let utf8 =
-            read_validated_xml_bytes(&ct, req.into_body(), expected_len, &opts, include_detailed)
-                .await
-                .map_err(|b| *b)?;
-        let val = from_xml_bytes::<T>(utf8.as_slice(), &opts.serializer_options)
-            .map_err(|err| map_http_err_to_problem(HttpXmlError::from(err), include_detailed))?;
-        Ok(Self(val))
+        let started = AxumXmlTelemetry::start_timer();
+        let res: Result<Self, ProblemXml> = async {
+            let (ct, opts, include_detailed, expected_len) =
+                validate_xml_request_headers(&req).map_err(|b| *b)?;
+            let utf8 = read_validated_xml_bytes(
+                &ct,
+                req.into_body(),
+                expected_len,
+                &opts,
+                include_detailed,
+            )
+            .await
+            .map_err(|b| *b)?;
+            let val =
+                from_xml_bytes::<T>(utf8.as_slice(), &opts.serializer_options).map_err(|err| {
+                    map_http_err_to_problem(HttpXmlError::from(err), include_detailed)
+                })?;
+            Ok(Self(val))
+        }
+        .await;
+        match &res {
+            Ok(_) => {
+                AxumXmlTelemetry::record_extract("CoreXml", true, StatusCode::OK.as_u16(), started)
+            }
+            Err(problem) => {
+                AxumXmlTelemetry::record_extract("CoreXml", false, problem.status.as_u16(), started)
+            }
+        }
+        res
     }
 }
 
 impl<T: XmlSerialize> IntoResponse for CoreXml<T> {
     fn into_response(self) -> Response {
+        let started = AxumXmlTelemetry::start_timer();
         let opts = HttpXmlOptions::default();
         match to_xml_bytes(&self.0, &opts.serializer_options)
             .map_err(HttpXmlError::from)
             .and_then(|u| encode_http_xml_bytes(u.as_slice(), opts.output_charset))
         {
-            Ok(bytes) => Response::builder()
-                .status(StatusCode::OK)
-                .header(CONTENT_TYPE, opts.content_type_header())
-                .body(Body::new(ScrubbedBody::new(bytes)))
-                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response()),
-            Err(err) => map_http_err_to_problem(err, false).into_response(),
+            Ok(bytes) => {
+                AxumXmlTelemetry::record_respond("CoreXml", true, StatusCode::OK.as_u16(), started);
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .header(CONTENT_TYPE, opts.content_type_header())
+                    .body(Body::new(ScrubbedBody::new(bytes)))
+                    .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+            }
+            Err(err) => {
+                let problem = map_http_err_to_problem(err, false);
+                AxumXmlTelemetry::record_respond(
+                    "CoreXml",
+                    false,
+                    problem.status.as_u16(),
+                    started,
+                );
+                problem.into_response()
+            }
         }
     }
 }
@@ -87,32 +121,73 @@ where
     type Rejection = ProblemXml;
 
     async fn from_request(req: Request, _state: &S) -> Result<Self, Self::Rejection> {
-        let (ct, opts, include_detailed, expected_len) =
-            validate_xml_request_headers(&req).map_err(|b| *b)?;
-        let utf8 =
-            read_validated_xml_bytes(&ct, req.into_body(), expected_len, &opts, include_detailed)
-                .await
-                .map_err(|b| *b)?;
-        let val = serde_from_xml_bytes::<T>(utf8.as_slice(), &opts.serializer_options)
-            .map_err(|err| map_http_err_to_problem(HttpXmlError::from(err), include_detailed))?;
-        Ok(Self(val))
+        let started = AxumXmlTelemetry::start_timer();
+        let res: Result<Self, ProblemXml> = async {
+            let (ct, opts, include_detailed, expected_len) =
+                validate_xml_request_headers(&req).map_err(|b| *b)?;
+            let utf8 = read_validated_xml_bytes(
+                &ct,
+                req.into_body(),
+                expected_len,
+                &opts,
+                include_detailed,
+            )
+            .await
+            .map_err(|b| *b)?;
+            let val = serde_from_xml_bytes::<T>(utf8.as_slice(), &opts.serializer_options)
+                .map_err(|err| {
+                    map_http_err_to_problem(HttpXmlError::from(err), include_detailed)
+                })?;
+            Ok(Self(val))
+        }
+        .await;
+        match &res {
+            Ok(_) => {
+                AxumXmlTelemetry::record_extract("SerdeXml", true, StatusCode::OK.as_u16(), started)
+            }
+            Err(problem) => AxumXmlTelemetry::record_extract(
+                "SerdeXml",
+                false,
+                problem.status.as_u16(),
+                started,
+            ),
+        }
+        res
     }
 }
 
 #[cfg(feature = "serde")]
 impl<T: Serialize> IntoResponse for SerdeXml<T> {
     fn into_response(self) -> Response {
+        let started = AxumXmlTelemetry::start_timer();
         let opts = HttpXmlOptions::default();
         match serde_to_xml_bytes(&self.0, &opts.serializer_options)
             .map_err(HttpXmlError::from)
             .and_then(|u| encode_http_xml_bytes(u.as_slice(), opts.output_charset))
         {
-            Ok(bytes) => Response::builder()
-                .status(StatusCode::OK)
-                .header(CONTENT_TYPE, opts.content_type_header())
-                .body(Body::new(ScrubbedBody::new(bytes)))
-                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response()),
-            Err(err) => map_http_err_to_problem(err, false).into_response(),
+            Ok(bytes) => {
+                AxumXmlTelemetry::record_respond(
+                    "SerdeXml",
+                    true,
+                    StatusCode::OK.as_u16(),
+                    started,
+                );
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .header(CONTENT_TYPE, opts.content_type_header())
+                    .body(Body::new(ScrubbedBody::new(bytes)))
+                    .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+            }
+            Err(err) => {
+                let problem = map_http_err_to_problem(err, false);
+                AxumXmlTelemetry::record_respond(
+                    "SerdeXml",
+                    false,
+                    problem.status.as_u16(),
+                    started,
+                );
+                problem.into_response()
+            }
         }
     }
 }
@@ -224,9 +299,8 @@ fn map_http_err_to_problem(err: HttpXmlError, include_detailed: bool) -> Problem
             }
             HttpXmlFailureKind::SerializationFailed
             | HttpXmlFailureKind::TransportFailed
-            | HttpXmlFailureKind::UnexpectedStatus => {
-                "XML payload is malformed or failed validation.".to_owned()
-            }
+            | HttpXmlFailureKind::UnexpectedStatus
+            | _ => "XML payload is malformed or failed validation.".to_owned(),
         }
     };
     ProblemXml::new(status, "Invalid XML Payload", detail)

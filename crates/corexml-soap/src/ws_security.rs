@@ -10,7 +10,7 @@ use corexml_crypto::{
     XmlDecryptionKeyResolver, XmlDecryptionOptions, XmlDigestAlgorithm, XmlDigestSigner,
     XmlEncryptionMode, XmlEncryptionOptions, XmlEncryptionProfile, XmlEncryptionRecipient,
     XmlSignatureProfile, XmlTrustPolicy, decrypt_xml_document, encrypt_xml_element_by_id,
-    sign_enveloped_xml, verify_xml_signature,
+    sign_multi_reference_enveloped_xml, verify_element_signature,
 };
 use corexml_dom::{XmlDocument, XmlDocumentOptions};
 use corexml_saml2::{Saml2VerificationOptions, verify_signed_assertion};
@@ -44,12 +44,14 @@ impl WsSecuritySoapProfile {
     /// Strict SOAP 1.2 SignedOnly profile (`RSA >= 3072` / `P-384+`).
     #[must_use]
     pub fn soap12_signed_v1() -> Self {
+        let mut signature_profile = XmlSignatureProfile::strict_classical_enveloped();
+        signature_profile.allow_multiple_references = true;
         Self {
             allow_soap11: false,
             bsp11_compliance: false,
             require_encryption: false,
             max_clock_skew_seconds: 300,
-            signature_profile: XmlSignatureProfile::strict_classical_enveloped(),
+            signature_profile,
             encryption_profile: XmlEncryptionProfile::classical_strong_v1(),
             limits: SoapEnvelopeLimits::default(),
         }
@@ -77,12 +79,14 @@ impl WsSecuritySoapProfile {
     /// Strict SOAP 1.2 post-quantum profile (`ML-DSA-65/87`, `ML-KEM-768/1024`, `AES-256-GCM`).
     #[must_use]
     pub fn soap12_post_quantum_v1() -> Self {
+        let mut signature_profile = XmlSignatureProfile::post_quantum_enveloped();
+        signature_profile.allow_multiple_references = true;
         Self {
             allow_soap11: false,
             bsp11_compliance: false,
             require_encryption: true,
             max_clock_skew_seconds: 300,
-            signature_profile: XmlSignatureProfile::post_quantum_enveloped(),
+            signature_profile,
             encryption_profile: XmlEncryptionProfile::post_quantum_v1(),
             limits: SoapEnvelopeLimits::default(),
         }
@@ -91,12 +95,14 @@ impl WsSecuritySoapProfile {
     /// Strict SOAP 1.2 CNSA 2.0 profile (`ML-DSA-87`, `ML-KEM-1024`, `AES-256-GCM`).
     #[must_use]
     pub fn soap12_cnsa20_v1() -> Self {
+        let mut signature_profile = XmlSignatureProfile::cnsa20_enveloped();
+        signature_profile.allow_multiple_references = true;
         Self {
             allow_soap11: false,
             bsp11_compliance: false,
             require_encryption: true,
             max_clock_skew_seconds: 300,
-            signature_profile: XmlSignatureProfile::cnsa20_enveloped(),
+            signature_profile,
             encryption_profile: XmlEncryptionProfile::cnsa20_v1(),
             limits: SoapEnvelopeLimits::default(),
         }
@@ -107,12 +113,14 @@ impl WsSecuritySoapProfile {
     /// `AES-256-GCM`).
     #[must_use]
     pub fn soap12_transition_pq_strict_classical_v1() -> Self {
+        let mut signature_profile = XmlSignatureProfile::transition_pq_strict_classical_enveloped();
+        signature_profile.allow_multiple_references = true;
         Self {
             allow_soap11: false,
             bsp11_compliance: false,
             require_encryption: false,
             max_clock_skew_seconds: 300,
-            signature_profile: XmlSignatureProfile::transition_pq_strict_classical_enveloped(),
+            signature_profile,
             encryption_profile: XmlEncryptionProfile::transition_pq_strict_classical_v1(),
             limits: SoapEnvelopeLimits::default(),
         }
@@ -295,7 +303,9 @@ pub struct AuthenticatedWsSecurityContext {
 }
 
 /// Protects an outbound SOAP envelope with `<wsse:Security>` `<wsu:Timestamp>`, optional embedded
-/// SAML 2.0 assertion, enveloped XMLDSig 1.1 signature, and optional `<s:Body>` AEAD encryption.
+/// SAML 2.0 assertion, WS-Security XMLDSig 1.1 signature placed inside `<wsse:Security>` covering
+/// both `<wsu:Timestamp>` (`#ts-1`) and `<s:Body>` (`#body-1`), and optional `<s:Body>` AEAD
+/// encryption.
 pub fn protect_soap_envelope(
     body_inner_xml: &str,
     opts: &SoapProtectOptions<'_>,
@@ -303,7 +313,10 @@ pub fn protect_soap_envelope(
     opts.limits.validate()?;
     let created_str = format_rfc3339_utc(opts.created_unix);
     let expires_str = format_rfc3339_utc(opts.expires_unix);
-    let saml_frag = opts.embedded_saml_assertion_xml.unwrap_or("");
+    let saml_frag = opts
+        .embedded_saml_assertion_xml
+        .map(crate::pipeline::strip_xml_decl_str)
+        .unwrap_or("");
     let sec_hdr = format!(
         r#"<wsse:Security xmlns:wsse="{WSSE_NS}" xmlns:wsu="{WSU_NS}" s:mustUnderstand="1"><wsu:Timestamp wsu:Id="ts-1"><wsu:Created>{created_str}</wsu:Created><wsu:Expires>{expires_str}</wsu:Expires></wsu:Timestamp>{saml_frag}</wsse:Security>"#
     );
@@ -315,9 +328,23 @@ pub fn protect_soap_envelope(
         body_inner_xml,
         &opts.limits,
     )?;
-    let signed = sign_enveloped_xml(
+    let doc = parse_dom_bounded(env.as_slice(), &opts.limits)?;
+    let soap_ns = opts.version.namespace_uri();
+    let sec_node_id = doc
+        .root()
+        .first_child_element("Header", soap_ns)
+        .and_then(|hdr| hdr.first_child_element("Security", WSSE_NS))
+        .map(|sec| sec.node_id())
+        .ok_or_else(|| {
+            SoapSecurityError::new(
+                SoapSecurityFailureKind::InvalidMessage,
+                "CXML_WSSEC_MISSING_SECURITY_HEADER",
+            )
+        })?;
+    let signed = sign_multi_reference_enveloped_xml(
         env.as_slice(),
-        None,
+        sec_node_id,
+        &["ts-1", "body-1"],
         XmlCanonicalizationAlgorithm::ExclusiveC14n10WithoutComments,
         &[],
         opts.digest_algorithm,
@@ -395,21 +422,88 @@ pub fn validate_soap_envelope(
         .map(ScrubbedBuf::as_slice)
         .unwrap_or(utf8_xml);
 
-    let verified = verify_xml_signature(
+    // Verify the direct-child `<ds:Signature>` inside `<wsse:Security>`, permitting an
+    // embedded signed `<saml:Assertion>` inside `<wsse:Security>` without triggering
+    // `CXML_SEC_MULTIPLE_SIGNATURES`.
+    let verified = verify_element_signature(
         candidate,
+        "Security",
+        WSSE_NS,
         &opts.profile.signature_profile,
         opts.signer_trust_policy,
         None,
         None,
     )?;
-    let verified_slice = verified.primary_target_xml_utf8().ok_or_else(|| {
-        SoapSecurityError::new(
+
+    let doc = parse_dom_bounded(candidate, &opts.profile.limits)?;
+    let soap_ns = doc.root().namespace_uri();
+    let body_node_id = doc
+        .root()
+        .first_child_element("Body", soap_ns)
+        .map(|b| b.node_id())
+        .ok_or_else(|| {
+            SoapSecurityError::new(
+                SoapSecurityFailureKind::InvalidMessage,
+                "CXML_SOAP_MISSING_BODY",
+            )
+        })?;
+    let body_covered = verified.references.iter().any(|r| {
+        r.target_node == Some(body_node_id) || r.target_node == Some(doc.root().node_id())
+    });
+    if !body_covered {
+        return Err(SoapSecurityError::new(
             SoapSecurityFailureKind::SecurityViolation,
-            "CXML_WSSEC_MISSING_TARGET",
-        )
-    })?;
-    let mut verified_buf = ScrubbedBuf::with_capacity(verified_slice.len());
-    verified_buf.extend_from_slice(verified_slice);
+            "CXML_WSSEC_BODY_NOT_SIGNED",
+        ));
+    }
+
+    let sec_elem = doc
+        .root()
+        .first_child_element("Header", soap_ns)
+        .and_then(|h| h.first_child_element("Security", WSSE_NS))
+        .ok_or_else(|| {
+            SoapSecurityError::new(
+                SoapSecurityFailureKind::SecurityViolation,
+                "CXML_WSSEC_MISSING_SECURITY_HEADER",
+            )
+        })?;
+    let ts_nodes: Vec<_> = sec_elem
+        .child_elements()
+        .filter(|e| e.namespace_uri() == WSU_NS && e.local_name() == "Timestamp")
+        .collect();
+    if ts_nodes.is_empty() {
+        return Err(SoapSecurityError::new(
+            SoapSecurityFailureKind::TimestampInvalid,
+            "CXML_WSSEC_MISSING_TIMESTAMP",
+        ));
+    }
+    if ts_nodes.len() > 1 && opts.profile.bsp11_compliance {
+        return Err(SoapSecurityError::new(
+            SoapSecurityFailureKind::Bsp11Violation,
+            "CXML_BSP11_MULTIPLE_TIMESTAMPS",
+        ));
+    }
+    let Some(&ts_elem) = ts_nodes.first() else {
+        return Err(SoapSecurityError::new(
+            SoapSecurityFailureKind::TimestampInvalid,
+            "CXML_WSSEC_MISSING_TIMESTAMP",
+        ));
+    };
+    let ts_ref = verified
+        .references
+        .iter()
+        .find(|r| {
+            r.target_node == Some(ts_elem.node_id()) || r.target_node == Some(doc.root().node_id())
+        })
+        .ok_or_else(|| {
+            SoapSecurityError::new(
+                SoapSecurityFailureKind::SecurityViolation,
+                "CXML_WSSEC_TIMESTAMP_NOT_SIGNED",
+            )
+        })?;
+
+    let mut verified_buf = ScrubbedBuf::with_capacity(candidate.len());
+    verified_buf.extend_from_slice(candidate);
 
     let parsed = parse_soap_envelope(
         verified_buf.as_slice(),
@@ -419,8 +513,20 @@ pub fn validate_soap_envelope(
         &opts.profile.limits,
     )?;
 
-    let (created_unix, expires_unix, saml_raw_opt) =
-        extract_security_timestamp_and_saml(verified_buf.as_slice(), opts.profile)?;
+    // Parse timestamps strictly from verified canonical `<wsu:Timestamp>` bytes (anti-XSW).
+    let (created_unix, expires_unix) = extract_timestamp_from_verified_bytes(
+        ts_ref.verified_target_xml_utf8.as_slice(),
+        opts.profile,
+    )?;
+    let saml_raw_opt = sec_elem
+        .child_elements()
+        .find(|e| e.namespace_uri() == SAML2_ASSERTION_NS && e.local_name() == "Assertion")
+        .map(|el| {
+            let raw = el.raw_utf8_slice();
+            let mut b = ScrubbedBuf::with_capacity(raw.len());
+            b.extend_from_slice(raw);
+            b
+        });
 
     let skew = opts.profile.max_clock_skew_seconds;
     if created_unix > opts.now_unix.saturating_add(skew)
@@ -495,66 +601,37 @@ fn parse_dom_bounded(
     .map_err(|e| map_dom_err(e.kind))
 }
 
-fn extract_security_timestamp_and_saml(
+fn extract_timestamp_from_verified_bytes(
     verified_xml: &[u8],
     profile: &WsSecuritySoapProfile,
-) -> Result<(i64, i64, Option<ScrubbedBuf>), SoapSecurityError> {
+) -> Result<(i64, i64), SoapSecurityError> {
     let doc = parse_dom_bounded(verified_xml, &profile.limits)?;
     let root = doc.root();
-    let soap_ns = root.namespace_uri();
-    let mut ts_count = 0usize;
+    let ts_elem = if root.namespace_uri() == WSU_NS && root.local_name() == "Timestamp" {
+        root
+    } else {
+        let soap_ns = root.namespace_uri();
+        root.first_child_element("Header", soap_ns)
+            .and_then(|h| h.first_child_element("Security", WSSE_NS))
+            .and_then(|s| s.first_child_element("Timestamp", WSU_NS))
+            .ok_or_else(|| {
+                SoapSecurityError::new(
+                    SoapSecurityFailureKind::TimestampInvalid,
+                    "CXML_WSSEC_MISSING_TIMESTAMP",
+                )
+            })?
+    };
+
     let mut created = None;
     let mut expires = None;
-    let mut saml_buf = None;
-
-    for child in root.child_elements() {
-        if child.namespace_uri() == soap_ns && child.local_name() == "Header" {
-            for hdr in child.child_elements() {
-                if hdr.namespace_uri() == WSSE_NS && hdr.local_name() == "Security" {
-                    for item in hdr.child_elements() {
-                        if item.namespace_uri() == WSU_NS && item.local_name() == "Timestamp" {
-                            ts_count = ts_count.saturating_add(1);
-                            for tc in item.child_elements() {
-                                if tc.namespace_uri() == WSU_NS && tc.local_name() == "Created" {
-                                    let txt = tc.inner_text();
-                                    created = Some(parse_wsu_timestamp(
-                                        txt.trim(),
-                                        profile.bsp11_compliance,
-                                    )?);
-                                } else if tc.namespace_uri() == WSU_NS
-                                    && tc.local_name() == "Expires"
-                                {
-                                    let txt = tc.inner_text();
-                                    expires = Some(parse_wsu_timestamp(
-                                        txt.trim(),
-                                        profile.bsp11_compliance,
-                                    )?);
-                                }
-                            }
-                        } else if item.namespace_uri() == SAML2_ASSERTION_NS
-                            && item.local_name() == "Assertion"
-                        {
-                            let raw = item.raw_utf8_slice();
-                            let mut b = ScrubbedBuf::with_capacity(raw.len());
-                            b.extend_from_slice(raw);
-                            saml_buf = Some(b);
-                        }
-                    }
-                }
-            }
+    for tc in ts_elem.child_elements() {
+        if tc.namespace_uri() == WSU_NS && tc.local_name() == "Created" {
+            let txt = tc.inner_text();
+            created = Some(parse_wsu_timestamp(txt.trim(), profile.bsp11_compliance)?);
+        } else if tc.namespace_uri() == WSU_NS && tc.local_name() == "Expires" {
+            let txt = tc.inner_text();
+            expires = Some(parse_wsu_timestamp(txt.trim(), profile.bsp11_compliance)?);
         }
-    }
-    if ts_count == 0 {
-        return Err(SoapSecurityError::new(
-            SoapSecurityFailureKind::TimestampInvalid,
-            "CXML_WSSEC_MISSING_TIMESTAMP",
-        ));
-    }
-    if ts_count > 1 && profile.bsp11_compliance {
-        return Err(SoapSecurityError::new(
-            SoapSecurityFailureKind::Bsp11Violation,
-            "CXML_BSP11_MULTIPLE_TIMESTAMPS",
-        ));
     }
     let (Some(c), Some(e)) = (created, expires) else {
         return Err(SoapSecurityError::new(
@@ -562,7 +639,7 @@ fn extract_security_timestamp_and_saml(
             "CXML_WSSEC_INCOMPLETE_TIMESTAMP",
         ));
     };
-    Ok((c, e, saml_buf))
+    Ok((c, e))
 }
 
 fn parse_wsu_timestamp(s: &str, bsp11: bool) -> Result<i64, SoapSecurityError> {
@@ -589,30 +666,9 @@ fn parse_wsu_timestamp(s: &str, bsp11: bool) -> Result<i64, SoapSecurityError> {
 }
 
 fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let mp = if m > 2 { m - 3 } else { m + 9 };
-    let doy = (153 * i64::from(mp) + 2) / 5 + i64::from(d) - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
+    corexml_core::days_from_civil(y, m, d)
 }
 
 pub(crate) fn format_rfc3339_utc(unix_secs: i64) -> String {
-    let days = unix_secs.div_euclid(86_400);
-    let secs_of_day = unix_secs.rem_euclid(86_400);
-    let hour = secs_of_day / 3_600;
-    let minute = (secs_of_day % 3_600) / 60;
-    let second = secs_of_day % 60;
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = if m <= 2 { y + 1 } else { y };
-    format!("{y:04}-{m:02}-{d:02}T{hour:02}:{minute:02}:{second:02}Z")
+    corexml_core::format_rfc3339_utc(unix_secs)
 }

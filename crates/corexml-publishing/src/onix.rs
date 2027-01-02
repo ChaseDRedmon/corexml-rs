@@ -183,7 +183,7 @@ impl OnixFeedReader {
 
     /// Reads an ONIX 3.0/3.1 feed from any [`Read`] stream bounded by `options.max_bytes`.
     pub fn read_reader<R: Read>(
-        mut reader: R,
+        reader: R,
         options: &OnixFeedReaderOptions,
     ) -> Result<OnixFeedSummary, PublishingError> {
         if options.max_bytes == 0 {
@@ -193,26 +193,21 @@ impl OnixFeedReader {
                 None,
             ));
         }
-        let mut buf = Vec::new();
-        let mut chunk = [0u8; 8192];
-        loop {
-            let n = reader.read(&mut chunk).map_err(|e| {
-                PublishingError::new(PublishingFailureKind::InvalidXml, e.to_string(), None)
-            })?;
-            if n == 0 {
-                break;
-            }
-            if buf.len().saturating_add(n) > options.max_bytes {
-                return Err(PublishingError::new(
+        let buf = corexml_core::read_bounded_reader(reader, options.max_bytes).map_err(|e| {
+            if e.kind == XmlProcessingFailureKind::MaxSizeExceeded {
+                PublishingError::new(
                     PublishingFailureKind::LimitExceeded,
                     "ONIX feed exceeds max_bytes.",
                     None,
-                ));
+                )
+            } else {
+                PublishingError::new(
+                    PublishingFailureKind::InvalidXml,
+                    "Failed to read ONIX input stream.",
+                    None,
+                )
             }
-            if let Some(s) = chunk.get(..n) {
-                buf.extend_from_slice(s);
-            }
-        }
+        })?;
         Self::read_all(&buf, options)
     }
 
@@ -830,23 +825,8 @@ fn ensure_not_dup(seen: &mut bool, name: &str) -> Result<(), PublishingError> {
     Ok(())
 }
 
-fn is_leap_year(year: u32) -> bool {
-    (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400)
-}
-
 fn days_in_month(year: u32, month: u32) -> u32 {
-    match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 => {
-            if is_leap_year(year) {
-                29
-            } else {
-                28
-            }
-        }
-        _ => 0,
-    }
+    corexml_core::days_in_month(i64::from(year), month)
 }
 
 fn parse_u32_slice(s: &str, range: std::ops::Range<usize>) -> Option<u32> {
