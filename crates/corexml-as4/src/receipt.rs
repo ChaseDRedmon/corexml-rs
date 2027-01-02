@@ -2,8 +2,6 @@
 //! and strict constant-time validator ported from `As4ReceiptBuilder.cs` &
 //! `As4ReceiptSignatureHelper.cs`.
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use corexml_c14n::XmlCanonicalizationAlgorithm;
 use corexml_core::ScrubbedBuf;
 use corexml_crypto::{
@@ -432,12 +430,8 @@ pub fn validate_nrr_receipt(
                 "CXML_AS4_NRR_DIGEST_MISSING",
             ));
         };
-        let exp_raw = BASE64_STD
-            .decode(exp_b64.as_bytes())
-            .map_err(|_| As4Error::new(As4FailureKind::InvalidInput, "CXML_AS4_INVALID_BASE64"))?;
-        let got_raw = BASE64_STD
-            .decode(nr.digest_value_base64.as_bytes())
-            .map_err(|_| As4Error::new(As4FailureKind::InvalidInput, "CXML_AS4_INVALID_BASE64"))?;
+        let exp_raw = decode_b64_compact(exp_b64)?;
+        let got_raw = decode_b64_compact(&nr.digest_value_base64)?;
         if !ct_eq_bytes(&exp_raw, &got_raw) {
             return Err(As4Error::new(
                 As4FailureKind::ReceiptMismatch,

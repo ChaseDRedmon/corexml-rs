@@ -350,29 +350,34 @@ pub fn decode_xsd_base64(
     value: &str,
     max_decoded_bytes: usize,
 ) -> Result<ScrubbedBuf, XmlProcessingError> {
-    let mut compact = ScrubbedBuf::with_capacity(value.len());
-    for &b in value.as_bytes() {
+    let bytes = value.as_bytes();
+    let mut non_ws_len = 0usize;
+    let mut last1 = b'\0';
+    let mut last2 = b'\0';
+    for &b in bytes {
         if !is_xml_whitespace(b) {
-            compact.extend_from_slice(&[b]);
+            non_ws_len = non_ws_len.saturating_add(1);
+            last2 = last1;
+            last1 = b;
         }
     }
-    if compact.is_empty() {
+    if non_ws_len == 0 {
         return Ok(ScrubbedBuf::new());
     }
-    if !compact.len().is_multiple_of(4) {
+    if !non_ws_len.is_multiple_of(4) {
         return Err(XmlProcessingError::with_static_message(
             XmlProcessingFailureKind::MalformedXml,
             "Invalid xs:base64Binary length.",
         ));
     }
-    let pad = if compact.ends_with(b"==") {
+    let pad = if last1 == b'=' && last2 == b'=' {
         2usize
-    } else if compact.ends_with(b"=") {
+    } else if last1 == b'=' {
         1usize
     } else {
         0usize
     };
-    let expected_len = (compact.len() / 4)
+    let expected_len = (non_ws_len / 4)
         .checked_mul(3)
         .and_then(|v| v.checked_sub(pad))
         .ok_or_else(|| XmlProcessingError::new(XmlProcessingFailureKind::MalformedXml))?;
@@ -383,12 +388,27 @@ pub fn decode_xsd_base64(
     }
 
     // `base64::engine::general_purpose::STANDARD` enforces strict canonical trailing bits.
-    let decoded = STANDARD.decode(compact.as_slice()).map_err(|_| {
-        XmlProcessingError::with_static_message(
-            XmlProcessingFailureKind::MalformedXml,
-            "Invalid xs:base64Binary encoding.",
-        )
-    })?;
+    let decoded = if non_ws_len == bytes.len() {
+        STANDARD.decode(bytes).map_err(|_| {
+            XmlProcessingError::with_static_message(
+                XmlProcessingFailureKind::MalformedXml,
+                "Invalid xs:base64Binary encoding.",
+            )
+        })?
+    } else {
+        let mut compact = ScrubbedBuf::with_capacity(non_ws_len);
+        for &b in bytes {
+            if !is_xml_whitespace(b) {
+                compact.extend_from_slice(&[b]);
+            }
+        }
+        STANDARD.decode(compact.as_slice()).map_err(|_| {
+            XmlProcessingError::with_static_message(
+                XmlProcessingFailureKind::MalformedXml,
+                "Invalid xs:base64Binary encoding.",
+            )
+        })?
+    };
     if decoded.len() > max_decoded_bytes {
         return Err(XmlProcessingError::new(
             XmlProcessingFailureKind::MaxSizeExceeded,
@@ -468,6 +488,21 @@ pub fn decode_strict_base64(
         ));
     }
     decode_xsd_base64(input, max_decoded_bytes)
+}
+
+/// Strictly decodes RFC 4648 Base64 into a zero-on-drop [`ScrubbedBuf`] while enforcing and
+/// decrementing a shared `remaining_budget` prior to allocation.
+///
+/// Rejects non-canonical trailing padding bits (RFC 4648 §3.5), rejects whitespace when
+/// `allow_whitespace` is `false`, and leaves `remaining_budget` unchanged on error.
+pub fn decode_strict_base64_budgeted(
+    input: &str,
+    remaining_budget: &mut usize,
+    allow_whitespace: bool,
+) -> Result<ScrubbedBuf, XmlProcessingError> {
+    let decoded = decode_strict_base64(input, *remaining_budget, allow_whitespace)?;
+    *remaining_budget = remaining_budget.saturating_sub(decoded.len());
+    Ok(decoded)
 }
 
 /// Encodes binary bytes as canonical RFC 4648 `xs:base64Binary`.

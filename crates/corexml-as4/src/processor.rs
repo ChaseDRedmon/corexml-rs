@@ -2117,10 +2117,18 @@ fn c14n_opts_for(
 }
 
 pub(crate) fn decode_b64_compact(input: &str) -> Result<Vec<u8>, As4Error> {
-    let compact: String = input.chars().filter(|c| !c.is_ascii_whitespace()).collect();
-    BASE64_STD
-        .decode(compact.as_bytes())
-        .map_err(|_| As4Error::new(As4FailureKind::InvalidInput, "CXML_AS4_INVALID_BASE64"))
+    const MAX_AS4_CRYPTO_B64_BYTES: usize = 256 * 1024;
+    let mut budget = MAX_AS4_CRYPTO_B64_BYTES;
+    let decoded =
+        corexml_core::decode_strict_base64_budgeted(input, &mut budget, true).map_err(|err| {
+            match err.kind {
+                corexml_core::XmlProcessingFailureKind::MaxSizeExceeded => {
+                    As4Error::new(As4FailureKind::LimitExceeded, "CXML_AS4_LIMIT_BASE64")
+                }
+                _ => As4Error::new(As4FailureKind::InvalidInput, "CXML_AS4_INVALID_BASE64"),
+            }
+        })?;
+    Ok(decoded.as_slice().to_vec())
 }
 
 pub(crate) fn ct_eq_bytes(a: &[u8], b: &[u8]) -> bool {

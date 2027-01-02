@@ -47,9 +47,9 @@ pub use reader::{
 };
 pub use retry::{MIN_BACKOFF_BYTES, XmlIncompleteWaitKind, XmlStreamingRetryState};
 pub use scalar::{
-    XsdDateTime, XsdDuration, decode_strict_base64, decode_xsd_base64, encode_xsd_base64,
-    has_canonical_base64_padding, parse_xsd_bool, parse_xsd_datetime, parse_xsd_duration,
-    parse_xsi_nil,
+    XsdDateTime, XsdDuration, decode_strict_base64, decode_strict_base64_budgeted,
+    decode_xsd_base64, encode_xsd_base64, has_canonical_base64_padding, parse_xsd_bool,
+    parse_xsd_datetime, parse_xsd_duration, parse_xsi_nil,
 };
 pub use schema_projection::{
     SCHEMA_PROJECTION_MAX_MEMBERS, SCHEMA_PROJECTION_MAX_NAME_LEN,
@@ -59,8 +59,8 @@ pub use schema_projection::{
 };
 pub use telemetry::{XmlQuotaRejectionKind, XmlTelemetry, XmlTelemetrySnapshot};
 pub use token_reader::{
-    Utf8TokenReader, XmlToken, normalize_eol_into, unescape_attr_into, unescape_text_into,
-    unescape_text_to_string,
+    Utf8TokenReader, XmlToken, normalize_eol_into, replay_xml_fragment, unescape_attr_into,
+    unescape_text_into, unescape_text_to_string, validate_xml_fragment,
 };
 pub use writer::{
     Utf8XmlWriter, escape_xml_attr, escape_xml_attr_into, escape_xml_text, escape_xml_text_into,
@@ -473,5 +473,103 @@ mod tests {
         assert!(after.unsupported_xml_version > before.unsupported_xml_version);
         assert!(after.max_size > before.max_size);
         assert!(after.total() >= before.total() + 4);
+    }
+
+    #[test]
+    fn fragment_primitives_validate_and_replay_without_wrapper() {
+        let opts = Utf8XmlReaderOptions {
+            max_depth: 2,
+            ..Utf8XmlReaderOptions::default()
+        };
+        assert!(validate_xml_fragment("<a/><b xmlns:x=\"urn:x\" x:k=\"1\">hi</b>", opts).is_ok());
+        assert!(validate_xml_fragment("<a><b/></a>", opts).is_ok());
+        assert_eq!(
+            validate_xml_fragment("<a><b><c/></b></a>", opts)
+                .err()
+                .map(|e| e.kind),
+            Some(XmlProcessingFailureKind::MaxDepthExceeded)
+        );
+        assert_eq!(
+            validate_xml_fragment("<!DOCTYPE x><a/>", opts)
+                .err()
+                .map(|e| e.kind),
+            Some(XmlProcessingFailureKind::DtdProhibited)
+        );
+        assert!(validate_xml_fragment("<?xml version=\"1.0\"?><a/>", opts).is_err());
+        assert!(validate_xml_fragment("<a><b></a>", opts).is_err());
+
+        let mut writer = Utf8XmlWriter::new(Utf8XmlWriterOptions::default());
+        assert!(writer.write_start_element("Root").is_ok());
+        assert!(
+            replay_xml_fragment(
+                "<p:Item xmlns:p=\"urn:p\" k=\"a&amp;b\"><!--drop-->hi &lt;1&gt;<![CDATA[x]]></p:Item><Second/>",
+                Utf8XmlReaderOptions::default(),
+                &mut writer,
+            )
+            .is_ok()
+        );
+        assert!(writer.write_end_element().is_ok());
+        let bytes = writer.finish();
+        assert_eq!(
+            bytes.as_ref().map(|b| b.as_slice()),
+            Ok(
+                br#"<Root><p:Item xmlns:p="urn:p" k="a&amp;b">hi &lt;1&gt;<![CDATA[x]]></p:Item><Second/></Root>"#
+                    .as_slice()
+            )
+        );
+
+        let mut w_pi = Utf8XmlWriter::new(Utf8XmlWriterOptions::default());
+        assert!(w_pi.write_start_element("Root").is_ok());
+        assert!(
+            replay_xml_fragment(
+                "<?pi data?><a/>",
+                Utf8XmlReaderOptions::default(),
+                &mut w_pi
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn decode_strict_base64_budgeted_tracks_quota_and_rejects_invalid() {
+        let mut budget = 6usize;
+        let first = decode_strict_base64_budgeted("YWJj", &mut budget, false);
+        assert!(first.is_ok());
+        assert_eq!(first.as_ref().map(|b| b.as_slice()), Ok(b"abc".as_slice()));
+        assert_eq!(budget, 3);
+
+        // Exact fit with whitespace allowed
+        let second = decode_strict_base64_budgeted(" ZGVm\n", &mut budget, true);
+        assert!(second.is_ok());
+        assert_eq!(second.as_ref().map(|b| b.as_slice()), Ok(b"def".as_slice()));
+        assert_eq!(budget, 0);
+
+        // Budget exhausted leaves budget unchanged
+        let over = decode_strict_base64_budgeted("AA==", &mut budget, true);
+        assert_eq!(
+            over.err().map(|e| e.kind),
+            Some(XmlProcessingFailureKind::MaxSizeExceeded)
+        );
+        assert_eq!(budget, 0);
+
+        // Non-canonical trailing bit and forbidden whitespace leave budget unchanged
+        let mut b2 = 16usize;
+        assert_eq!(
+            decode_strict_base64_budgeted("AB==", &mut b2, true)
+                .err()
+                .map(|e| e.kind),
+            Some(XmlProcessingFailureKind::MalformedXml)
+        );
+        assert_eq!(b2, 16);
+        assert_eq!(
+            decode_strict_base64_budgeted(" AA== ", &mut b2, false)
+                .err()
+                .map(|e| e.kind),
+            Some(XmlProcessingFailureKind::MalformedXml)
+        );
+        assert_eq!(b2, 16);
+        let empty = decode_strict_base64_budgeted("", &mut b2, false);
+        assert!(empty.is_ok_and(|buf| buf.is_empty()));
+        assert_eq!(b2, 16);
     }
 }

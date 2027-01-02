@@ -664,15 +664,23 @@ impl<R: BufRead> BufReadXmlReader<R> {
             let raw = self.read_until_marker(b"-->")?;
             let text = std::str::from_utf8(raw.as_slice())
                 .map_err(|_| XmlProcessingError::new(XmlProcessingFailureKind::InvalidEncoding))?;
-            let probe = format!("<_r>{text}</_r>");
-            let mut r = Utf8XmlReader::from_str(&probe, self.options)?;
-            let _ = r.read_event()?; // <_r>
-            return match r.read_event()? {
-                Some(ev @ XmlEvent::Comment(_)) => Ok(ev),
-                _ => Err(XmlProcessingError::new(
+            let body = text
+                .strip_prefix("<!--")
+                .and_then(|s| s.strip_suffix("-->"))
+                .ok_or_else(|| XmlProcessingError::new(XmlProcessingFailureKind::MalformedXml))?;
+            if body.contains("--") || body.ends_with('-') {
+                return Err(XmlProcessingError::new(
                     XmlProcessingFailureKind::MalformedXml,
-                )),
-            };
+                ));
+            }
+            if !crate::scan::validate_raw_xml_str(body, self.options.version) {
+                return Err(XmlProcessingError::new(
+                    XmlProcessingFailureKind::IllegalCharacter,
+                ));
+            }
+            let mut out = ScrubbedString::with_capacity(body.len());
+            normalize_eol_into(body, self.options.version, &mut out);
+            return Ok(XmlEvent::Comment(out));
         }
         if self.unread().starts_with(b"<![CDATA[") {
             if self.elem_stack.is_empty() {
@@ -683,15 +691,18 @@ impl<R: BufRead> BufReadXmlReader<R> {
             let raw = self.read_until_marker(b"]]>")?;
             let text = std::str::from_utf8(raw.as_slice())
                 .map_err(|_| XmlProcessingError::new(XmlProcessingFailureKind::InvalidEncoding))?;
-            let probe = format!("<_r>{text}</_r>");
-            let mut r = Utf8XmlReader::from_str(&probe, self.options)?;
-            let _ = r.read_event()?; // <_r>
-            return match r.read_event()? {
-                Some(ev @ XmlEvent::CData(_)) => Ok(ev),
-                _ => Err(XmlProcessingError::new(
-                    XmlProcessingFailureKind::MalformedXml,
-                )),
-            };
+            let body = text
+                .strip_prefix("<![CDATA[")
+                .and_then(|s| s.strip_suffix("]]>"))
+                .ok_or_else(|| XmlProcessingError::new(XmlProcessingFailureKind::MalformedXml))?;
+            if !crate::scan::validate_raw_xml_str(body, self.options.version) {
+                return Err(XmlProcessingError::new(
+                    XmlProcessingFailureKind::IllegalCharacter,
+                ));
+            }
+            let mut out = ScrubbedString::with_capacity(body.len());
+            normalize_eol_into(body, self.options.version, &mut out);
+            return Ok(XmlEvent::CData(out));
         }
         if self.unread().starts_with(b"<!DOCTYPE") && !self.options.allow_dtd {
             return Err(XmlProcessingError::new(

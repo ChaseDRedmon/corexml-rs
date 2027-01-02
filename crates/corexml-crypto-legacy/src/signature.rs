@@ -993,30 +993,18 @@ pub(crate) fn decode_b64_budgeted(
     input: &str,
     remaining_budget: &mut usize,
 ) -> Result<ScrubbedBuf, XmlSecurityError> {
-    let compact: String = input.chars().filter(|c| !c.is_ascii_whitespace()).collect();
-    let est = compact.len().saturating_div(4).saturating_mul(3);
-    if est > remaining_budget.saturating_add(3) {
-        return Err(XmlSecurityError::new(
-            XmlSecurityFailureKind::LimitExceeded,
-            "CXML_SEC_LIMIT_BASE64",
-        ));
-    }
-    let decoded = BASE64_STD.decode(compact.as_bytes()).map_err(|_| {
-        XmlSecurityError::new(
-            XmlSecurityFailureKind::InvalidInput,
-            "CXML_SEC_INVALID_BASE64",
-        )
-    })?;
-    if decoded.len() > *remaining_budget {
-        return Err(XmlSecurityError::new(
-            XmlSecurityFailureKind::LimitExceeded,
-            "CXML_SEC_LIMIT_BASE64",
-        ));
-    }
-    *remaining_budget = remaining_budget.saturating_sub(decoded.len());
-    let mut out = ScrubbedBuf::with_capacity(decoded.len());
-    out.extend_from_slice(&decoded);
-    Ok(out)
+    corexml_core::decode_strict_base64_budgeted(input, remaining_budget, true).map_err(|err| {
+        match err.kind {
+            corexml_core::XmlProcessingFailureKind::MaxSizeExceeded => XmlSecurityError::new(
+                XmlSecurityFailureKind::LimitExceeded,
+                "CXML_SEC_LIMIT_BASE64",
+            ),
+            _ => XmlSecurityError::new(
+                XmlSecurityFailureKind::InvalidInput,
+                "CXML_SEC_INVALID_BASE64",
+            ),
+        }
+    })
 }
 
 fn ct_eq(a: &[u8], b: &[u8]) -> bool {

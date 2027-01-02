@@ -2,7 +2,8 @@
 
 use bytes::Bytes;
 use corexml_core::{
-    Utf8XmlReader, Utf8XmlReaderOptions, Utf8XmlWriter, Utf8XmlWriterOptions, XmlEvent,
+    Utf8XmlReaderOptions, Utf8XmlWriter, Utf8XmlWriterOptions,
+    replay_xml_fragment as core_replay_xml_fragment,
 };
 use url::Url;
 use uuid::Uuid;
@@ -388,77 +389,15 @@ fn write_standalone_epr(writer: &mut Utf8XmlWriter, local_name: &str, epr: &Endp
 }
 
 /// Safely replays a bounded XML fragment (e.g., `<wsa:ReferenceParameters>` children) through
-/// `Utf8XmlReader` into `writer` without using raw XML splicing.
+/// `corexml_core::replay_xml_fragment` into `writer` without using raw XML splicing or a wrapper.
 fn replay_xml_fragment(writer: &mut Utf8XmlWriter, fragment: &str) -> Result<(), ()> {
-    let wrapped = format!("<_corexml_frag>{fragment}</_corexml_frag>");
     let opts = Utf8XmlReaderOptions {
         allow_dtd: false,
         max_depth: 32,
         max_document_bytes: 256 * 1024,
         ..Utf8XmlReaderOptions::default()
     };
-    let mut reader = Utf8XmlReader::from_str(&wrapped, opts).map_err(|_| ())?;
-    let mut depth = 0usize;
-    while let Some(ev) = reader.read_event().map_err(|_| ())? {
-        match ev {
-            XmlEvent::StartElement {
-                prefix,
-                local_name,
-                attributes,
-                namespaces,
-                ..
-            } => {
-                depth = depth.saturating_add(1);
-                if depth == 1 {
-                    continue;
-                }
-                let qname = match prefix.as_deref() {
-                    Some(p) if !p.is_empty() => format!("{p}:{local_name}"),
-                    _ => local_name,
-                };
-                writer.write_start_element(&qname).map_err(|_| ())?;
-                for ns in &namespaces {
-                    writer
-                        .write_namespace_decl(ns.prefix.as_deref(), ns.uri.as_str())
-                        .map_err(|_| ())?;
-                }
-                for attr in &attributes {
-                    let aname = match attr.prefix.as_deref() {
-                        Some(p) if !p.is_empty() => format!("{p}:{}", attr.local_name),
-                        _ => attr.local_name.clone(),
-                    };
-                    writer
-                        .write_attribute(&aname, attr.value.as_str())
-                        .map_err(|_| ())?;
-                }
-            }
-            XmlEvent::EndElement { .. } => {
-                if depth > 1 {
-                    writer.write_end_element().map_err(|_| ())?;
-                }
-                depth = depth.saturating_sub(1);
-            }
-            XmlEvent::Text(text) => {
-                if depth > 1 {
-                    writer.write_text(text.as_str()).map_err(|_| ())?;
-                }
-            }
-            XmlEvent::CData(cdata) => {
-                if depth > 1 {
-                    writer.write_cdata(cdata.as_str()).map_err(|_| ())?;
-                }
-            }
-            XmlEvent::Comment(comment) => {
-                if depth > 1 {
-                    writer.write_comment(comment.as_str()).map_err(|_| ())?;
-                }
-            }
-            XmlEvent::XmlDeclaration(_) | XmlEvent::ProcessingInstruction { .. } => {
-                return Err(());
-            }
-        }
-    }
-    Ok(())
+    core_replay_xml_fragment(fragment, opts, writer).map_err(|_| ())
 }
 
 /// Validates a WS-Addressing URI (`xs:anyURI`) using `url::Url`.

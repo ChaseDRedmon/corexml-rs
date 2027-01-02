@@ -424,6 +424,18 @@ impl<'a> Utf8TokenReader<'a> {
         Self::init(stripped, options, false)
     }
 
+    /// Creates a strict zero-copy UTF-8 tokenizer in fragment mode (`fragment_mode = true`,
+    /// `allow_dtd = false`) over an already-validated `&str` without allocating a synthetic
+    /// wrapper element.
+    pub fn for_fragment(
+        fragment: &'a str,
+        mut options: Utf8XmlReaderOptions,
+    ) -> Result<Self, XmlProcessingError> {
+        options.fragment_mode = true;
+        options.allow_dtd = false;
+        Self::from_str(fragment, options)
+    }
+
     /// Creates a tokenizer over UTF-8 text transcoded by [`crate::encoding::decode_xml_bytes`].
     pub fn from_decoded_utf8(
         input: &'a str,
@@ -2503,4 +2515,100 @@ const fn hex_digit(b: u8) -> Option<u32> {
         b'A'..=b'F' => Some((b - b'A' + 10) as u32),
         _ => None,
     }
+}
+
+/// Validates an XML fragment (zero, one, or multiple top-level elements/nodes) directly via
+/// [`Utf8TokenReader::for_fragment`] without allocating a synthetic wrapper element.
+///
+/// Always enforces `allow_dtd = false` and exact `options.max_depth` (no `+1` wrapper offset).
+pub fn validate_xml_fragment(
+    fragment: &str,
+    options: Utf8XmlReaderOptions,
+) -> Result<(), XmlProcessingError> {
+    let mut reader = Utf8TokenReader::for_fragment(fragment, options)?;
+    while reader.read_token()?.is_some() {}
+    Ok(())
+}
+
+/// Streams a validated XML fragment directly into a [`crate::writer::Utf8XmlWriter`] without
+/// allocating a synthetic wrapper element.
+///
+/// Always enforces `allow_dtd = false`, rejects XML declarations and processing instructions
+/// with [`XmlProcessingFailureKind::MalformedXml`], omits comments, and replays start/end
+/// elements, namespace declarations, attributes, text, and CDATA with lazy unescaping.
+pub fn replay_xml_fragment(
+    fragment: &str,
+    options: Utf8XmlReaderOptions,
+    writer: &mut crate::writer::Utf8XmlWriter,
+) -> Result<(), XmlProcessingError> {
+    let mut reader = Utf8TokenReader::for_fragment(fragment, options)?;
+    let mut scratch = ScrubbedString::new();
+    while let Some(tok) = reader.read_token()? {
+        match tok {
+            XmlToken::XmlDeclaration { .. } | XmlToken::ProcessingInstruction { .. } => {
+                return Err(XmlProcessingError::new(
+                    XmlProcessingFailureKind::MalformedXml,
+                ));
+            }
+            XmlToken::Comment { .. } => {}
+            XmlToken::StartElement { qname, .. } => {
+                writer.write_start_element(qname)?;
+                while let Some(st) = reader.next_start_tag_token()? {
+                    match st {
+                        XmlToken::NamespaceDecl {
+                            prefix,
+                            raw_uri,
+                            is_escaped,
+                        } => {
+                            if is_escaped {
+                                scratch.scrub_clear();
+                                unescape_attr_into(raw_uri, options.version, &mut scratch)?;
+                                writer.write_namespace_decl(prefix, scratch.as_str())?;
+                            } else {
+                                writer.write_namespace_decl(prefix, raw_uri)?;
+                            }
+                        }
+                        XmlToken::Attribute {
+                            qname: aqname,
+                            raw_value,
+                            is_escaped,
+                            ..
+                        } => {
+                            if is_escaped {
+                                scratch.scrub_clear();
+                                unescape_attr_into(raw_value, options.version, &mut scratch)?;
+                                writer.write_attribute(aqname, scratch.as_str())?;
+                            } else {
+                                writer.write_attribute(aqname, raw_value)?;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            XmlToken::EndElement { .. } => {
+                writer.write_end_element()?;
+            }
+            XmlToken::Text { raw, is_escaped } => {
+                if is_escaped {
+                    scratch.scrub_clear();
+                    unescape_text_into(raw, options.version, &mut scratch)?;
+                    writer.write_text(scratch.as_str())?;
+                } else {
+                    writer.write_text(raw)?;
+                }
+            }
+            XmlToken::CData { raw, is_escaped } => {
+                if is_escaped {
+                    scratch.scrub_clear();
+                    normalize_eol_into(raw, options.version, &mut scratch);
+                    writer.write_cdata(scratch.as_str())?;
+                } else {
+                    writer.write_cdata(raw)?;
+                }
+            }
+            XmlToken::NamespaceDecl { .. } | XmlToken::Attribute { .. } => {}
+        }
+    }
+    Ok(())
 }

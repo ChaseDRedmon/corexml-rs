@@ -2,7 +2,7 @@
 
 use corexml_c14n::XmlCanonicalizationAlgorithm;
 use corexml_core::{
-    ScrubbedBuf, Utf8XmlReader, Utf8XmlReaderOptions, Utf8XmlWriter, Utf8XmlWriterOptions, XmlEvent,
+    ScrubbedBuf, Utf8XmlReaderOptions, Utf8XmlWriter, Utf8XmlWriterOptions, replay_xml_fragment,
 };
 use corexml_crypto::{
     AsyncXmlDigestSigner, EnvelopedSignaturePlacement, XmlDigestAlgorithm, XmlDigestSigner,
@@ -1282,72 +1282,15 @@ fn replay_validated_fragment(
             "CXML_SAML2_LIMIT_XML_BYTES",
         ));
     }
-    let wrapped = format!("<_cxml_frag>{xml_fragment}</_cxml_frag>");
     let opts = Utf8XmlReaderOptions {
         max_depth: limits.max_depth.min(32),
-        max_document_bytes: wrapped.len().saturating_add(64),
+        max_document_bytes: xml_fragment.len().saturating_add(64),
         max_attributes_per_element: limits.max_attributes_per_element,
         max_namespace_declarations: limits.max_namespace_bindings,
         allow_dtd: false,
         ..Utf8XmlReaderOptions::default()
     };
-    let mut reader = Utf8XmlReader::from_str(&wrapped, opts).map_err(Saml2Error::from)?;
-    let mut depth = 0usize;
-    while let Some(ev) = reader.read_event().map_err(Saml2Error::from)? {
-        match ev {
-            XmlEvent::XmlDeclaration(_) | XmlEvent::ProcessingInstruction { .. } => {
-                return Err(Saml2Error::new(
-                    Saml2FailureKind::InvalidInput,
-                    "CXML_SAML2_INVALID_FRAGMENT",
-                ));
-            }
-            XmlEvent::Comment(_) => {}
-            XmlEvent::StartElement {
-                prefix,
-                local_name,
-                attributes,
-                namespaces,
-                ..
-            } => {
-                depth = depth.saturating_add(1);
-                if depth == 1 {
-                    continue;
-                }
-                let qname = match prefix.as_deref() {
-                    Some(p) if !p.is_empty() => format!("{p}:{local_name}"),
-                    _ => local_name,
-                };
-                w.write_start_element(&qname)?;
-                for ns in &namespaces {
-                    w.write_namespace_decl(ns.prefix.as_deref(), ns.uri.as_str())?;
-                }
-                for attr in &attributes {
-                    let aname = match attr.prefix.as_deref() {
-                        Some(p) if !p.is_empty() => format!("{p}:{}", attr.local_name),
-                        _ => attr.local_name.clone(),
-                    };
-                    w.write_attribute(&aname, attr.value.as_str())?;
-                }
-            }
-            XmlEvent::EndElement { .. } => {
-                if depth > 1 {
-                    w.write_end_element()?;
-                }
-                depth = depth.saturating_sub(1);
-            }
-            XmlEvent::Text(t) => {
-                if depth > 1 {
-                    w.write_text(t.as_str())?;
-                }
-            }
-            XmlEvent::CData(c) => {
-                if depth > 1 {
-                    w.write_cdata(c.as_str())?;
-                }
-            }
-        }
-    }
-    Ok(())
+    replay_xml_fragment(xml_fragment, opts, w).map_err(Saml2Error::from)
 }
 
 fn write_issuer(w: &mut Utf8XmlWriter, issuer: &Saml2Issuer) -> Result<(), Saml2Error> {

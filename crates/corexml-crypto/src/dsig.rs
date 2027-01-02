@@ -12,7 +12,7 @@ use corexml_c14n::{
 };
 use corexml_core::{
     ScrubbedBuf, Utf8XmlReaderOptions, Utf8XmlWriter, Utf8XmlWriterOptions,
-    XmlProcessingFailureKind, decode_xsd_base64, is_xml_whitespace,
+    XmlProcessingFailureKind, decode_strict_base64_budgeted, is_xml_whitespace,
 };
 use corexml_dom::{NodeId, XmlDocument, XmlDocumentOptions, XmlElementView, XmlIdAttributeRule};
 use corexml_xpath::{XmlNamespaceContext, XmlXPathOptions};
@@ -1216,7 +1216,7 @@ fn decode_budgeted_base64(
     encoded: &str,
     remaining_budget: &mut usize,
 ) -> Result<ScrubbedBuf, XmlSecurityError> {
-    let decoded = decode_xsd_base64(encoded, *remaining_budget).map_err(|err| match err.kind {
+    decode_strict_base64_budgeted(encoded, remaining_budget, true).map_err(|err| match err.kind {
         XmlProcessingFailureKind::MaxSizeExceeded => XmlSecurityError::new(
             XmlSecurityFailureKind::LimitExceeded,
             "CXML_SEC_LIMIT_BASE64",
@@ -1225,9 +1225,7 @@ fn decode_budgeted_base64(
             XmlSecurityFailureKind::InvalidInput,
             "CXML_SEC_INVALID_BASE64",
         ),
-    })?;
-    *remaining_budget = remaining_budget.saturating_sub(decoded.len());
-    Ok(decoded)
+    })
 }
 
 fn debit_work(current: u64, delta: u64, limit: u64) -> Result<u64, XmlSecurityError> {

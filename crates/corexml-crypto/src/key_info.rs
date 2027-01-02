@@ -6,7 +6,7 @@
 
 use aws_lc_rs::digest::{SHA1_FOR_LEGACY_USE_ONLY, digest as aws_digest};
 use corexml_core::{
-    ScrubbedBuf, Utf8XmlReaderOptions, XmlProcessingFailureKind, decode_xsd_base64,
+    ScrubbedBuf, Utf8XmlReaderOptions, XmlProcessingFailureKind, decode_strict_base64_budgeted,
 };
 use corexml_dom::{XmlDocument, XmlDocumentOptions, XmlElementView, XmlIdAttributeRule};
 use der::asn1::ObjectIdentifier;
@@ -1091,7 +1091,7 @@ fn assign_or_verify_consistent_spki(
 }
 
 fn decode_b64(encoded: &str, budget: &mut usize) -> Result<ScrubbedBuf, XmlSecurityError> {
-    let decoded = decode_xsd_base64(encoded, *budget).map_err(|err| match err.kind {
+    decode_strict_base64_budgeted(encoded, budget, true).map_err(|err| match err.kind {
         XmlProcessingFailureKind::MaxSizeExceeded => XmlSecurityError::new(
             XmlSecurityFailureKind::LimitExceeded,
             "CXML_SEC_LIMIT_BASE64",
@@ -1100,9 +1100,7 @@ fn decode_b64(encoded: &str, budget: &mut usize) -> Result<ScrubbedBuf, XmlSecur
             XmlSecurityFailureKind::InvalidInput,
             "CXML_SEC_INVALID_BASE64",
         ),
-    })?;
-    *budget = budget.saturating_sub(decoded.len());
-    Ok(decoded)
+    })
 }
 
 fn cert_matches_issuer_serial(

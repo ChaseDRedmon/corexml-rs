@@ -17,7 +17,7 @@ use corexml_c14n::{
 };
 use corexml_core::{
     ScrubbedBuf, Utf8XmlReaderOptions, Utf8XmlWriter, Utf8XmlWriterOptions,
-    XmlProcessingFailureKind, decode_xsd_base64, parse_xsd_datetime,
+    XmlProcessingFailureKind, decode_strict_base64_budgeted, parse_xsd_datetime,
 };
 use corexml_crypto::{
     AsyncXmlDigestSigner, XmlAsyncReplayCache, XmlDecryptionKeyResolver, XmlDecryptionOptions,
@@ -2312,7 +2312,7 @@ fn decode_b64_budgeted(
     encoded: &str,
     budget: &mut usize,
 ) -> Result<ScrubbedBuf, SoapSecurityError> {
-    let decoded = decode_xsd_base64(encoded, *budget).map_err(|err| match err.kind {
+    decode_strict_base64_budgeted(encoded, budget, true).map_err(|err| match err.kind {
         XmlProcessingFailureKind::MaxSizeExceeded => SoapSecurityError::new(
             SoapSecurityFailureKind::LimitExceeded,
             "CXML_SEC_LIMIT_BASE64",
@@ -2321,7 +2321,5 @@ fn decode_b64_budgeted(
             SoapSecurityFailureKind::InvalidMessage,
             "CXML_SEC_INVALID_BASE64",
         ),
-    })?;
-    *budget = budget.saturating_sub(decoded.len());
-    Ok(decoded)
+    })
 }
